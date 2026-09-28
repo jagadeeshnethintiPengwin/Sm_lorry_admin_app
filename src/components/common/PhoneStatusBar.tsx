@@ -40,7 +40,10 @@ const PhoneStatusBarComponent: React.FC<PhoneStatusBarProps> = ({
       <Text style={[styles.time, { color: tint }]}>9:41</Text>
       <View style={styles.icons}>
         <Icon name="signal" size={12} color={tint} />
-        <Icon name="wifi" size={12} color={tint} />
+        {/* Icon takes no style, so the middle glyph carries both gaps. */}
+        <View style={styles.iconMid}>
+          <Icon name="wifi" size={12} color={tint} />
+        </View>
         <Icon name="battery-full" size={16} color={tint} />
       </View>
     </View>
@@ -60,8 +63,8 @@ const styles = StyleSheet.create({
   icons: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
   },
+  iconMid: { marginHorizontal: s(5) },
 });
 
 export const PhoneStatusBar = memo(PhoneStatusBarComponent);

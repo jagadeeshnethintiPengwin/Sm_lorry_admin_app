@@ -733,7 +733,7 @@ export const AddVehicleScreen: React.FC = () => {
           ) : null}
 
           <View style={styles.row}>
-            <View style={styles.col}>
+            <View style={[styles.col, styles.colGap]}>
               <Input
                 label="Capacity (Ton)"
                 required
@@ -884,11 +884,19 @@ export const AddVehicleScreen: React.FC = () => {
                     borderRadius={radius.md}
                   />
                 )}
-                <Text style={uploaded ? styles.slotLabelDone : styles.slotLabel}>
+                <Text
+                  style={[
+                    uploaded ? styles.slotLabelDone : styles.slotLabel,
+                    styles.slotLine,
+                  ]}
+                >
                   {slot.label}
                 </Text>
                 <Text
-                  style={uploaded ? styles.slotFile : styles.slotHint}
+                  style={[
+                    uploaded ? styles.slotFile : styles.slotHint,
+                    styles.slotLine,
+                  ]}
                   numberOfLines={1}
                 >
                   {busy
@@ -1022,16 +1030,19 @@ const styles = StyleSheet.create({
   sectionGap: { marginTop: s(14) },
   star: font(9, '800', { color: palette.red }),
 
-  row: { flexDirection: 'row', gap: s(8) },
+  row: { flexDirection: 'row' },
   col: { flex: 1, minWidth: 0 },
+  colGap: { marginRight: s(8) },
   regInput: { letterSpacing: s(1), ...font(12, '800', { color: palette.navy }) },
   idInput: { letterSpacing: s(0.5) },
 
   slotGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: s(6),
-    marginBottom: s(10),
+    // Negative margins absorb each tile's trailing right/bottom margin, so the
+    // growing tiles still end flush and the space below stays s(10).
+    marginRight: -s(6),
+    marginBottom: s(10) - s(6),
   },
   slot: {
     flexGrow: 1,
@@ -1042,7 +1053,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(8),
     borderRadius: radius.lg,
     borderWidth: s(1.5),
-    gap: s(4),
+    marginRight: s(6),
+    marginBottom: s(6),
   },
   slotEmpty: { backgroundColor: palette.white, borderColor: palette.gray200 },
   slotDone: { backgroundColor: palette.goldTint, borderColor: palette.gold },
@@ -1050,9 +1062,10 @@ const styles = StyleSheet.create({
   slotLabelDone: font(10, '800', { color: palette.goldText }),
   slotHint: font(8, '800', { color: palette.gold }),
   slotFile: font(8, '800', { color: palette.goldText }),
+  slotLine: { marginTop: s(4) },
   slotBadge: { position: 'absolute', top: s(8), right: s(8) },
 
-  assignRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  assignRow: { flexDirection: 'row', alignItems: 'center' },
   assignPicker: { marginTop: s(8) },
   slotThumbWrap: { width: s(26), height: s(26) },
   slotThumb: {
@@ -1085,14 +1098,14 @@ const styles = StyleSheet.create({
     marginTop: s(10),
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(8),
     backgroundColor: palette.redTint,
   },
   errorText: {
     flex: 1,
+    marginLeft: s(8),
     ...font(10, '700', { color: palette.red }),
   },
-  assignBody: { flex: 1 },
+  assignBody: { flex: 1, minWidth: 0, marginHorizontal: s(10) },
   assignTitle: font(11, '800', { color: palette.navy }),
   assignMeta: {
     ...font(9, '400', { color: palette.slate500 }),

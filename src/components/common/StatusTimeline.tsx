@@ -152,9 +152,9 @@ const StatusTimelineComponent: React.FC<StatusTimelineProps> = ({ steps }) => (
 );
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'flex-start', gap: s(10) },
+  row: { flexDirection: 'row', alignItems: 'flex-start' },
   rowGap: { paddingBottom: s(12) },
-  rail: { alignItems: 'center', alignSelf: 'stretch' },
+  rail: { alignItems: 'center', alignSelf: 'stretch', marginRight: s(10) },
   disc: {
     width: s(24),
     height: s(24),
@@ -202,11 +202,12 @@ const styles = StyleSheet.create({
   connectorGrey: { backgroundColor: palette.gray200 },
 
   body: { flex: 1, paddingBottom: s(6) },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: s(6) },
+  titleRow: { flexDirection: 'row', alignItems: 'center' },
   title: font(11, '800', { color: palette.navy }),
   titleCurrent: font(11, '800', { color: palette.red }),
   titlePending: font(11, '800', { color: palette.slate400 }),
   badge: {
+    marginLeft: s(6),
     paddingVertical: s(1),
     paddingHorizontal: s(6),
     backgroundColor: palette.redSoft,

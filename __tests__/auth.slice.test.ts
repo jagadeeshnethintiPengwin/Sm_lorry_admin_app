@@ -120,6 +120,41 @@ describe('auth slice — two-step sign-in', () => {
     expect(next.status).toBe('idle');
   });
 
+  it('does not sign in when the code went to the office security phone', () => {
+    const next = authReducer(
+      undefined,
+      login.fulfilled(
+        {
+          ...CHALLENGE,
+          channel: 'sms' as const,
+          sentTo: 'security-phone' as const,
+          destination: '+91 ••••••3679',
+        },
+        'req-7b',
+        { email: EMAIL, password: 'admin1234' },
+      ),
+    );
+    expect(next.isAuthenticated).toBe(false);
+    expect(next.profile).toBeNull();
+    expect(next.status).toBe('idle');
+  });
+
+  it('signs in with the code from the security phone, profile as sent', () => {
+    /* Every admin is `OWNER` on the server now; the slice stores it untouched
+       and the screens show "Admin" rather than reading it. */
+    const admin = { ...PROFILE, role: 'OWNER' };
+    const next = authReducer(
+      undefined,
+      verifyTwoStep.fulfilled(
+        { token: 'access-token', refreshToken: 'refresh', profile: admin },
+        'req-7c',
+        { challengeId: 'ch-2', code: '482913' },
+      ),
+    );
+    expect(next.isAuthenticated).toBe(true);
+    expect(next.profile).toEqual(admin);
+  });
+
   it('authenticates and stores the profile on verifyTwoStep.fulfilled', () => {
     const next = authReducer(
       undefined,

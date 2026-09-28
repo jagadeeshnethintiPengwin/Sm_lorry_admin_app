@@ -187,7 +187,11 @@ const Pager: React.FC<{
               accessibilityRole="button"
               accessibilityState={{ selected: i === active }}
               accessibilityLabel={image.label ?? `Side ${i + 1}`}
-              style={[styles.tab, i === active && styles.tabActive]}
+              style={[
+                styles.tab,
+                i > 0 && styles.tabGap,
+                i === active && styles.tabActive,
+              ]}
             >
               <Text style={[styles.tabText, i === active && styles.tabTextActive]}>
                 {image.label ?? `Side ${i + 1}`}
@@ -306,12 +310,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: s(10),
     paddingHorizontal: s(16),
     paddingTop: s(16),
     paddingBottom: s(10),
   },
-  title: { ...font(12, '800', { color: palette.white }), flex: 1, minWidth: 0 },
+  title: {
+    ...font(12, '800', { color: palette.white }),
+    flex: 1,
+    minWidth: 0,
+    marginRight: s(10),
+  },
   close: {
     width: s(34),
     height: s(34),
@@ -325,14 +333,13 @@ const styles = StyleSheet.create({
   page: { alignItems: 'center', justifyContent: 'center' },
   image: { width: '100%', height: '100%' },
   spinner: { position: 'absolute' },
-  error: { alignItems: 'center', gap: s(8), padding: s(20) },
-  errorText: font(11, '600', { color: palette.white }),
+  error: { alignItems: 'center', padding: s(20) },
+  errorText: { ...font(11, '600', { color: palette.white }), marginTop: s(8) },
 
   // Front / Back switch under the image.
   tabs: {
     flexDirection: 'row',
     alignSelf: 'center',
-    gap: s(8),
     marginBottom: s(28),
     padding: s(4),
     borderRadius: radius.full,
@@ -343,6 +350,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(22),
     borderRadius: radius.full,
   },
+  tabGap: { marginLeft: s(8) },
   tabActive: { backgroundColor: palette.gold },
   tabText: font(11, '800', { color: palette.white }),
   tabTextActive: { color: palette.navy },

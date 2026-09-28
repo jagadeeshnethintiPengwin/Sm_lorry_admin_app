@@ -235,13 +235,17 @@ export const DriversScreen: React.FC = () => {
               `Offline ${counts?.offline ?? rows.filter(r => !r.online).length}`,
             ],
           ] as Array<[Tab, string]>
-        ).map(([key, label]) => (
+        ).map(([key, label], index, all) => (
           <Pressable
             key={key}
             onPress={() => setTab(key)}
             accessibilityRole="tab"
             accessibilityState={{ selected: tab === key }}
-            style={[styles.tab, tab === key && styles.tabOn]}
+            style={[
+              styles.tab,
+              index < all.length - 1 && styles.tabGap,
+              tab === key && styles.tabOn,
+            ]}
           >
             <Text style={tab === key ? styles.tabTextOn : styles.tabText}>
               {label}
@@ -428,7 +432,6 @@ const styles = StyleSheet.create({
   search: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
     backgroundColor: palette.screenBg,
@@ -439,6 +442,7 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
+    marginLeft: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
 
@@ -451,7 +455,6 @@ const styles = StyleSheet.create({
     marginHorizontal: s(12),
     borderRadius: radius.lg,
     padding: s(3),
-    gap: s(2),
   },
   tab: {
     flex: 1,
@@ -460,13 +463,14 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     alignItems: 'center',
   },
+  tabGap: { marginRight: s(2) },
   tabOn: { backgroundColor: palette.navy },
   tabText: font(9, '700', { color: palette.slate500 }),
   tabTextOn: font(9, '800', { color: palette.white }),
 
   contentTop: { paddingTop: s(10) },
 
-  row: { flexDirection: 'row', alignItems: 'flex-start', gap: s(10) },
+  row: { flexDirection: 'row', alignItems: 'flex-start' },
   avatar: {
     width: s(40),
     height: s(40),
@@ -485,12 +489,11 @@ const styles = StyleSheet.create({
     borderWidth: s(2),
     borderColor: palette.white,
   },
-  body: { flex: 1, minWidth: 0 },
+  body: { flex: 1, minWidth: 0, marginLeft: s(10) },
   head: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: s(8),
   },
   /*
    * The name yields, the score does not.
@@ -505,7 +508,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     minWidth: 0,
   },
-  score: { ...font(9, '800'), flexShrink: 0 },
+  score: { ...font(9, '800'), flexShrink: 0, marginLeft: s(8) },
   meta: {
     ...font(9, '600', { color: palette.slate500 }),
     marginTop: s(2),
@@ -514,40 +517,53 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: s(8),
     marginTop: s(6),
   },
+  // The footer's left side is one of these two; each keeps 8 from the right.
   vehicleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     flexShrink: 1,
     minWidth: 0,
+    marginRight: s(8),
   },
-  vehicleOn: font(9, '800', { color: palette.navy }),
-  vehicleOff: font(9, '800', { color: palette.slate500 }),
-  noVehicle: font(9, '800', { color: palette.red }),
+  // Shrinks with the row so a long plate ellipsises instead of overflowing.
+  vehicleOn: {
+    ...font(9, '800', { color: palette.navy }),
+    flexShrink: 1,
+    marginLeft: s(4),
+  },
+  vehicleOff: {
+    ...font(9, '800', { color: palette.slate500 }),
+    flexShrink: 1,
+    marginLeft: s(4),
+  },
+  noVehicle: { ...font(9, '800', { color: palette.red }), marginRight: s(8) },
 
   pillOnline: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     backgroundColor: palette.goldTint,
     borderRadius: radius.sm,
   },
-  pillOnlineText: font(8, '800', { color: palette.goldText }),
+  pillOnlineText: {
+    ...font(8, '800', { color: palette.goldText }),
+    marginLeft: s(3),
+  },
   pillOffline: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     backgroundColor: palette.surfaceAlt,
     borderRadius: radius.sm,
   },
-  pillOfflineText: font(8, '800', { color: palette.slate500 }),
+  pillOfflineText: {
+    ...font(8, '800', { color: palette.slate500 }),
+    marginLeft: s(3),
+  },
   offlineDot: {
     width: s(4),
     height: s(4),

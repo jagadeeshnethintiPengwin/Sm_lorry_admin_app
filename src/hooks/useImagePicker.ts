@@ -30,6 +30,20 @@ const BASE: CameraOptions & ImageLibraryOptions = {
   maxHeight: 2000,
 };
 
+/**
+ * Per-call sizing. A screen that must fit the server's 5 MB cap asks for a
+ * smaller long edge; only these fields are taken, so nothing else a caller
+ * hands in can reach the picker.
+ */
+export type PickOptions = Pick<CameraOptions, 'maxWidth' | 'maxHeight' | 'quality'>;
+
+const sized = (options?: PickOptions): CameraOptions & ImageLibraryOptions => ({
+  ...BASE,
+  maxWidth: options?.maxWidth ?? BASE.maxWidth,
+  maxHeight: options?.maxHeight ?? BASE.maxHeight,
+  quality: options?.quality ?? BASE.quality,
+});
+
 const toPicked = (asset: Asset): PickedImage | null =>
   asset.uri
     ? {
@@ -129,13 +143,13 @@ export const useImagePicker = () => {
     [],
   );
 
-  const fromCamera = useCallback(async (): Promise<PickedImage[]> => {
+  const fromCamera = useCallback(async (options?: PickOptions): Promise<PickedImage[]> => {
     if (!(await ensureCameraPermission())) {
       return [];
     }
     setIsPicking(true);
     try {
-      const res = await launchCamera({ ...BASE, saveToPhotos: false });
+      const res = await launchCamera({ ...sized(options), saveToPhotos: false });
       if (res.didCancel) {
         return [];
       }
@@ -146,10 +160,10 @@ export const useImagePicker = () => {
   }, [handleResult]);
 
   const fromGallery = useCallback(
-    async (selectionLimit = 1): Promise<PickedImage[]> => {
+    async (selectionLimit = 1, options?: PickOptions): Promise<PickedImage[]> => {
       setIsPicking(true);
       try {
-        const res = await launchImageLibrary({ ...BASE, selectionLimit });
+        const res = await launchImageLibrary({ ...sized(options), selectionLimit });
         if (res.didCancel) {
           return [];
         }

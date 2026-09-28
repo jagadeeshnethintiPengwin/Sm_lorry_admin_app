@@ -28,7 +28,7 @@ import type { AuthStackParamList, RootStackParamList } from '@navigation/types';
  * Screen 1 — Splash.
  *
  *   navy field · gold + red ambient glows · two `radarPulse 2.4s` rings ·
- *   four `twinkle` dots · white logo card · OWNER · ADMIN crown chip ·
+ *   four `twinkle` dots · white logo card · ADMIN shield chip ·
  *   "Manage Your Fleet" · red→gold loading bar
  *
  * The mock's bar is a static `width:82%`; here it fills 0→100 and then holds
@@ -191,11 +191,11 @@ export const SplashScreen: React.FC = () => {
           />
         </View>
 
-        {/* Owner badge + tagline */}
+        {/* Admin badge + tagline — every admin has full access; no "Owner". */}
         <View style={styles.taglineBlock}>
           <View style={styles.crownChip}>
-            <Icon name="crown" size={12} color={palette.gold} />
-            <Text style={styles.crownText}>OWNER · ADMIN</Text>
+            <Icon name="shield-check" size={12} color={palette.gold} />
+            <Text style={styles.crownText}>ADMIN</Text>
           </View>
           <Text style={styles.tagline}>Manage Your Fleet</Text>
           <Text style={styles.subTagline}>SMT Simhadri Transport</Text>
@@ -236,34 +236,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
 
-  /*
-   * The admin lockup is about 2:1 and carries small print, so it gets a larger
-   * box than the old wordmark did. The card is placed so its middle stays on
-   * the radar's centre (top 170 + 160 / 2 = 250), and the tagline moves down
-   * by what the card grew, keeping the same gap beneath it.
-   */
   logoCard: {
     position: 'absolute',
-    top: s(194),
+    top: s(200),
     alignSelf: 'center',
     backgroundColor: palette.white,
-    paddingVertical: s(10),
-    paddingHorizontal: s(12),
+    paddingVertical: s(14),
+    paddingHorizontal: s(20),
     borderRadius: radius.x20,
     borderWidth: s(3),
     borderColor: alpha.gold25,
     ...shadows.splashLogo,
   },
-  /*
-   * 707×353 source: the width sets the size and the ratio keeps it uncropped.
-   * At 170 it draws at roughly the file's own pixel width on a 3× phone, so
-   * it is not blown up into blur.
-   */
-  logo: { width: s(170), aspectRatio: 707 / 353 },
+  // The launch size it always had; the admin lockup is contained within it.
+  logo: { height: s(48), width: s(120) },
 
   taglineBlock: {
     position: 'absolute',
-    top: s(332),
+    top: s(310),
     left: 0,
     right: 0,
     alignItems: 'center',
@@ -271,7 +261,6 @@ const styles = StyleSheet.create({
   crownChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(4),
     paddingHorizontal: s(12),
     backgroundColor: alpha.gold20,
@@ -279,7 +268,11 @@ const styles = StyleSheet.create({
     borderColor: alpha.gold40,
     borderRadius: s(20),
   },
-  crownText: font(9, '800', { color: palette.gold, letterSpacing: 2 }),
+  // The Icon takes no style, so the spacing after it sits on the text.
+  crownText: {
+    ...font(9, '800', { color: palette.gold, letterSpacing: 2 }),
+    marginLeft: s(5),
+  },
   tagline: {
     ...font(16, '800', { color: palette.white, letterSpacing: -0.3 }),
     marginTop: s(10),

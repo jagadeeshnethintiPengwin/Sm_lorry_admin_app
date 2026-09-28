@@ -41,7 +41,7 @@ const EMPTY_CODE = ['', '', '', '', '', ''];
 const SIGN_IN_EXPIRED = /email and password again/i;
 
 /**
- * Screen 2 — Owner Login.
+ * Screen 2 — Admin Login.
  *
  * Email + password sign-in — the same credentials as the web panel. On success
  * the auth slice flips `isAuthenticated` and the screen steps onto the app by
@@ -50,8 +50,9 @@ const SIGN_IN_EXPIRED = /email and password again/i;
  *
  * With two-step sign-in on, a right password answers a challenge instead of a
  * session, and the same card turns into the second step: the six-digit code
- * the server has just emailed. No new route — "Use a different account" is the
- * way back, with the email still typed in.
+ * the server has just sent — by email, by SMS to the admin, or by SMS to the
+ * office security phone, whose holder passes it on. No new route — "Use a
+ * different account" is the way back, with the email still typed in.
  */
 export const LoginScreen: React.FC = () => {
   const topInset = useTopInset();
@@ -119,7 +120,7 @@ export const LoginScreen: React.FC = () => {
         login({ email: email.trim(), password }),
       ).unwrap();
       if ('twoFactorRequired' in result) {
-        /* Right password, but two-step is on: a code is on its way by email. */
+        /* Right password, but two-step is on: a code is on its way (email or SMS). */
         setChallenge(result);
         setSeconds(result.resendIn);
         setCode(EMPTY_CODE);
@@ -224,7 +225,8 @@ export const LoginScreen: React.FC = () => {
   const waiting = seconds > 0 || resending;
 
   /**
-   * Emails a fresh code.
+   * Sends a fresh code, the same way as the first — email, the admin's own
+   * phone, or the office security phone.
    *
    * The answer is a new challenge, and the new code belongs to it — so it
    * replaces the one held here, and every verify from then on names it. The
@@ -263,6 +265,9 @@ export const LoginScreen: React.FC = () => {
     ? Math.max(1, Math.round((challenge.expiresIn || 300) / 60))
     : 0;
 
+  /* The code went to the office security phone, not to this admin. */
+  const onSecurityPhone = challenge?.sentTo === 'security-phone';
+
   return (
     <Screen backgroundColor={palette.navy}>
       <LinearGradient
@@ -298,35 +303,61 @@ export const LoginScreen: React.FC = () => {
           </View>
 
           <View style={styles.crownChip}>
+            {/* Every admin has full access — nobody signs in as "Owner". */}
             <Icon
-              name={challenge ? 'shield-check' : 'crown'}
+              name={challenge ? 'shield-check' : 'shield-user'}
               size={10}
               color={palette.gold}
             />
             <Text style={styles.crownText}>
-              {challenge ? 'TWO-STEP SIGN IN' : 'OWNER SIGN IN'}
+              {challenge ? 'TWO-STEP SIGN IN' : 'ADMIN SIGN IN'}
             </Text>
           </View>
 
           {challenge ? (
-            <Text style={styles.title}>
-              Check your <Text style={styles.titleGold}>email</Text>
-            </Text>
+            /*
+              The code is not always on this person's phone. With the office
+              security phone switched on, an admin's code goes to that one
+              number and whoever holds it passes it on — so "Check your phone"
+              would send them to wait for a text that is never coming to them.
+            */
+            onSecurityPhone ? (
+              <Text style={styles.title}>
+                Get the code from the{' '}
+                <Text style={styles.titleGold}>office phone</Text>
+              </Text>
+            ) : (
+              <Text style={styles.title}>
+                Check your{' '}
+                <Text style={styles.titleGold}>
+                  {challenge.channel === 'sms' ? 'phone' : 'email'}
+                </Text>
+              </Text>
+            )
           ) : (
             <Text style={styles.title}>
-              Welcome back, <Text style={styles.titleGold}>Owner</Text>
+              Welcome back, <Text style={styles.titleGold}>Admin</Text>
             </Text>
           )}
         </View>
 
         {challenge ? (
-          /* Second step — the code the server just emailed */
+          /* Second step — the code the server just sent */
           <View style={styles.card}>
-            <Text style={styles.lead}>
-              We sent a 6-digit code to{' '}
-              <Text style={styles.leadStrong}>{challenge.destination}</Text>. It
-              expires in {minutes} {minutes === 1 ? 'minute' : 'minutes'}.
-            </Text>
+            {onSecurityPhone ? (
+              <Text style={styles.lead}>
+                We sent a 6-digit code by SMS to the office security phone{' '}
+                <Text style={styles.leadStrong}>{challenge.destination}</Text>.
+                Get it from whoever has that phone — it expires in {minutes}{' '}
+                {minutes === 1 ? 'minute' : 'minutes'}.
+              </Text>
+            ) : (
+              <Text style={styles.lead}>
+                We sent a 6-digit code{challenge.channel === 'sms' ? ' by SMS' : ''} to{' '}
+                <Text style={styles.leadStrong}>{challenge.destination}</Text>. It
+                expires in {minutes} {minutes === 1 ? 'minute' : 'minutes'}.
+              </Text>
+            )}
 
             {/*
               Only a development API with no mailer hands the code back;
@@ -475,7 +506,7 @@ export const LoginScreen: React.FC = () => {
             </View>
             <View>
               <Text style={styles.trustTitle}>Encrypted sign-in</Text>
-              <Text style={styles.trustMeta}>Owner and staff access only</Text>
+              <Text style={styles.trustMeta}>Admin access only</Text>
             </View>
           </LinearGradient>
         </View>
@@ -497,36 +528,31 @@ const styles = StyleSheet.create({
   failure: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     marginBottom: s(10) },
+  // The Icon takes no style, so the spacing after it sits on the text.
   failureText: {
     ...font(9, '700', { lineHeight: 1.3, color: palette.red }),
-    flex: 1 },
+    flex: 1,
+    marginLeft: s(6) },
   // paddingTop is applied inline from useTopInset — the navy field runs
   // under the translucent status bar, so the logo needs the inset plus a
   // little breathing room above it.
   head: { paddingHorizontal: s(24), alignItems: 'center' },
-  /*
-   * Sized for the admin lockup, which is about twice as wide as it is tall and
-   * carries a line of small print — the old 90×34 box would have shrunk
-   * "Transport Contractors Services" to nothing. The artwork brings its own
-   * transparent margin, so the card's padding is trimmed to match.
-   */
+  // The size the sign-in logo has always had; the admin lockup is contained
+  // within it rather than given a bigger box.
   logoCard: {
     backgroundColor: palette.white,
     borderRadius: radius.xl,
-    paddingVertical: s(4),
-    paddingHorizontal: s(8),
+    paddingVertical: s(8),
+    paddingHorizontal: s(14),
     borderWidth: s(3),
     borderColor: alpha.gold25,
     ...shadows.loginLogo,
   },
-  /* 707×353 source: the width sets the size and the ratio keeps it uncropped. */
-  logo: { width: s(150), aspectRatio: 707 / 353 },
+  logo: { height: s(34), width: s(90) },
   crownChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     marginTop: s(10),
     paddingVertical: s(3),
     paddingHorizontal: s(9),
@@ -535,10 +561,15 @@ const styles = StyleSheet.create({
     borderColor: alpha.gold40,
     borderRadius: s(14),
   },
-  crownText: font(8, '800', { color: palette.gold, letterSpacing: 1.5 }),
+  crownText: {
+    ...font(8, '800', { color: palette.gold, letterSpacing: 1.5 }),
+    marginLeft: s(4),
+  },
+  /* Centred line by line: "Get the code from the office phone" can wrap. */
   title: {
     ...font(17, '800', { color: palette.white, letterSpacing: -0.4 }),
     marginTop: s(6),
+    textAlign: 'center',
   },
   titleGold: font(17, '800', { color: palette.gold }),
 
@@ -591,12 +622,11 @@ const styles = StyleSheet.create({
   prefix: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     paddingVertical: s(10),
     paddingHorizontal: s(11),
     backgroundColor: palette.navyTint,
   },
-  prefixText: font(11, '800', { color: palette.navy }),
+  prefixText: { ...font(11, '800', { color: palette.navy }), marginLeft: s(4) },
   /* The glyph tile on the left of each field — same navy chip as the +91 prefix. */
   fieldIcon: {
     paddingVertical: s(10),
@@ -613,7 +643,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(12),
     ...font(12, '700', { color: palette.navy }),
   },
-  pinRow: { paddingHorizontal: s(11), gap: s(0), marginBottom: s(14) },
+  pinRow: { paddingHorizontal: s(11), marginBottom: s(14) },
   pinInput: {
     flex: 1,
     paddingVertical: s(10),
@@ -624,11 +654,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(8),
     marginTop: s(10),
   },
   reset: font(10, '800', { color: palette.red }),
-  resetDivider: font(10, '800', { color: palette.slate400 }),
+  resetDivider: {
+    ...font(10, '800', { color: palette.slate400 }),
+    marginHorizontal: s(8),
+  },
 
   /*
    * `marginBottom` is breathing room, not clearance. The home indicator and
@@ -640,7 +672,6 @@ const styles = StyleSheet.create({
   trust: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(9),
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.goldSoft,
     borderRadius: radius.card,
@@ -650,6 +681,7 @@ const styles = StyleSheet.create({
   trustIcon: {
     width: s(30),
     height: s(30),
+    marginRight: s(9),
     backgroundColor: palette.gold,
     borderRadius: radius.md,
     alignItems: 'center',

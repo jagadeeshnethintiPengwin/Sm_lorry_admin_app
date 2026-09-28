@@ -1,0 +1,113 @@
+import type { Motion } from '@utils/liveFleet';
+
+/**
+ * The shapes the GPS-unit endpoints answer with.
+ *
+ * Mirrors what the web panel's Live Tracking views read (`GpsUnits.tsx`,
+ * `FleetReplay.tsx`) and what `vehicles.service.ts` on the server returns, so
+ * the two surfaces describe a unit from the same fields.
+ */
+
+/** The three views of Live Tracking — the web panel's `TRACKING_VIEWS`. */
+export type TrackingView = 'trips' | 'units' | 'replay';
+
+/** One GPS unit on the account, as `GET vehicles/trackers` lists it. */
+export type TrackerDevice = {
+  /** Squashed plate (`AP31XX1234`) — the key everything else joins on. */
+  registration: string;
+  deviceNumber: string | null;
+  /** Which tracking provider reports it (WheelsEye today). */
+  provider?: string | null;
+  location: { lat: number; lng: number };
+  /** Null once stale: a silent box replays its last packet, speed and all. */
+  speedKmph: number | null;
+  motion: Motion;
+  /** `track` = judged from two readings; `reported` = the provider's speed. */
+  basis: 'track' | 'reported';
+  movedMetres: number | null;
+  measuredSpeedKmph: number | null;
+  stale: boolean;
+  ageSec: number;
+  heading: number | null;
+  ignition: boolean | null;
+  accurate: boolean;
+  reportedAt: string;
+  firstSeenAt: string;
+  lastMovedAt: string | null;
+  stoppedForSec: number | null;
+  todayKm: number;
+  vehicleId: string | null;
+  vehicleStatus: string | null;
+  /** False when the plate matches no vehicle in the fleet. */
+  matched: boolean;
+};
+
+export type TrackersResponse = {
+  /** Whether a GPS account is set up at all. */
+  configured: boolean;
+  /** Whether readings are being kept — the trail needs it. */
+  history: boolean;
+  summary: {
+    total: number;
+    moving: number;
+    idling: number;
+    parked: number;
+    notReporting: number;
+  };
+  devices: TrackerDevice[];
+  unmatched: string[];
+  /** Fleet vehicles with no unit reporting — the office's to-do list. */
+  untracked: Array<{ id: string; registration: string; status: string }>;
+};
+
+/** A stored reading on a unit's path. */
+export type TrailPoint = {
+  lat: number;
+  lng: number;
+  at: string;
+  speedKmph: number;
+  motion: string;
+  ignition?: boolean | null;
+  /** Area name, resolved by the server when the reading was stored. */
+  place?: string | null;
+};
+
+export type TrailStop = {
+  lat: number;
+  lng: number;
+  startedAt: string;
+  endedAt: string;
+  minutes: number;
+  engineOn: boolean;
+  ongoing: boolean;
+};
+
+/** One unit's day — `GET vehicles/trackers/:plate/trail?day=YYYY-MM-DD`. */
+export type TrackerTrail = {
+  registration: string;
+  from?: string;
+  to?: string;
+  points: TrailPoint[];
+  stops: TrailStop[];
+  distanceKm: number;
+  movingMinutes: number;
+  maxSpeedKmph: number;
+};
+
+/** One unit in the replay window. */
+export type VehicleTrail = {
+  registration: string;
+  points: TrailPoint[];
+  distanceKm: number;
+  movingMinutes: number;
+  maxSpeedKmph: number;
+  stops: Array<{ minutes: number }>;
+};
+
+/** `GET vehicles/trackers/trails?minutes=N`. */
+export type TrailsResponse = {
+  from: string;
+  to: string;
+  minutes: number;
+  vehicles: VehicleTrail[];
+};

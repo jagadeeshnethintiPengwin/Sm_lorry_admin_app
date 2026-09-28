@@ -209,11 +209,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  body: { padding: s(14), gap: s(8) },
+  body: { padding: s(14) },
+  // Every option is followed by another option or the cancel footer.
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
+    marginBottom: s(8),
     padding: s(11),
     backgroundColor: palette.white,
     borderWidth: StyleSheet.hairlineWidth,
@@ -231,7 +232,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 0,
   },
-  optionBody: { flex: 1, minWidth: 0 },
+  optionBody: { flex: 1, minWidth: 0, marginHorizontal: s(12) },
   optionLabel: font(11, '800', { color: palette.navy }),
   optionLabelRed: font(11, '800', { color: palette.red }),
   optionHint: {
@@ -247,7 +248,7 @@ const styles = StyleSheet.create({
    * what makes it the way out rather than the last item.
    */
   cancel: {
-    marginTop: s(4),
+    marginTop: s(4), // on top of the last option's 8px
     paddingTop: s(12),
     paddingBottom: s(2),
     alignItems: 'center',

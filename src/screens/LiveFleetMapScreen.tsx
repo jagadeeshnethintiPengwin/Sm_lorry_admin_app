@@ -1,595 +1,316 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BackHandler,
+  Keyboard,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+} from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import {
-  AppHeader,
-  BlinkDot,
-  Card,
-  Content,
-  FleetMap,
-  Icon,
-  IconWell,
-  Screen,
-} from '@components/index';
-import type { FleetVehicle } from '@components/common/FleetMap';
+import { FleetMap, Screen } from '@components/index';
+import type { FleetMapHandle } from '@components/common/FleetMap';
+import type { LatLng } from '@components/common/TripMap';
 import { palette } from '@theme/colors';
-import { font } from '@theme/fonts';
-import { radius } from '@theme/radius';
-import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
-import { tripService, type LiveTrip } from '@services/fleet.service';
 import type { RootStackParamList } from '@navigation/types';
 
+import { BottomSheet, SHEET_HANDLE, type SheetSnap } from './tracking/BottomSheet';
+import { trackingLayout } from './tracking/helpers';
+import { useLocationAllowed } from './tracking/hooks';
+import { LEGENDS, MapControls, type MapControl } from './tracking/MapControls';
+import { useReplayView } from './tracking/ReplayView';
+import { TopBar, type SegmentOption } from './tracking/TopBar';
+import { useTripsView } from './tracking/TripsView';
+import type { TrackingView } from './tracking/types';
+import { useUnitsView } from './tracking/UnitsView';
+
 /**
- * Screen 22 — Live Fleet Map.
+ * Screen 22 — Live Tracking, full screen.
  *
- *   TRACKING strip with a blinking LIVE chip · real Google map with a
- *   truck pucks (navy = moving, red = stopped), a Moving / Stopped legend and
- *   zoom · VEHICLES LIVE cards
+ *   the map edge to edge under a translucent status bar · a floating top bar
+ *   (back, title with its LIVE state and counts, the three views) · search and
+ *   filter chips under it · round map controls down the right · a draggable
+ *   sheet (peek / half / full) holding the list · a card for the picked
+ *   vehicle, or the replay's player, floated above the sheet
+ *
+ * The three views are the web panel's Live Tracking tabs — trips on the road,
+ * GPS units, replay — each in its own file under `./tracking`, each owning its
+ * data and filling in the map, the chrome and the sheet through one contract
+ * (`TrackingViewModel`). This file owns the one map and lays the chrome out so
+ * nothing floating ever sits on anything else.
  */
 
+const SEGMENTS: SegmentOption<TrackingView>[] = [
+  { key: 'trips', label: 'On the road' },
+  { key: 'units', label: 'GPS units' },
+  { key: 'replay', label: 'Replay' },
+];
 
-/**
- * A live trip, in the shape this screen draws.
- *
- * The tones are worked out from the data rather than written down beside each
- * row as they were: a lorry that has reported recently is gold, one that has
- * gone quiet is red, and one not yet under way is muted. That is a fact about
- * the vehicle, and it changes while the screen is open.
- */
-function toRow(trip: LiveTrip) {
-  const minutesSincePing = trip.lastPingAt
-    ? Math.round((Date.now() - new Date(trip.lastPingAt).getTime()) / 60000)
-    : null;
-
-  // Ten minutes of silence from a lorry that is supposed to be moving is the
-  // threshold the office already uses on the GPS alert.
-  const stale = minutesSincePing === null || minutesSincePing > 10;
-  const moving = trip.status === 'IN_TRANSIT';
-
-  const tone: 'gold' | 'red' | 'muted' = !moving
-    ? 'muted'
-    : stale
-      ? 'red'
-      : 'gold';
-
-  return {
-    /*
-     * What the vehicle's own tracker reports, passed to the map.
-     *
-     * `heading` lets the marker point the way the cab is facing; `stale` lets
-     * it draw a lorry we have stopped hearing from differently from one that
-     * is simply parked. Both are absent for a position relayed by the driver's
-     * phone, and the map draws neither rather than guessing.
-     */
-    heading: trip.heading ?? null,
-    stale,
-    /*
-     * Two ids, and they are not interchangeable.
-     *
-     * `id` keys the row and the marker — it must be unique per row, and a
-     * vehicle can appear on two trips, so the trip id is the right key. But
-     * Vehicle Details is a *vehicle* screen: handing it the trip id asks the
-     * API for `/vehicles/<a trip id>` and gets a 404, which is a details
-     * screen that never loads.
-     */
-    id: trip.tripId,
-    vehicleId: trip.vehicleId ?? null,
-    plate: trip.registration ?? '—',
-    driver: [trip.driver, trip.reference && `#${trip.reference}`]
-      .filter(Boolean)
-      .join(' · '),
-    route: trip.route ?? '—',
-    distance: trip.distanceKm
-      ? `${Math.round(trip.coveredKm ?? 0)}/${Math.round(trip.distanceKm)} km`
-      : '—',
-    /*
-     * The last fix, not a speed.
-     *
-     * The mock showed `62 km/h` and the row carried it as a literal. Nothing
-     * reports speed — the ping records a position — so this says the one thing
-     * that is true and useful: how long ago the lorry was last heard from.
-     */
-    heard:
-      minutesSincePing === null
-        ? 'No signal'
-        : minutesSincePing < 1
-          ? 'Just now'
-          : `${minutesSincePing} min ago`,
-    tone,
-    /*
-     * Where this position came from, in the office's words.
-     *
-     * The board carries two feeds — the driver's phone and the lorry's own
-     * box — and this screen showed them identically, so an operator could not
-     * tell a trip being followed by the app from one being followed by the
-     * tracker. That is the first question asked when a lorry looks wrong on
-     * the map, because the answer decides who to ring: the driver, or the
-     * yard. The web panel has said which since it was built; this had not.
-     *
-     * `last-known` is neither: it is the last thing anyone heard, with nothing
-     * reporting now, and saying so is more use than implying a live feed.
-     */
-    source:
-      trip.source === 'app'
-        ? 'Driver phone'
-        : trip.source === 'tracker'
-          ? 'Lorry tracker'
-          : 'Last known',
-    sourceTone:
-      trip.source === 'app'
-        ? ('gold' as const)
-        : trip.source === 'tracker'
-          ? ('navy' as const)
-          : ('muted' as const),
-    position: trip.location
-      ? { latitude: trip.location.lat, longitude: trip.location.lng }
-      : null,
-    moving,
-  };
-}
+/** The space between floating things, and the least map worth leaving. */
+const SPACING = s(10);
+const MIN_MAP = s(140);
+/** The controls column's footprint on the right edge, kept clear of fits. */
+const CONTROLS_WIDTH = s(12) + s(40) + s(8);
 
 export const LiveFleetMapScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const isFocused = useIsFocused();
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const mapRef = useRef<FleetMapHandle | null>(null);
 
-  const [trips, setTrips] = useState<LiveTrip[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [view, setView] = useState<TrackingView>('trips');
+  const [snap, setSnap] = useState<SheetSnap>('peek');
 
   /*
-   * The fleet, from the fleet.
-   *
-   * `FLEET` and `FLEET_POSITIONS` were three invented lorries — plates,
-   * drivers, speeds and fixed coordinates — shown identically to every office
-   * that opened this screen, while `/trips/live` served the real ones the
-   * whole time. The header said "18 vehicles tracking" beside three rows.
+   * All three views stay mounted so each keeps its filters and selection;
+   * only the one on show (on a focused screen) polls. "On the road" is the
+   * only one on the three-second board.
    */
-  const load = useCallback(async () => {
-    setFailure(null);
-    try {
-      setTrips(await tripService.live());
-    } catch (error) {
-      setFailure((error as Error).message || 'Could not load the fleet.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const trips = useTripsView({ active: isFocused && view === 'trips', mapRef, setSnap, navigation });
+  const units = useUnitsView({ active: isFocused && view === 'units', mapRef, setSnap, navigation });
+  const replay = useReplayView({ active: isFocused && view === 'replay', mapRef, setSnap, navigation });
+  const vm = view === 'trips' ? trips : view === 'units' ? units : replay;
 
+  /* ---------------------------------------------------------- map options */
+  const [mapType, setMapType] = useState<'standard' | 'hybrid'>('standard');
+  const [traffic, setTraffic] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const locationAllowed = useLocationAllowed();
+  const userLocation = useRef<LatLng | null>(null);
+
+  /* ---------------------------------------------------------- layout */
+  /*
+   * Measured, not assumed: the top stack's height changes with the view (the
+   * replay floats two chip rows, a picked vehicle hides the search), and the
+   * card's with what it has to say. Until measured, fair estimates.
+   */
+  const [topBottom, setTopBottom] = useState(insets.top + s(190));
+  const [headerHeight, setHeaderHeight] = useState(s(64));
+  const [cardHeight, setCardHeight] = useState(0);
+
+  const hasCard = Boolean(vm.card);
+  const layout = useMemo(
+    () =>
+      trackingLayout({
+        windowHeight,
+        topChromeBottom: topBottom,
+        headerHeight,
+        handleHeight: SHEET_HANDLE,
+        bottomInset: insets.bottom,
+        cardHeight: hasCard ? cardHeight : 0,
+        spacing: SPACING,
+        minMap: MIN_MAP,
+      }),
+    [windowHeight, topBottom, headerHeight, insets.bottom, hasCard, cardHeight],
+  );
+  // The card floats over a resting sheet; an expanded sheet covers its place.
+  const showCard = hasCard && snap === 'peek';
+
+  // A new card starts unmeasured, so a stale height never places it.
+  useEffect(() => {
+    if (!hasCard) {
+      setCardHeight(0);
+    }
+  }, [hasCard]);
+
+  const sheetTop = windowHeight - layout[snap];
+  const controlsTop = topBottom + SPACING;
+  const controlsBottom =
+    (showCard ? windowHeight - layout.cardBottom - cardHeight : sheetTop) - SPACING;
+
+  /*
+   * What the map must keep its pictures clear of: the top stack, the controls
+   * column, and the resting sheet with its card. Fits and "centre on this
+   * lorry" land in what is left.
+   */
+  const mapInsets = useMemo(
+    () => ({
+      top: Math.round(topBottom + s(4)),
+      right: CONTROLS_WIDTH,
+      bottom: Math.round((showCard ? layout.bottomCover : layout.peek) + s(4)),
+      left: s(4),
+    }),
+    [topBottom, showCard, layout.bottomCover, layout.peek],
+  );
+
+  /* ---------------------------------------------------------- controls */
+  const controls = useMemo<MapControl[]>(() => {
+    const list: MapControl[] = [
+      {
+        key: 'fit',
+        icon: 'maximize-2',
+        label: 'Fit all vehicles',
+        onPress: () => mapRef.current?.fitTo(vm.allCoordinates),
+      },
+    ];
+    // Only where permission is already granted — this screen never asks.
+    if (locationAllowed) {
+      list.push({
+        key: 'me',
+        icon: 'locate-fixed',
+        label: 'My location',
+        onPress: () => {
+          if (userLocation.current) {
+            mapRef.current?.focusOn(userLocation.current, true);
+          }
+        },
+      });
+    }
+    list.push(
+      {
+        key: 'type',
+        icon: 'layers',
+        label: mapType === 'standard' ? 'Switch to satellite view' : 'Switch to map view',
+        active: mapType !== 'standard',
+        onPress: () => setMapType(t => (t === 'standard' ? 'hybrid' : 'standard')),
+      },
+      {
+        key: 'legend',
+        icon: 'scroll-text',
+        label: legendOpen ? 'Hide the legend' : 'Show the legend',
+        active: legendOpen,
+        onPress: () => setLegendOpen(open => !open),
+      },
+      {
+        key: 'traffic',
+        icon: 'activity',
+        label: traffic ? 'Hide traffic' : 'Show traffic',
+        active: traffic,
+        onPress: () => setTraffic(on => !on),
+      },
+    );
+    return list;
+  }, [vm.allCoordinates, locationAllowed, mapType, legendOpen, traffic]);
+
+  /* ---------------------------------------------------------- back */
+  /*
+   * Android back undoes the screen's own state before it leaves: the legend,
+   * then the view's selection (or the replay's focus), then an expanded sheet.
+   * Held in a ref so the listener is registered once per focus, not per render.
+   */
+  const onBack = useRef<() => boolean>(() => false);
+  onBack.current = () => {
+    if (legendOpen) {
+      setLegendOpen(false);
+      return true;
+    }
+    if (vm.onBack()) {
+      return true;
+    }
+    if (snap !== 'peek') {
+      setSnap('peek');
+      return true;
+    }
+    return false;
+  };
   useFocusEffect(
     useCallback(() => {
-      load();
-      /*
-       * Re-read while the screen is open. A live map that only loads once is a
-       * screenshot; the office leaves this open on a desk.
-       *
-       * Three seconds, the rate the driver app reports at, so the board shows
-       * every position the server is given rather than one in seven. At twenty
-       * it was the slowest part of the chain: a lorry jumped a whole block
-       * between refreshes while the server had held the intervening fixes all
-       * along. The screen stops polling when it loses focus —
-       * `useFocusEffect` clears this — so it costs nothing on another tab.
-       */
-      const timer = setInterval(load, 3_000);
-      return () => clearInterval(timer);
-    }, [load]),
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () =>
+        onBack.current(),
+      );
+      return () => subscription.remove();
+    }, []),
   );
 
-  const rows = useMemo(() => trips.map(toRow), [trips]);
-  const moving = useMemo(() => rows.filter(row => row.moving).length, [rows]);
-
-  /* Only the lorries that have reported can be drawn. */
-  const markers = useMemo<FleetVehicle[]>(
-    () =>
-      rows
-        .filter(row => row.position)
-        .map(row => ({
-          id: row.id,
-          registration: row.plate,
-          position: row.position as FleetVehicle['position'],
-          moving: row.moving,
-          heading: row.heading,
-          stale: row.stale,
-        })),
-    [rows],
-  );
-
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = useMemo(
-    () => rows.find(row => row.id === selectedId) ?? null,
-    [rows, selectedId],
-  );
-
-  const openVehicle = useCallback(
-    (vehicleId: string | null) => {
-      /*
-       * A row whose trip carries no vehicle id cannot open a vehicle. Rare —
-       * the board joins the vehicle in — but a dead tap is worse than an
-       * obviously inert row.
-       */
-      if (vehicleId) {
-        navigation.navigate('VehicleDetails', { vehicleId });
-      }
-    },
-    [navigation],
-  );
+  const changeView = useCallback((next: TrackingView) => {
+    Keyboard.dismiss();
+    setLegendOpen(false);
+    setSnap('peek');
+    setView(next);
+  }, []);
 
   return (
-    <Screen backgroundColor={palette.white}>
-      <AppHeader
-        title="Live Fleet"
-        subtitle={`${rows.length} ${rows.length === 1 ? "vehicle" : "vehicles"} tracking`}
-        showBack
-        onBackPress={navigation.goBack}
+    <Screen backgroundColor={palette.screenBg} statusBarStyle="dark-content">
+      <FleetMap
+        ref={mapRef}
+        vehicles={vm.markers}
+        lines={vm.lines}
+        pins={vm.pins}
+        selectedId={vm.selectedId}
+        onSelect={vm.onSelectMarker}
+        insets={mapInsets}
+        mapType={mapType}
+        showsTraffic={traffic}
+        showsUserLocation={locationAllowed}
+        onUserLocation={position => {
+          userLocation.current = position;
+        }}
+        fitKey={vm.fitKey}
+        fitCoordinates={vm.fitCoordinates}
+        onMapPress={() => {
+          Keyboard.dismiss();
+          setLegendOpen(false);
+        }}
+        onUserGesture={vm.onUserGesture}
+        style={StyleSheet.absoluteFill}
       />
 
-      {/* Tracking strip */}
-      <View style={styles.trackingStrip}>
-        <View>
-          <Text style={styles.trackingLabel}>TRACKING</Text>
-          {/* Counted, not asserted. The strip claimed 18 live and 11 idle
-              beside three hardcoded rows. */}
-          <Text style={styles.trackingValue}>
-            {`${moving} moving · ${rows.length - moving} idle`}
-          </Text>
-        </View>
-        <View style={styles.liveChip}>
-          <BlinkDot color={palette.navy} size={6} />
-          <Text style={styles.liveText}>LIVE</Text>
-        </View>
-      </View>
+      <MapControls
+        top={controlsTop}
+        available={controlsBottom - controlsTop}
+        controls={controls}
+        legendOpen={legendOpen}
+        legend={LEGENDS[view]}
+      />
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
-        {/* Map */}
-        <FleetMap
-          vehicles={markers}
-          height={230}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
+      {showCard ? (
+        <View
+          style={[
+            styles.card,
+            { bottom: layout.cardBottom },
+            // Unmeasured, it cannot be placed yet; one frame unseen beats a jump.
+            cardHeight ? null : styles.unmeasured,
+          ]}
+          onLayout={event => setCardHeight(Math.round(event.nativeEvent.layout.height))}
+          pointerEvents="box-none"
         >
+          {vm.card}
+        </View>
+      ) : null}
 
-          {/* Legend */}
-          <View style={styles.legend}>
-            <View style={styles.legendItem}>
-              <View style={[styles.legendDot, styles.legendGold]} />
-              <Text style={styles.legendText}>Moving</Text>
-            </View>
-            <View style={styles.legendItem}>
-              <View style={[styles.legendDot, styles.legendRed]} />
-              <Text style={styles.legendText}>Stopped</Text>
-            </View>
-            {/*
-              The third state the map now draws.
-              
-              A legend that names two of three colours is worse than none: an
-              operator sees a grey puck, finds no grey in the key, and reads it
-              as one of the two that are listed.
-            */}
-            <View style={styles.legendItem}>
-              <View style={[styles.legendDot, styles.legendStale]} />
-              <Text style={styles.legendText}>No signal</Text>
-            </View>
-          </View>
+      <BottomSheet
+        snap={snap}
+        onSnapChange={setSnap}
+        heights={layout}
+        header={vm.sheetHeader}
+        onHeaderLayout={height => setHeaderHeight(Math.round(height))}
+        bottomInset={insets.bottom}
+        refreshing={vm.refreshing}
+        onRefresh={vm.onRefresh}
+        accessibilityLabel={
+          view === 'units' ? 'GPS unit list' : view === 'replay' ? 'Replay lorries' : 'Vehicle list'
+        }
+      >
+        {vm.sheetBody}
+      </BottomSheet>
 
-          {/*
-            The tapped lorry, spelled out.
-
-            A marker is rasterised to the size of its own view, so a plate long
-            enough to overflow it is cut off with no way around it from inside
-            the marker. This card is an ordinary view laid over the map: it has
-            no such bound, so the registration is shown in full however long it
-            is, with the detail that will not fit on a puck.
-          */}
-          {selected ? (
-            <Pressable
-              style={styles.selectedCard}
-              onPress={() => openVehicle(selected.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`${selected.plate}, ${selected.heard}. Open vehicle`}
-            >
-              <View style={styles.selectedHead}>
-                <Text style={styles.selectedPlate}>{selected.plate}</Text>
-                <Pressable
-                  onPress={() => setSelectedId(null)}
-                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                  accessibilityRole="button"
-                  accessibilityLabel="Dismiss"
-                >
-                  <Icon name="x" size={14} color={palette.slate400} />
-                </Pressable>
-              </View>
-              <Text style={styles.selectedDriver} numberOfLines={1}>
-                {selected.driver}
-              </Text>
-              <View style={styles.sourceRow}>
-                <View
-                  style={[
-                    styles.sourceDot,
-                    selected.sourceTone === 'gold'
-                      ? { backgroundColor: palette.gold }
-                      : selected.sourceTone === 'navy'
-                        ? { backgroundColor: palette.navy }
-                        : { backgroundColor: palette.slate400 },
-                  ]}
-                />
-                <Text style={styles.sourceText}>
-                  Tracking via {selected.source.toLowerCase()}
-                </Text>
-              </View>
-              <View style={styles.selectedFoot}>
-                <Text style={styles.selectedRoute} numberOfLines={1}>
-                  {selected.route}
-                </Text>
-                <Text
-                  style={
-                    selected.tone === 'red'
-                      ? styles.fleetSpeedRed
-                      : selected.tone === 'gold'
-                        ? styles.fleetSpeedGold
-                        : styles.fleetSpeedMuted
-                  }
-                >
-                  {selected.heard}
-                </Text>
-              </View>
-            </Pressable>
-          ) : null}
-
-          {/*
-            The zoom +/- buttons are gone: neither had a handler — they
-            rendered, they pressed, and nothing happened — and the map is
-            already pinch-zoomable. The customer app's map lost the same pair
-            for the same reason.
-          */}
-        </FleetMap>
-
-        <Text style={styles.section}>VEHICLES LIVE</Text>
-
-        {failure ? (
-          <Card padding={14}>
-            <Text style={styles.stateTitle}>Could not load the fleet</Text>
-            <Text style={styles.stateBody}>{failure}</Text>
-          </Card>
-        ) : loading && !rows.length ? (
-          <Card padding={14}>
-            <Text style={styles.stateBody}>Finding vehicles on the road…</Text>
-          </Card>
-        ) : !rows.length ? (
-          <Card padding={14}>
-            <Text style={styles.stateTitle}>Nothing on the road</Text>
-            <Text style={styles.stateBody}>
-              Live vehicles appear here once a trip is under way.
-            </Text>
-          </Card>
-        ) : (
-          rows.map(vehicle => (
-            <Card
-              key={vehicle.id}
-              padding={10}
-              onPress={() => openVehicle(vehicle.vehicleId)}
-              accessibilityLabel={`${vehicle.plate}, ${vehicle.heard}`}
-              accentColor={
-                vehicle.tone === 'gold'
-                  ? palette.gold
-                  : vehicle.tone === 'red'
-                    ? palette.red
-                    : undefined
-              }
-              accentWidth={3}
-            >
-              <View style={styles.fleetRow}>
-                <IconWell
-                  icon="truck"
-                  size={26}
-                  iconSize={14}
-                  backgroundColor={
-                    vehicle.tone === 'gold'
-                      ? palette.goldTint
-                      : vehicle.tone === 'red'
-                        ? palette.redTint
-                        : palette.navyTint
-                  }
-                  color={
-                    vehicle.tone === 'gold'
-                      ? palette.gold
-                      : vehicle.tone === 'red'
-                        ? palette.red
-                        : palette.navy
-                  }
-                  borderRadius={radius.md}
-                />
-
-                <View style={styles.fleetBody}>
-                  <View style={styles.fleetHead}>
-                    <Text style={styles.fleetPlate} numberOfLines={1}>
-                      {vehicle.plate}
-                    </Text>
-                    <Text
-                      style={
-                        vehicle.tone === 'gold'
-                          ? styles.fleetSpeedGold
-                          : vehicle.tone === 'red'
-                            ? styles.fleetSpeedRed
-                            : styles.fleetSpeedMuted
-                      }
-                      numberOfLines={1}
-                    >
-                      {vehicle.heard}
-                    </Text>
-                  </View>
-
-                  <Text style={styles.fleetDriver} numberOfLines={1}>
-                    {vehicle.driver}
-                  </Text>
-
-                  {/* Which feed placed this lorry — the same thing the web
-                      panel badges, and the first question asked when one looks
-                      wrong on the map. */}
-                  <View style={styles.sourceRow}>
-                    <View
-                      style={[
-                        styles.sourceDot,
-                        vehicle.sourceTone === 'gold'
-                          ? { backgroundColor: palette.gold }
-                          : vehicle.sourceTone === 'navy'
-                            ? { backgroundColor: palette.navy }
-                            : { backgroundColor: palette.slate400 },
-                      ]}
-                    />
-                    <Text style={styles.sourceText}>{vehicle.source}</Text>
-                  </View>
-
-                  <View style={styles.fleetFoot}>
-                    <Text style={styles.fleetRoute} numberOfLines={1}>
-                      {vehicle.route}
-                    </Text>
-                    <Text style={styles.fleetDistancePlain} numberOfLines={1}>
-                      {vehicle.distance}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </Card>
-          ))
-        )}
-      </Content>
+      <TopBar
+        top={insets.top + s(8)}
+        title="Live Tracking"
+        subtitle={vm.subtitle}
+        live={vm.live}
+        segments={SEGMENTS}
+        segment={view}
+        onSegment={changeView}
+        onBack={navigation.goBack}
+        onBottom={bottom => setTopBottom(Math.round(bottom))}
+      >
+        {vm.topExtras}
+      </TopBar>
     </Screen>
   );
 };
 
 const styles = StyleSheet.create({
-  sourceRow: { flexDirection: 'row', alignItems: 'center', marginTop: s(3) },
-  sourceDot: { width: 6, height: 6, borderRadius: 3, marginRight: s(5) },
-  sourceText: font(9, '700', { color: palette.slate500 }),
-  /*
-   * Anchored to the bottom of the map, clear of the legend in the top-left.
-   * A plain view, so nothing about it is subject to the marker bitmap that
-   * clips a long registration on the puck itself.
-   */
-  selectedCard: {
-    position: 'absolute',
-    left: s(10),
-    right: s(10),
-    bottom: s(10),
-    backgroundColor: palette.white,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-    paddingVertical: s(9),
-    paddingHorizontal: s(11),
-    ...shadows.card,
-  },
-  selectedHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: s(8),
-  },
-  /* No `numberOfLines`: showing this in full is the point of the card. */
-  selectedPlate: {
-    ...font(13, '800', { color: palette.navy, letterSpacing: 0.3 }),
-    flexShrink: 1,
-  },
-  selectedDriver: {
-    ...font(9, '600', { color: palette.slate500 }),
-    marginTop: s(2),
-  },
-  selectedFoot: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: s(10),
-    marginTop: s(5),
-  },
-  selectedRoute: {
-    ...font(9, '700', { color: palette.navy }),
-    flexShrink: 1,
-  },
-  stateTitle: font(12, '800', { color: palette.navy }),
-  stateBody: {
-    ...font(10, '500', { color: palette.slate500, lineHeight: 1.5 }),
-    marginTop: s(3),
-  },
-  trackingStrip: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: s(10),
-    paddingHorizontal: s(12),
-    backgroundColor: palette.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: palette.border,
-  },
-  trackingLabel: font(8, '800', { color: palette.slate500, letterSpacing: 1 }),
-  trackingValue: font(12, '800', { color: palette.navy }),
-  liveChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: s(5),
-    paddingVertical: s(4),
-    paddingHorizontal: s(10),
-    backgroundColor: palette.navyTint,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.navy,
-    borderRadius: s(20),
-  },
-  liveText: font(9, '800', { color: palette.navy }),
-
-  contentTop: { paddingTop: s(10) },
-
-
-  legend: {
-    position: 'absolute',
-    bottom: s(8),
-    left: s(8),
-    flexDirection: 'row',
-    gap: s(8),
-    backgroundColor: palette.white,
-    paddingVertical: s(5),
-    paddingHorizontal: s(8),
-    borderRadius: radius.md,
-    ...shadows.subtle,
-  },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: s(3) },
-  legendDot: { width: s(6), height: s(6), borderRadius: radius.full },
-  legendGold: { backgroundColor: palette.gold },
-  legendStale: {
-    backgroundColor: palette.navyTint,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.slate400,
-  },
-  legendRed: { backgroundColor: palette.red },
-  legendText: font(8, '800', { color: palette.navy }),
-
-
-  section: {
-    ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
-    marginBottom: s(8),
-  },
-
-  fleetRow: { flexDirection: 'row', alignItems: 'center', gap: s(8) },
-  fleetBody: { flex: 1, minWidth: 0 },
-  fleetHead: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  fleetPlate: font(10, '800', { color: palette.navy, letterSpacing: 0.5 }),
-  fleetSpeedGold: font(8, '800', { color: palette.goldText }),
-  fleetSpeedRed: font(8, '800', { color: palette.red }),
-  fleetSpeedMuted: font(8, '800', { color: palette.slate500 }),
-  fleetDriver: {
-    ...font(9, '400', { color: palette.slate500 }),
-    marginTop: s(1),
-  },
-  fleetFoot: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: s(3),
-  },
-  fleetRoute: font(9, '800', { color: palette.navy }),
-  // The mock leaves this one uncoloured, so it inherits the body ink.
-  fleetDistancePlain: font(9, '800', { color: palette.slate900 }),
+  card: { position: 'absolute', left: s(12), right: s(12) },
+  unmeasured: { opacity: 0 },
 });

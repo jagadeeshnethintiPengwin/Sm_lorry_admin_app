@@ -144,11 +144,15 @@ const styles = StyleSheet.create({
   leg: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(10),
   },
   // `alignSelf: stretch` is what gives the rail the leg's full height, so the
   // connector below the dot can claim whatever the address does not.
-  rail: { alignItems: 'center', alignSelf: 'stretch', paddingTop: s(4) },
+  rail: {
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    paddingTop: s(4),
+    marginRight: s(10),
+  },
   dot: {
     width: s(8),
     height: s(8),

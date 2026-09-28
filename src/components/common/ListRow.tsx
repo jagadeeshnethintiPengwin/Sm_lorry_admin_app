@@ -64,7 +64,14 @@ const ListRowComponent: React.FC<ListRowProps> = ({
   const content = (
     <>
       {leading}
-      <View style={styles.body}>
+      {/* The body sits between every other piece, so it carries the gaps. */}
+      <View
+        style={[
+          styles.body,
+          leading ? { marginLeft: s(gap) } : null,
+          trailing || showChevron ? { marginRight: s(gap) } : null,
+        ]}
+      >
         <Text style={styles.title} numberOfLines={1}>
           {title}
         </Text>
@@ -95,7 +102,6 @@ const ListRowComponent: React.FC<ListRowProps> = ({
     {
       paddingVertical: s(paddingVertical),
       paddingHorizontal: s(paddingHorizontal),
-      gap: s(gap),
     },
     divider ? styles.divider : null,
     accentColor

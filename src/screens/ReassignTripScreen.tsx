@@ -312,10 +312,14 @@ const styles = StyleSheet.create({
   settled: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     backgroundColor: palette.redTint,
   },
-  settledText: { ...font(11, '600', { color: palette.navy }), flex: 1 },
+  // Icon takes no style, so the spacing after it sits on the text.
+  settledText: {
+    ...font(11, '600', { color: palette.navy }),
+    flex: 1,
+    marginLeft: s(10),
+  },
   warn: { backgroundColor: palette.goldTint, marginTop: s(2) },
   warnText: font(10, '700', { color: palette.goldText }),
 });

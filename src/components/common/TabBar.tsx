@@ -184,7 +184,6 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'column',
     alignItems: 'center',
-    gap: s(3),
     position: 'relative',
   },
   // The well follows the glyph down, so the icon stays centred in it and the
@@ -194,6 +193,7 @@ const styles = StyleSheet.create({
     height: s(26),
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: s(3),
   },
   dot: {
     position: 'absolute',

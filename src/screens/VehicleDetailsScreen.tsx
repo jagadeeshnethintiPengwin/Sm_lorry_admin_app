@@ -645,7 +645,7 @@ export const VehicleDetailsScreen: React.FC = () => {
               appeared even on an unassigned truck, and nothing in the system
               measures on-time performance per driver at all.
             */}
-            <Text style={styles.driverName}>
+            <Text style={styles.driverName} numberOfLines={1}>
               {driverName || 'No driver assigned'}
             </Text>
             <View style={styles.driverMeta}>
@@ -775,8 +775,15 @@ export const VehicleDetailsScreen: React.FC = () => {
         <Text style={[styles.section, styles.sectionGap]}>SPECIFICATIONS</Text>
         <Card padding={12}>
           <View style={styles.specGrid}>
-            {specs.map((spec: { label: string; value: string }) => (
-              <View key={spec.label} style={styles.specCell}>
+            {specs.map((spec: { label: string; value: string }, index: number) => (
+              <View
+                key={spec.label}
+                style={[
+                  styles.specCell,
+                  index % 2 === 0 && styles.specCellLeft,
+                  index > 1 && styles.specCellBelow,
+                ]}
+              >
                 <Text style={styles.specLabel}>{spec.label}</Text>
                 <Text style={styles.specValue}>{spec.value}</Text>
               </View>
@@ -844,7 +851,11 @@ export const VehicleDetailsScreen: React.FC = () => {
               */}
               {doc.hasFile ? (
                 reviewingId === doc.id ? (
-                  <ActivityIndicator size="small" color={palette.navy} />
+                  <ActivityIndicator
+                    size="small"
+                    color={palette.navy}
+                    style={styles.reviewSpinner}
+                  />
                 ) : doc.reviewStatus === 'APPROVED' ? (
                   <View style={styles.docApproved}>
                     <Icon name="check-circle-2" size={13} color={palette.green} />
@@ -963,6 +974,7 @@ export const VehicleDetailsScreen: React.FC = () => {
             padding={12}
             fontSize={12}
             flex={1}
+            style={styles.footerBtnGap}
             loading={deleting}
             disabled={deleting}
             onPress={confirmRemove}
@@ -1014,7 +1026,6 @@ const styles = StyleSheet.create({
   heroRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     marginBottom: s(12),
   },
   heroTile: {
@@ -1026,6 +1037,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.card,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(10),
   },
   heroText: { flex: 1 },
   heroKicker: font(8, '800', { color: palette.gold, letterSpacing: 1.5 }),
@@ -1035,11 +1047,13 @@ const styles = StyleSheet.create({
     opacity: 0.85,
     marginTop: s(1),
   },
-  heroChips: { flexDirection: 'row', flexWrap: 'wrap', gap: s(5) },
+  // Cancels the last line's chip marginBottom, so the space below is unchanged.
+  heroChips: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: -s(5) },
   heroChipGold: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
+    marginRight: s(5),
+    marginBottom: s(5),
     paddingVertical: s(3),
     paddingHorizontal: s(8),
     backgroundColor: alpha.gold20,
@@ -1047,8 +1061,14 @@ const styles = StyleSheet.create({
     borderColor: alpha.gold40,
     borderRadius: radius.lg,
   },
-  heroChipGoldText: font(8, '800', { color: palette.gold, letterSpacing: 0.5 }),
+  // Only used with a trip, when the BlinkDot always sits before it.
+  heroChipGoldText: {
+    ...font(8, '800', { color: palette.gold, letterSpacing: 0.5 }),
+    marginLeft: s(3),
+  },
   heroChip: {
+    marginRight: s(5),
+    marginBottom: s(5),
     paddingVertical: s(3),
     paddingHorizontal: s(8),
     backgroundColor: alpha.white10,
@@ -1064,7 +1084,7 @@ const styles = StyleSheet.create({
   },
   sectionGap: { marginTop: s(14) },
 
-  driverCard: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  driverCard: { flexDirection: 'row', alignItems: 'center' },
   driverAvatar: {
     width: s(38),
     height: s(38),
@@ -1085,15 +1105,17 @@ const styles = StyleSheet.create({
     borderWidth: s(2),
     borderColor: palette.white,
   },
-  driverBody: { flex: 1 },
+  driverBody: { flex: 1, marginHorizontal: s(10) },
   driverName: font(11, '800', { color: palette.navy }),
   driverMeta: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     marginTop: s(1),
   },
-  driverTrips: font(9, '800', { color: palette.navy }),
+  driverTrips: {
+    ...font(9, '800', { color: palette.navy }),
+    marginLeft: s(4),
+  },
   driverStats: font(9, '400', { color: palette.slate500 }),
   callBtn: {
     width: s(32),
@@ -1114,13 +1136,15 @@ const styles = StyleSheet.create({
   pillNavy: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     backgroundColor: palette.navyTint,
     borderRadius: radius.sm,
   },
-  pillNavyText: font(8, '800', { color: palette.navy }),
+  pillNavyText: {
+    ...font(8, '800', { color: palette.navy }),
+    marginLeft: s(3),
+  },
   route: { marginBottom: s(6) },
   progressHead: {
     flexDirection: 'row',
@@ -1137,8 +1161,12 @@ const styles = StyleSheet.create({
   },
   fill: { height: '100%', width: '21%', borderRadius: radius.xxs },
 
-  specGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: s(12), columnGap: s(10) },
+  specGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   specCell: { width: '47%' },
+  // Always two to a line (47% each), so the gaps go by index: a trailing
+  // margin on every cell would stop two fitting on a line.
+  specCellLeft: { marginRight: s(10) },
+  specCellBelow: { marginTop: s(12) },
   specLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.5 }),
   specValue: {
     ...font(11, '800', { color: palette.navy }),
@@ -1148,7 +1176,6 @@ const styles = StyleSheet.create({
   docRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     paddingVertical: s(11),
     paddingHorizontal: s(12),
   },
@@ -1156,7 +1183,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: palette.divider,
   },
-  docBody: { flex: 1 },
+  // Every child after the icon well carries the row's gap as a marginLeft.
+  docBody: { flex: 1, marginLeft: s(10) },
   docName: font(11, '800', { color: palette.navy }),
   docMeta: font(9, '400', { color: palette.slate500 }),
   docMetaRed: font(9, '800', { color: palette.red }),
@@ -1164,17 +1192,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: s(14),
     marginTop: s(9),
-    marginBottom: s(2),
+    // The 2 below the key, less the last line's item marginBottom.
+    marginBottom: s(2) - s(14),
     paddingHorizontal: s(2),
   },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: s(5) },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: s(14),
+    marginBottom: s(14),
+  },
   legendDot: { width: s(7), height: s(7), borderRadius: radius.full },
-  legendText: font(9, '600', { color: palette.slate500 }),
+  legendText: {
+    ...font(9, '600', { color: palette.slate500 }),
+    marginLeft: s(5),
+  },
   eye: {
     width: s(28),
     height: s(28),
+    marginLeft: s(10),
     backgroundColor: palette.surfaceAlt,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
@@ -1192,7 +1229,6 @@ const styles = StyleSheet.create({
   approveAllBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     paddingVertical: s(4),
     paddingHorizontal: s(9),
     borderRadius: radius.pill,
@@ -1200,11 +1236,16 @@ const styles = StyleSheet.create({
     borderColor: palette.green,
     backgroundColor: palette.white,
   },
-  approveAllText: font(9, '800', { color: palette.green }),
+  approveAllText: {
+    ...font(9, '800', { color: palette.green }),
+    marginLeft: s(4),
+  },
 
+  reviewSpinner: { marginLeft: s(10) },
   reviewBtn: {
     width: s(28),
     height: s(28),
+    marginLeft: s(10),
     borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1221,11 +1262,13 @@ const styles = StyleSheet.create({
   docApproved: {
     width: s(28),
     height: s(28),
+    marginLeft: s(10),
     alignItems: 'center',
     justifyContent: 'center',
   },
 
-  footerRow: { flexDirection: 'row', gap: s(8) },
+  footerRow: { flexDirection: 'row' },
+  footerBtnGap: { marginRight: s(8) },
 
   pressed: { opacity: 0.75 },
 });

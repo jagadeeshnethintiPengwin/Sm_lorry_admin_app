@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -19,13 +19,28 @@ import {
   Button,
   Card,
   ConfirmDialog,
+  ContactPersonRow,
   Content,
+  CustomerCard,
   Footer,
   Icon,
   IconWell,
   RadialGlow,
   Screen,
   Select,
+  TRACKING_HELP,
+  TRACKING_LABEL,
+  TRACKING_SOURCES,
+  TrackingSourcePicker,
+  TrackingEditChip,
+  TrackingSourceSheet,
+  canChangeTracking,
+  HaltAlertsPicker,
+  haltBody,
+  useFleetHaltMinutes,
+  type HaltChoice,
+  asTrackingSource,
+  bookedForOf,
 } from '@components/index';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -38,6 +53,7 @@ import {
   driverService,
   vehicleService,
   type AdminDocument,
+  type TrackingSource,
 } from '@services/fleet.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
@@ -60,7 +76,7 @@ type Dialog = {
  * Screen 17 — Review Booking.
  *
  *   navy hero (#ST-2026-8842, blinking PENDING chip, route, meta strip) ·
- *   CUSTOMER card with call · LOCATIONS (loading / unloading) · PACKAGE 2×2 ·
+ *   CUSTOMER card (the full record, call / WhatsApp, Full details) · LOCATIONS (loading / unloading + receiver) · PACKAGE 2×2 ·
  *   attached documents pair · ASSIGN VEHICLE and ASSIGN DRIVER selects, each
  *   with the confirmed best-match card · Reject / Approve & Dispatch footer
  */
@@ -179,6 +195,16 @@ export const BookingReviewScreen: React.FC = () => {
 
   const [vehicle, setVehicle] = useState('');
   const [driver, setDriver] = useState('');
+  /*
+   * Both feeds by default, as on the web panel: the driver's phone and the
+   * lorry's box each report and the map shows whichever spoke last, so a dead
+   * phone or a box out of coverage never leaves a load unseen.
+   */
+  const [trackingSource, setTrackingSource] = useState<TrackingSource>('BOTH');
+  // Idle-halt alerts for the trip, as the web panel asks at approval: on by
+  // default, at the fleet's own threshold until the office changes it.
+  const fleetHaltMinutes = useFleetHaltMinutes();
+  const [halt, setHalt] = useState<HaltChoice>({ enabled: true, minutes: '' });
   const [busy, setBusy] = useState(false);
 
   /*
@@ -325,36 +351,11 @@ export const BookingReviewScreen: React.FC = () => {
       .map(w => w[0]?.toUpperCase() ?? '')
       .join('') || '—';
 
-  /**
-   * Rings the customer on this booking.
-   *
-   * It dialled `+91 98765 43210` — a seed number, the same one on four other
-   * screens — so pressing Call on any booking rang one fixed person who was
-   * usually not the customer. On a screen whose job is to approve or reject a
-   * shipment, that is a call to the wrong company about somebody else's load.
-   *
-   * Does nothing when there is no number rather than dialling a placeholder:
-   * an operator who hears the wrong person answer has already done the damage.
+  /*
+   * The customer on the booking this screen is reviewing — every Customer
+   * column plus `user { name, mobile }`, which the card below reads in full.
    */
-  /* Read from the booking this screen is reviewing. */
   const customer = (booking.data as Record<string, any> | null)?.customer;
-  const customerName: string =
-    customer?.company || customer?.user?.name || 'Customer';
-  const contactName: string = customer?.company ? customer?.user?.name : '';
-  const customerMobile: string = customer?.user?.mobile ?? '';
-  const customerInitials = customerName
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((word: string) => word[0] ?? '')
-    .join('')
-    .toUpperCase();
-
-  const call = useCallback(() => {
-    if (!customerMobile) {
-      return;
-    }
-    Linking.openURL(`tel:${customerMobile}`).catch(() => undefined);
-  }, [customerMobile]);
 
   /**
    * Reports the outcome, then returns to the list *on the bucket it moved to*.
@@ -399,6 +400,8 @@ export const BookingReviewScreen: React.FC = () => {
           vehicleId: vehicle,
           driverId: driver,
           ...(assignOffDuty ? { assignOffDuty: true } : {}),
+          trackingSource,
+          ...haltBody(halt, fleetHaltMinutes),
         });
         finish(
           'Approved & dispatched',
@@ -465,7 +468,7 @@ export const BookingReviewScreen: React.FC = () => {
         setBusy(false);
       }
     },
-    [bookingId, closeDialog, driver, finish, fleet, roster, vehicle],
+    [bookingId, closeDialog, driver, finish, fleet, fleetHaltMinutes, halt, roster, trackingSource, vehicle],
   );
 
   const reject = useCallback(() => {
@@ -542,6 +545,54 @@ export const BookingReviewScreen: React.FC = () => {
   const trip = (b.trip ?? null) as Record<string, any> | null;
   const assignedVehicle = (trip?.vehicle ?? null) as Record<string, any> | null;
   const assignedDriver = (trip?.driver ?? null) as Record<string, any> | null;
+  /*
+   * How the trip is followed; the column is never empty (it defaults to BOTH).
+   *
+   * Switchable while the trip is on the road, through the same sheet Trip
+   * Details uses. `savedTracking` holds the new value between Save and the
+   * booking's re-read, so the card never shows the old feed under a note
+   * naming the new one; any fresh read is the truth again.
+   */
+  const [trackingSheet, setTrackingSheet] = useState(false);
+  const [savedTracking, setSavedTracking] = useState<TrackingSource | null>(
+    null,
+  );
+  const [trackingNote, setTrackingNote] = useState('');
+  const canEditTracking = canChangeTracking(trip);
+  const tripTracking =
+    savedTracking ?? asTrackingSource(trip?.trackingSource);
+  const tripTrackingIcon =
+    TRACKING_SOURCES.find(option => option.value === tripTracking)?.icon ??
+    'layers';
+
+  useEffect(() => {
+    setSavedTracking(null);
+  }, [booking.data]);
+
+  // A confirmation, not a record — the trip's timeline keeps that.
+  useEffect(() => {
+    if (!trackingNote) {
+      return;
+    }
+    const timer = setTimeout(() => setTrackingNote(''), 6000);
+    return () => clearTimeout(timer);
+  }, [trackingNote]);
+
+  const refetchBooking = booking.refetch;
+  /*
+   * Said on the card rather than in the dialog: the sheet is still leaving
+   * when this runs, and a second modal raised over a closing one is dropped
+   * on iOS.
+   */
+  const onTrackingSaved = useCallback(
+    (source: TrackingSource) => {
+      setTrackingSheet(false);
+      setSavedTracking(source);
+      setTrackingNote(`Tracking changed to ${TRACKING_LABEL[source]}.`);
+      refetchBooking();
+    },
+    [refetchBooking],
+  );
   const assignedDriverName: string =
     (assignedDriver?.user as { name?: string } | undefined)?.name ?? 'Driver';
   const assignedDriverMobile: string =
@@ -594,18 +645,24 @@ export const BookingReviewScreen: React.FC = () => {
                 ]}
               >
                 {chip.blink ? <BlinkDot color={chip.text} size={5} /> : null}
-                <Text style={[styles.heroChipText, { color: chip.text }]}>
+                <Text
+                  style={[
+                    styles.heroChipText,
+                    { color: chip.text },
+                    chip.blink ? styles.heroChipTextAfterDot : null,
+                  ]}
+                >
                   {chip.label}
                 </Text>
               </View>
             </View>
 
             <View style={styles.heroRoute}>
-              <Text style={styles.heroCity} numberOfLines={1}>
+              <Text style={[styles.heroCity, styles.heroCityFrom]} numberOfLines={1}>
                 {pickupPlace}
               </Text>
               <Icon name="arrow-right" size={14} color={palette.gold} />
-              <Text style={styles.heroCity} numberOfLines={1}>
+              <Text style={[styles.heroCity, styles.heroCityTo]} numberOfLines={1}>
                 {dropPlace}
               </Text>
             </View>
@@ -617,7 +674,9 @@ export const BookingReviewScreen: React.FC = () => {
                     {i > 0 ? (
                       <Text style={styles.heroMetaDivider}>|</Text>
                     ) : null}
-                    <Text style={styles.heroMetaText}>{part}</Text>
+                    <Text style={styles.heroMetaText} numberOfLines={1}>
+                      {part}
+                    </Text>
                   </React.Fragment>
                 ))}
               </View>
@@ -625,51 +684,26 @@ export const BookingReviewScreen: React.FC = () => {
           </View>
         </LinearGradient>
 
-        {/* Customer */}
-        <Text style={styles.section}>CUSTOMER</Text>
-        <Card padding={11} style={styles.customerCard}>
-          {/*
-            The customer on this booking, not a fixed one.
-            
-            This card read `SS · Sri Sai Traders · Rajesh Kumar · 28 trips ·
-            98% on-time` on every booking in the system — a company, a contact
-            and two statistics, none of them belonging to the shipment being
-            reviewed. The booking has carried all of it since the screen was
-            written; it simply was not read.
-          */}
-          <View style={styles.customerTile}>
-            <Text style={styles.customerInitials}>{customerInitials}</Text>
-          </View>
-          <View style={styles.customerBody}>
-            <Text style={styles.customerName} numberOfLines={1}>
-              {customerName}
-            </Text>
-            <Text style={styles.customerMeta} numberOfLines={1}>
-              {[contactName, customerMobile].filter(Boolean).join(' · ') ||
-                'No contact on file'}
-            </Text>
-          </View>
-          <Pressable
-            onPress={call}
-            disabled={!customerMobile}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !customerMobile }}
-            accessibilityLabel={
-              customerMobile ? `Call ${customerName}` : 'No number on file'
-            }
-            style={({ pressed }) => [
-              styles.callBtn,
-              !customerMobile && styles.callBtnOff,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Icon
-              name="phone"
-              size={14}
-              color={customerMobile ? palette.navy : palette.slate400}
-            />
-          </Pressable>
-        </Card>
+        {/*
+          The customer on this booking, not a fixed one — and the whole
+          record, so an approver can check the KYC, the GSTIN and the address
+          before dispatching, and reach the shipper, without leaving the
+          booking.
+
+          This card read `SS · Sri Sai Traders · Rajesh Kumar · 28 trips ·
+          98% on-time` on every booking in the system — a company, a contact
+          and two statistics, none of them belonging to the shipment being
+          reviewed.
+        */}
+        <CustomerCard
+          customer={customer}
+          sender={{
+            name: (booking.data as Record<string, any> | null)?.senderName,
+            phone: (booking.data as Record<string, any> | null)?.senderPhone,
+          }}
+          bookedFor={bookedForOf(b)}
+          style={styles.sectionGap}
+        />
 
         {/* Locations */}
         <Text style={[styles.section, styles.sectionGap]}>LOCATIONS</Text>
@@ -682,6 +716,7 @@ export const BookingReviewScreen: React.FC = () => {
               backgroundColor={palette.navyTint}
               color={palette.navy}
               borderRadius={radius.md}
+              style={styles.locIcon}
             />
             <View style={styles.locBody}>
               <Text style={styles.locLabel}>LOADING AREA</Text>
@@ -698,11 +733,21 @@ export const BookingReviewScreen: React.FC = () => {
               backgroundColor={palette.redTint}
               color={palette.red}
               borderRadius={radius.md}
+              style={styles.locIcon}
             />
             <View style={styles.locBody}>
               <Text style={styles.locLabel}>UNLOADING AREA</Text>
               <Text style={styles.locName}>{dropPlace}</Text>
               <Text style={styles.locAddress}>{b.dropAddress || '—'}</Text>
+              {/* Whom the load is handed to at the drop — what an approver
+                  checks before dispatch, and the number the driver will ring. */}
+              <ContactPersonRow
+                label="RECEIVER"
+                name={b.receiverName}
+                phone={b.receiverPhone}
+                emptyText="No receiver named on the booking"
+                style={styles.receiverGap}
+              />
             </View>
           </View>
         </Card>
@@ -711,8 +756,11 @@ export const BookingReviewScreen: React.FC = () => {
         <Text style={[styles.section, styles.sectionGap]}>PACKAGE</Text>
         <Card padding={12}>
           <View style={styles.pkgGrid}>
-            {packageCells.map(item => (
-              <View key={item.label} style={styles.pkgCell}>
+            {packageCells.map((item, index) => (
+              <View
+                key={item.label}
+                style={[styles.pkgCell, index % 2 === 0 && styles.pkgCellLeft]}
+              >
                 <Text style={styles.pkgLabel}>{item.label}</Text>
                 <Text style={styles.pkgValue}>{item.value}</Text>
               </View>
@@ -723,7 +771,7 @@ export const BookingReviewScreen: React.FC = () => {
         {/* Documents */}
         {documents.length ? (
           <View style={styles.docGrid}>
-            {documents.map(doc => {
+            {documents.map((doc, index) => {
               const kind = String(doc.kind ?? 'OTHER');
               const style = DOC_STYLE[kind] ?? DOC_STYLE.OTHER;
               const id = String(doc.id);
@@ -732,6 +780,12 @@ export const BookingReviewScreen: React.FC = () => {
                   key={id}
                   style={({ pressed }) => [
                     styles.docCard,
+                    // Two to a row (each is at least 46% wide), so the left
+                    // card of a pair carries the space between them; a lone
+                    // last card grows to the full width, as it did with `gap`.
+                    index % 2 === 0 && index < documents.length - 1
+                      ? styles.docCardLeft
+                      : null,
                     pressed ? styles.docCardPressed : null,
                   ]}
                   onPress={() => viewDocument(id)}
@@ -836,7 +890,7 @@ export const BookingReviewScreen: React.FC = () => {
                 borderRadius={radius.lg}
               />
               <View style={styles.matchBody}>
-                <Text style={styles.matchTitle}>
+                <Text style={styles.matchTitle} numberOfLines={1}>
                   {String(chosenVehicle.registration ?? '—')}
                 </Text>
                 <Text style={styles.matchMetaGold}>
@@ -858,7 +912,7 @@ export const BookingReviewScreen: React.FC = () => {
 
         {/* Assign driver */}
         <Text style={[styles.section, styles.sectionGap]}>ASSIGN DRIVER</Text>
-        <Card padding={11} marginBottom={0}>
+        <Card padding={11}>
           <Select
             label="Driver"
             options={driverOptions}
@@ -886,10 +940,12 @@ export const BookingReviewScreen: React.FC = () => {
               </View>
 
               <View style={styles.matchBody}>
-                <Text style={styles.matchTitle}>{chosenDriverName}</Text>
+                <Text style={styles.matchTitle} numberOfLines={1}>
+                  {chosenDriverName}
+                </Text>
                 <View style={styles.driverMetaRow}>
                   <View style={styles.onlineDot} />
-                  <Text style={styles.matchMeta}>
+                  <Text style={[styles.matchMeta, styles.driverMetaText]}>
                     {[
                       String(chosenDriver.status ?? '').replace(/_/g, ' '),
                       Number(chosenDriver.totalTrips ?? 0) > 0
@@ -908,12 +964,40 @@ export const BookingReviewScreen: React.FC = () => {
             </View>
           ) : null}
         </Card>
+
+        {/*
+          Where the trip's live position will come from — the web panel's
+          LIVE TRACKING card, sent with the approval as `trackingSource`.
+        */}
+        {/* Idle-halt alerts — the web panel's HALT ALERTS card, sent with
+            the approval as `haltEnabled` / `haltMinutes`. */}
+        <Text style={[styles.section, styles.sectionGap]}>HALT ALERTS</Text>
+        <Card padding={11} marginBottom={0}>
+          <HaltAlertsPicker
+            value={{
+              ...halt,
+              minutes: halt.minutes || String(fleetHaltMinutes),
+            }}
+            onChange={setHalt}
+            fleetMinutes={fleetHaltMinutes}
+            disabled={busy}
+          />
+        </Card>
+
+        <Text style={[styles.section, styles.sectionGap]}>LIVE TRACKING</Text>
+        <Card padding={11} marginBottom={0}>
+          <TrackingSourcePicker
+            value={trackingSource}
+            onChange={setTrackingSource}
+            disabled={busy}
+          />
+        </Card>
         </>
         ) : (
         <>
         {/* Assigned once the booking is approved — read-only, not a picker. */}
         <Text style={styles.section}>ASSIGNED VEHICLE &amp; DRIVER</Text>
-        <Card padding={11} marginBottom={0}>
+        <Card padding={11} marginBottom={trip ? 10 : 0}>
           {assignedVehicle ? (
             <View style={styles.matchGold}>
               <IconWell
@@ -925,7 +1009,7 @@ export const BookingReviewScreen: React.FC = () => {
                 borderRadius={radius.lg}
               />
               <View style={styles.matchBody}>
-                <Text style={styles.matchTitle}>
+                <Text style={styles.matchTitle} numberOfLines={1}>
                   {String(assignedVehicle.registration ?? '—')}
                 </Text>
                 <Text style={styles.matchMetaGold}>
@@ -961,7 +1045,9 @@ export const BookingReviewScreen: React.FC = () => {
               </View>
 
               <View style={styles.matchBody}>
-                <Text style={styles.matchTitle}>{assignedDriverName}</Text>
+                <Text style={styles.matchTitle} numberOfLines={1}>
+                  {assignedDriverName}
+                </Text>
                 <Text style={styles.matchMeta} numberOfLines={1}>
                   {assignedDriverMobile || 'No number on file'}
                 </Text>
@@ -998,6 +1084,77 @@ export const BookingReviewScreen: React.FC = () => {
             </View>
           ) : null}
         </Card>
+
+        {/* How the trip is followed — the choice made when it was approved,
+            with Edit while the trip is still on the road. */}
+        {trip ? (
+          <>
+            <Text style={[styles.section, styles.sectionGap]}>LIVE TRACKING</Text>
+            <Card padding={11} marginBottom={0}>
+              <View style={styles.trackRow}>
+                <IconWell
+                  icon={tripTrackingIcon}
+                  size={32}
+                  iconSize={16}
+                  backgroundColor={palette.navy}
+                  color={palette.gold}
+                  borderRadius={8}
+                  style={styles.trackIcon}
+                />
+                <View style={styles.trackBody}>
+                  <Text style={styles.matchTitle} numberOfLines={1}>
+                    {TRACKING_LABEL[tripTracking]}
+                  </Text>
+                  <Text style={styles.trackHelp}>
+                    {TRACKING_HELP[tripTracking]}
+                  </Text>
+                </View>
+                {canEditTracking ? (
+                  <TrackingEditChip
+                    onPress={() => setTrackingSheet(true)}
+                    style={styles.trackEdit}
+                  />
+                ) : null}
+              </View>
+              {trackingNote ? (
+                <View style={styles.trackNote}>
+                  <Icon name="check-circle-2" size={12} color={palette.green} />
+                  <Text style={styles.trackNoteText}>{trackingNote}</Text>
+                </View>
+              ) : null}
+              {/* And whether stops raise alerts on it — chosen with it. */}
+              <View style={[styles.trackRow, styles.haltReadRow]}>
+                <IconWell
+                  icon="bell-ring"
+                  size={32}
+                  iconSize={16}
+                  backgroundColor={
+                    trip.haltEnabled === false ? palette.slate300 : palette.navyTint
+                  }
+                  color={trip.haltEnabled === false ? palette.slate500 : palette.navy}
+                  borderRadius={8}
+                  style={styles.trackIcon}
+                />
+                <View style={styles.trackBody}>
+                  <Text style={styles.matchTitle} numberOfLines={1}>
+                    {trip.haltEnabled === false
+                      ? 'Idle-halt alerts · Off'
+                      : `Idle-halt alerts · On${
+                          trip.haltMinutes ? ` · after ${trip.haltMinutes} min` : ''
+                        }`}
+                  </Text>
+                  <Text style={styles.trackHelp}>
+                    {trip.haltEnabled === false
+                      ? 'No stop alerts on this trip.'
+                      : trip.haltMinutes
+                        ? 'A stop longer than this warns the office, driver and customer.'
+                        : 'Uses the fleet default from Settings.'}
+                  </Text>
+                </View>
+              </View>
+            </Card>
+          </>
+        ) : null}
         </>
         )}
       </Content>
@@ -1063,6 +1220,17 @@ export const BookingReviewScreen: React.FC = () => {
         onConfirm={() => dialog?.onConfirm()}
         onCancel={closeDialog}
       />
+
+      {/* Change tracking — opened by the Edit on the LIVE TRACKING card. */}
+      {trip ? (
+        <TrackingSourceSheet
+          visible={trackingSheet}
+          tripId={String(trip.id)}
+          current={tripTracking}
+          onClose={() => setTrackingSheet(false)}
+          onSaved={onTrackingSaved}
+        />
+      ) : null}
     </Screen>
   );
 };
@@ -1085,7 +1253,6 @@ const styles = StyleSheet.create({
   heroChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(4),
     paddingHorizontal: s(10),
     backgroundColor: alpha.gold20,
@@ -1094,18 +1261,27 @@ const styles = StyleSheet.create({
     borderRadius: s(20),
   },
   heroChipText: font(8, '800', { color: palette.gold, letterSpacing: 1 }),
-  heroRoute: { flexDirection: 'row', alignItems: 'center', gap: s(8) },
+  heroChipTextAfterDot: { marginLeft: s(5) },
+  heroRoute: { flexDirection: 'row', alignItems: 'center' },
   heroCity: { ...font(13, '800', { color: palette.white }), flexShrink: 1 },
+  // Either side of the arrow, which (an `Icon`) cannot carry a margin itself.
+  heroCityFrom: { marginRight: s(8) },
+  heroCityTo: { marginLeft: s(8) },
   heroMeta: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     marginTop: s(4),
   },
-  heroMetaText: { ...font(10, '700', { color: palette.white }), opacity: 0.85 },
+  heroMetaText: {
+    ...font(10, '700', { color: palette.white }),
+    opacity: 0.85,
+    flexShrink: 1,
+  },
+  // A divider only ever sits between two parts, so it carries both spaces.
   heroMetaDivider: {
     ...font(10, '700', { color: palette.white }),
     opacity: 0.4,
+    marginHorizontal: s(10),
   },
 
   section: {
@@ -1113,22 +1289,15 @@ const styles = StyleSheet.create({
     marginBottom: s(8),
   },
   sectionGap: { marginTop: s(14) },
+  haltReadRow: {
+    marginTop: s(10),
+    paddingTop: s(10),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.border,
+  },
   typeToggle: { alignSelf: 'flex-start', paddingVertical: s(4), marginBottom: s(6) },
   typeToggleText: font(9, '800', { color: palette.red }),
 
-  customerCard: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
-  customerTile: {
-    width: s(36),
-    height: s(36),
-    backgroundColor: palette.navyTint,
-    borderRadius: radius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  customerInitials: font(12, '800', { color: palette.navy }),
-  customerBody: { flex: 1 },
-  customerName: font(11, '800', { color: palette.navy }),
-  customerMeta: font(9, '400', { color: palette.slate500 }),
   callBtnOff: { opacity: 0.45 },
   callBtn: {
     width: s(32),
@@ -1139,9 +1308,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  locRow: { flexDirection: 'row', alignItems: 'flex-start', gap: s(9) },
+  locRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  locIcon: { marginRight: s(9) },
   locRowGap: { marginTop: s(10) },
-  locBody: { flex: 1 },
+  locBody: { flex: 1, minWidth: 0 },
   locLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.5 }),
   locName: {
     ...font(11, '800', { color: palette.navy }),
@@ -1151,9 +1321,16 @@ const styles = StyleSheet.create({
     ...font(9, '400', { color: palette.slate500 }),
     marginTop: s(1),
   },
+  receiverGap: { marginTop: s(8) },
 
-  pkgGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: s(10) },
-  pkgCell: { width: '46%' },
+  /*
+   * Two cells to a row: the left one carries the space between the pair, and
+   * every cell the space below it, with the grid pulled up by the same amount
+   * so the last row sits where it did.
+   */
+  pkgGrid: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: s(-10) },
+  pkgCell: { width: '46%', marginBottom: s(10) },
+  pkgCellLeft: { marginRight: s(10) },
   pkgLabel: font(8, '800', { color: palette.slate500 }),
   pkgValue: {
     ...font(11, '800', { color: palette.navy }),
@@ -1161,18 +1338,18 @@ const styles = StyleSheet.create({
   },
 
   /* Wraps: a booking can carry more than the two the mock drew. */
+  /* Each card carries the 8 below it, so the grid keeps 12 - 8 of its own. */
   docGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: s(8),
     marginTop: s(12),
-    marginBottom: s(12),
+    marginBottom: s(4),
   },
+  docCardLeft: { marginRight: s(8) },
   docCardPressed: { opacity: 0.75 },
   docEmpty: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     marginTop: s(12),
     marginBottom: s(12),
     padding: s(11),
@@ -1184,6 +1361,7 @@ const styles = StyleSheet.create({
   docEmptyText: {
     ...font(9, '600', { color: palette.slate500 }),
     flex: 1,
+    marginLeft: s(8),
   },
   docCard: {
     /* `minWidth` so two fit a row and a third wraps rather than crushing. */
@@ -1191,14 +1369,14 @@ const styles = StyleSheet.create({
     minWidth: '46%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
+    marginBottom: s(8),
     backgroundColor: palette.white,
     borderRadius: radius.lg,
     padding: s(9),
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
   },
-  docBody: { flex: 1, minWidth: 0 },
+  docBody: { flex: 1, minWidth: 0, marginHorizontal: s(6) },
   docThumb: {
     width: s(26),
     height: s(26),
@@ -1211,7 +1389,6 @@ const styles = StyleSheet.create({
   matchGold: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     backgroundColor: palette.goldTint,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.goldSoft,
@@ -1221,12 +1398,12 @@ const styles = StyleSheet.create({
   matchNavy: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     backgroundColor: palette.navyTint,
     borderRadius: radius.lg,
     padding: s(10),
   },
-  matchBody: { flex: 1 },
+  // Always between a leading well/avatar and a trailing tick or call button.
+  matchBody: { flex: 1, minWidth: 0, marginHorizontal: s(10) },
   matchTitle: font(11, '800', { color: palette.navy }),
   matchMeta: font(9, '400', { color: palette.slate500 }),
   matchMetaGold: font(9, '700', { color: palette.goldText }),
@@ -1251,7 +1428,32 @@ const styles = StyleSheet.create({
     borderWidth: s(2),
     borderColor: palette.white,
   },
-  driverMetaRow: { flexDirection: 'row', alignItems: 'center', gap: s(3) },
+  driverMetaRow: { flexDirection: 'row', alignItems: 'center' },
+  driverMetaText: { marginLeft: s(3), flexShrink: 1 },
+
+  trackRow: { flexDirection: 'row', alignItems: 'center' },
+  trackIcon: { marginRight: s(10) },
+  trackBody: { flex: 1, minWidth: 0 },
+  trackHelp: {
+    ...font(9, '500', { color: palette.slate500, lineHeight: 1.4 }),
+    marginTop: s(2),
+  },
+  trackEdit: { marginLeft: s(10) },
+  // What Save just did, in green, until it clears a few seconds later.
+  trackNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(8),
+    paddingVertical: s(6),
+    paddingHorizontal: s(9),
+    backgroundColor: palette.greenTint,
+    borderRadius: radius.md,
+  },
+  trackNoteText: {
+    ...font(9, '700', { color: palette.green }),
+    flex: 1,
+    marginLeft: s(6),
+  },
   onlineDot: {
     width: s(5),
     height: s(5),

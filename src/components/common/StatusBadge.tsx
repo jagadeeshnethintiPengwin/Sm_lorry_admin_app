@@ -95,9 +95,24 @@ const StatusChipComponent: React.FC<StatusChipProps> = ({
       style,
     ]}
   >
-    {dot ? <BlinkDot size={dotSize} color={dotColor ?? color} /> : null}
+    {dot ? (
+      <BlinkDot
+        size={dotSize}
+        color={dotColor ?? color}
+        style={icon ? styles.chipGapRight : null}
+      />
+    ) : null}
     {icon ? <Icon name={icon} size={iconSize} color={color} /> : null}
-    <Text style={[styles.chipText, { color }, textStyle]}>{label}</Text>
+    <Text
+      style={[
+        styles.chipText,
+        { color },
+        dot || icon ? styles.chipGapLeft : null,
+        textStyle,
+      ]}
+    >
+      {label}
+    </Text>
   </View>
 );
 export const StatusChip = memo(StatusChipComponent);
@@ -117,7 +132,6 @@ const styles = StyleSheet.create({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(4),
     paddingHorizontal: s(10),
     borderRadius: s(20),
@@ -125,4 +139,6 @@ const styles = StyleSheet.create({
   },
   // `font-size:8px; font-weight:800; letter-spacing:1px`
   chipText: font(8, '800', { letterSpacing: 1 }),
+  chipGapLeft: { marginLeft: s(5) },
+  chipGapRight: { marginRight: s(5) },
 });

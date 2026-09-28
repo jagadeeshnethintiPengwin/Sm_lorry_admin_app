@@ -277,11 +277,12 @@ const styles = StyleSheet.create({
   failure: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     marginBottom: s(10) },
+  // The Icon takes no style, so the spacing after it sits on the text.
   failureText: {
     ...font(9, '700', { lineHeight: 1.3, color: palette.red }),
-    flex: 1 },
+    flex: 1,
+    marginLeft: s(6) },
   // paddingTop is applied inline from useTopInset — the navy field runs
   // under the translucent status bar, so the logo needs the inset plus a
   // little breathing room above it.
@@ -306,14 +307,13 @@ const styles = StyleSheet.create({
   phoneChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     marginTop: s(6),
     paddingVertical: s(4),
     paddingHorizontal: s(10),
     backgroundColor: alpha.white15,
     borderRadius: s(14),
   },
-  phoneText: font(11, '800', { color: palette.white }),
+  phoneText: { ...font(11, '800', { color: palette.white }), marginLeft: s(5) },
 
   card: {
     marginTop: s(20),

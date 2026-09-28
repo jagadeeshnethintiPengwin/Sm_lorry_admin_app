@@ -152,7 +152,6 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
   },
   back: {
     width: layout.headerIconSize,
@@ -161,6 +160,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.15)',
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(10),
   },
   titleWrap: { flex: 1 },
   title: {
@@ -178,6 +178,7 @@ const styles = StyleSheet.create({
     height: layout.headerIconSize,
     alignItems: 'center',
     justifyContent: 'center',
+    marginLeft: s(10),
   },
 });
 

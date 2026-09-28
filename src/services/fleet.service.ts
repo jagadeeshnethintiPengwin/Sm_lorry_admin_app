@@ -137,6 +137,30 @@ export type AdminTrip = Record<string, unknown> & {
   id: string;
   reference?: string;
   status?: string;
+  /** Chosen by the office at approval; the column defaults to `BOTH`. */
+  trackingSource?: TrackingSource;
+};
+
+/**
+ * Where a trip's live position comes from: the driver's phone (`DRIVER`), the
+ * lorry's GPS box (`VEHICLE`), or both at once (`BOTH`).
+ *
+ * The backend's `TripTrackingSource`, spelled exactly as it validates it, so
+ * an approval can only send a value the API accepts. `BOTH` is the default the
+ * API applies when nothing is sent.
+ */
+export type TrackingSource = 'DRIVER' | 'VEHICLE' | 'BOTH';
+
+/** What approving a booking sends: the pair to dispatch, and how to track it. */
+export type ApproveBooking = {
+  vehicleId: string;
+  driverId: string;
+  /** Says calling an off-duty driver back in is intended. */
+  assignOffDuty?: boolean;
+  trackingSource?: TrackingSource;
+  /** Idle-halt alerts on this trip; minutes only when they are on (5–240). */
+  haltEnabled?: boolean;
+  haltMinutes?: number;
 };
 
 export type AdminDocument = Record<string, unknown> & {
@@ -194,8 +218,8 @@ export const bookingService = {
     const { data } = await apiClient.post<AdminBooking>('/bookings', body);
     return data;
   },
-  approve: async (id: string, body?: Record<string, unknown>) => {
-    const { data } = await apiClient.post(`/bookings/${id}/approve`, body ?? {});
+  approve: async (id: string, body: ApproveBooking) => {
+    const { data } = await apiClient.post(`/bookings/${id}/approve`, body);
     return data;
   },
   reject: async (id: string, reason?: string) => {
@@ -529,6 +553,29 @@ export const tripService = {
     return data;
   },
 
+  /**
+   * Switch where a live trip's position comes from — the driver's phone, the
+   * lorry's GPS box, or both.
+   *
+   * Chosen at approval; this is the office changing its mind mid-route, for a
+   * phone that died or a box that went quiet. The server allows it only while
+   * the trip is on the road (scheduled or in transit, not yet handed over),
+   * refuses `VEHICLE` for a lorry whose box is not reporting, and treats the
+   * current value as a no-op. Its refusals are sentences meant for the office,
+   * so callers show `error.message` as it comes. Answers the updated trip, the
+   * same shape as `get`; each real change adds a TRACKING_CHANGED event.
+   */
+  updateTrackingSource: async (
+    id: string,
+    trackingSource: TrackingSource,
+  ): Promise<AdminTrip> => {
+    const { data } = await apiClient.patch<AdminTrip>(
+      `/trips/${id}/tracking-source`,
+      { trackingSource },
+    );
+    return data;
+  },
+
   /** File a scan or photo against the trip (waybill, e-way, invoice, LR, loading photo). */
   attachDocument: async (
     id: string,
@@ -811,13 +858,20 @@ export interface TripTracking {
  * office's live map needs the plate, the driver and the last fix, and none of
  * the booking detail a trip carries. Typing it as `AdminTrip` meant every
  * field arrived as `unknown` and the screen could not read one without a cast.
+ *
+ * The board carries two kinds of row. A trip on the road is `SCHEDULED` or
+ * `IN_TRANSIT`. An `IDLE` row is a tracked lorry that is *not* on an open
+ * trip — parked but located — so it has no real trip: its `tripId` is the
+ * synthetic `veh:<vehicleId>` (unique, fine as a key, never a trip to open),
+ * its `reference` is `—`, `driver` is whoever is assigned to the truck (or
+ * `—`), and it carries no leg, separation or delivery.
  */
 export type LiveTrip = {
   tripId: string;
   /** The truck, so Vehicle Details can find its running trip. */
   vehicleId?: string;
   reference?: string;
-  status?: string;
+  status?: 'SCHEDULED' | 'IN_TRANSIT' | 'IDLE';
   registration?: string;
   driver?: string;
   /** `Kondapur → Srikakulam` — the one-line form, for a tight row. */
@@ -833,8 +887,15 @@ export type LiveTrip = {
   dropAddress?: string | null;
   distanceKm?: number;
   coveredKm?: number;
-  /** Null until the driver's app has reported at least once. */
+  /**
+   * Null until something has reported — and also once the newest fix is too
+   * old to be a whereabouts (half an hour on a trip, a week for a parked
+   * lorry). The row stays on the board with its `lastPingAt` either way.
+   */
   location?: { lat: number; lng: number } | null;
+  /** The leg's two ends, when the booking was placed from a map suggestion. */
+  pickup?: { lat: number; lng: number } | null;
+  drop?: { lat: number; lng: number } | null;
   lastPingAt?: string | null;
   /**
    * What the tracker on the lorry reports, and the phone cannot.
@@ -849,6 +910,24 @@ export type LiveTrip = {
   heading?: number | null;
   ignition?: boolean | null;
   gpsAccurate?: boolean | null;
+  /**
+   * What the lorry's GPS unit says it is doing, judged on the server from
+   * ground actually covered between readings — not from the trip's status.
+   * Null when the position came from the phone, which has no such verdict.
+   */
+  motion?: 'moving' | 'idling' | 'parked' | 'not_reporting' | null;
+  /**
+   * The driver's phone and the lorry's GPS unit have been more than 100 m
+   * apart for a few minutes, and the office has been alerted. Null while they
+   * agree, or while either is not reporting.
+   */
+  separation?: { metres: number; since: string; place: string | null } | null;
+  /**
+   * Set once the load is handed over. The trip stays open until the customer
+   * confirms and the office approves, but the lorry is done — trailing stops,
+   * and standing at the drop is expected rather than a stop to chase.
+   */
+  deliveredAt?: string | null;
 };
 
 export const documentService = {

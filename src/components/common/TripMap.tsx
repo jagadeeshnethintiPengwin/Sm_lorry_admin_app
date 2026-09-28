@@ -263,6 +263,7 @@ const TripMapComponent: React.FC<TripMapProps> = ({
             }
             style={({ pressed }) => [
               styles.ctrlBtn,
+              styles.ctrlGap,
               mapType !== 'standard' && styles.ctrlBtnOn,
               pressed && styles.ctrlPressed,
             ]}
@@ -368,7 +369,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: s(12),
     right: s(12),
-    gap: s(8),
   },
   ctrlBtn: {
     width: s(38),
@@ -379,6 +379,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...shadows.mapMarker,
   },
+  ctrlGap: { marginBottom: s(8) },
   ctrlBtnOn: { backgroundColor: palette.navy },
   ctrlPressed: { opacity: 0.7 },
 });

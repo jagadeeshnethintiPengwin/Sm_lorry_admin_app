@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Text,
   TextStyle,
+  View,
   ViewStyle,
 } from 'react-native';
 import Animated, {
@@ -159,7 +160,6 @@ const ButtonComponent: React.FC<ButtonProps> = ({
           paddingVertical: s(padding),
           paddingHorizontal:
             paddingHorizontal !== undefined ? s(paddingHorizontal) : s(padding),
-          gap: s(gap),
         },
         spec.border
           ? { borderWidth: s(spec.borderWidth ?? 1.5), borderColor: spec.border }
@@ -184,11 +184,20 @@ const ButtonComponent: React.FC<ButtonProps> = ({
         <ActivityIndicator size="small" color={spec.fg} />
       ) : (
         <>
+          {/*
+            * `gap` is laid out by hand: style `gap` misbehaves on this New
+            * Architecture build. The label carries the space to the glyph on
+            * either side of it; an icon has no style to carry one, so a custom
+            * leading node beside an icon gets a spacer instead.
+            */}
           {leading}
+          {leading && icon ? <View style={{ width: s(gap) }} /> : null}
           {icon ? <Icon name={icon} size={iconSize} color={spec.fg} /> : null}
           <Text
             style={[
               font(fontSize, spec.weight, { color: spec.fg }),
+              leading || icon ? { marginLeft: s(gap) } : null,
+              iconRight ? { marginRight: s(gap) } : null,
               textStyle,
             ]}
             numberOfLines={1}
@@ -221,7 +230,6 @@ const styles = StyleSheet.create({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     paddingVertical: s(5),
     paddingHorizontal: s(10),
     borderRadius: s(14),
@@ -235,6 +243,8 @@ const styles = StyleSheet.create({
     backgroundColor: palette.white,
     borderColor: palette.gray200,
   },
+  /* The check glyph cannot carry a margin, so the label takes the 4 after it. */
+  chipTextAfterCheck: { marginLeft: s(4) },
 });
 
 export const Button = memo(ButtonComponent);
@@ -340,11 +350,12 @@ const ChipComponent: React.FC<ChipProps> = ({
       <Icon name="check" size={12} color={palette.goldText} strokeWidth={3} />
     ) : null}
     <Text
-      style={
+      style={[
         selected
           ? font(10, '800', { color: palette.goldText })
-          : font(10, '700', { color: palette.navy })
-      }
+          : font(10, '700', { color: palette.navy }),
+        selected && showCheck ? styles.chipTextAfterCheck : null,
+      ]}
     >
       {label}
     </Text>

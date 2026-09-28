@@ -695,7 +695,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
   },
   heroTile: {
     width: s(44),
@@ -707,7 +706,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroBody: { flex: 1 },
+  heroBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
   heroKicker: font(9, '800', { color: palette.gold, letterSpacing: 1.5 }),
   heroTitle: {
     ...font(14, '800', { color: palette.white }),
@@ -753,11 +752,14 @@ const styles = StyleSheet.create({
   errorBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     paddingHorizontal: s(12),
     paddingBottom: s(6),
   },
-  errorText: { ...font(10, '600', { color: palette.red }), flex: 1 },
+  errorText: {
+    ...font(10, '600', { color: palette.red }),
+    flex: 1,
+    marginLeft: s(6),
+  },
   previewThumb: {
     width: s(52),
     height: s(52),
@@ -776,13 +778,15 @@ const styles = StyleSheet.create({
     left: s(8),
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(3),
     paddingHorizontal: s(8),
     backgroundColor: palette.green,
     borderRadius: s(20),
   },
-  tagGreenText: font(8, '800', { color: palette.white, letterSpacing: 0.5 }),
+  tagGreenText: {
+    ...font(8, '800', { color: palette.white, letterSpacing: 0.5 }),
+    marginLeft: s(3),
+  },
   removeBtn: {
     position: 'absolute',
     top: s(8),
@@ -844,8 +848,8 @@ const styles = StyleSheet.create({
     ...font(12, '800', { color: palette.navy }),
   },
 
-  reminderRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
-  reminderBody: { flex: 1 },
+  reminderRow: { flexDirection: 'row', alignItems: 'center' },
+  reminderBody: { flex: 1, minWidth: 0, marginHorizontal: s(10) },
   reminderTitle: font(11, '800', { color: palette.navy }),
   reminderMeta: {
     ...font(9, '400', { color: palette.slate500 }),

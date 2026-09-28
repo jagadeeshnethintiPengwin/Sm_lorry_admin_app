@@ -291,7 +291,7 @@ export const DocumentsScreen: React.FC = () => {
       </View>
 
       <View style={styles.tabs}>
-        {TABS.map(([key, label, gold]) => {
+        {TABS.map(([key, label, gold], index) => {
           const on = tab === key;
           // The live count of incomplete groups, appended to that tab only.
           const count =
@@ -306,7 +306,11 @@ export const DocumentsScreen: React.FC = () => {
               onPress={() => setTab(key)}
               accessibilityRole="tab"
               accessibilityState={{ selected: on }}
-              style={[styles.tab, on && styles.tabOn]}
+              style={[
+                styles.tab,
+                index > 0 && styles.tabGap,
+                on && styles.tabOn,
+              ]}
             >
               <Text
                 style={
@@ -428,6 +432,7 @@ export const DocumentsScreen: React.FC = () => {
                       accessibilityState={{ disabled: !file.hasFile }}
                       style={({ pressed }) => [
                         styles.iconBtn,
+                        styles.iconBtnGap,
                         !file.hasFile && styles.iconBtnDisabled,
                         pressed && file.hasFile && styles.pressed,
                       ]}
@@ -468,7 +473,6 @@ const styles = StyleSheet.create({
   search: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
     backgroundColor: palette.screenBg,
@@ -479,6 +483,7 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
+    marginLeft: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
 
@@ -489,7 +494,6 @@ const styles = StyleSheet.create({
     marginHorizontal: s(12),
     borderRadius: radius.lg,
     padding: s(3),
-    gap: s(2),
   },
   tab: {
     flex: 1,
@@ -498,6 +502,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     alignItems: 'center',
   },
+  tabGap: { marginLeft: s(2) },
   tabOn: { backgroundColor: palette.navy },
   tabText: font(9, '700', { color: palette.slate500 }),
   tabTextGold: font(9, '800', { color: palette.gold }),
@@ -510,10 +515,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    gap: s(8),
     marginBottom: s(6),
   },
-  groupTitleBlock: { flex: 1, minWidth: 0 },
+  groupTitleBlock: { flex: 1, minWidth: 0, marginRight: s(8) },
   groupRef: font(11, '800', { color: palette.navy, letterSpacing: 0.3 }),
   groupRoute: {
     ...font(9, '600', { color: palette.slate500 }),
@@ -522,13 +526,15 @@ const styles = StyleSheet.create({
   statusChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     paddingVertical: s(3),
     paddingHorizontal: s(8),
     backgroundColor: palette.goldTint,
     borderRadius: s(20),
   },
-  statusText: font(8, '800', { color: palette.goldText, letterSpacing: 0.5 }),
+  statusText: {
+    ...font(8, '800', { color: palette.goldText, letterSpacing: 0.5 }),
+    marginLeft: s(4),
+  },
 
   progressRow: { flexDirection: 'row', alignItems: 'center' },
   progressText: font(9, '800', { color: palette.navy }),
@@ -561,14 +567,14 @@ const styles = StyleSheet.create({
   fileLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     flex: 1,
     minWidth: 0,
   },
-  fileBody: { flex: 1, minWidth: 0 },
+  fileBody: { flex: 1, minWidth: 0, marginLeft: s(8) },
   fileName: font(10, '800', { color: palette.navy }),
   fileMeta: font(8, '400', { color: palette.slate500 }),
-  fileActions: { flexDirection: 'row', gap: s(4) },
+  fileActions: { flexDirection: 'row' },
+  iconBtnGap: { marginLeft: s(4) },
   iconBtnDisabled: { opacity: 0.45 },
   iconBtn: {
     width: s(26),

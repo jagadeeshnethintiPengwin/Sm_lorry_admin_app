@@ -53,41 +53,56 @@ const CalloutComponent: React.FC<CalloutProps> = ({
   gap = 8,
   leading,
   style,
-}) => (
-  <View
-    style={[
-      styles.wrap,
-      {
-        backgroundColor,
-        borderColor,
-        borderRadius: s(borderRadius),
-        paddingVertical: s(paddingVertical),
-        paddingHorizontal: s(paddingHorizontal),
-        marginBottom: s(marginBottom),
-        gap: s(gap),
-      },
-      style,
-    ]}
-  >
-    {leading}
-    {!leading && icon ? (
-      <Icon name={icon} size={iconSize} color={iconColor} />
-    ) : null}
+}) => {
+  const glyph = leading
+    ? leading
+    : icon
+      ? <Icon name={icon} size={iconSize} color={iconColor} />
+      : null;
+  return (
+    <View
+      style={[
+        styles.wrap,
+        {
+          backgroundColor,
+          borderColor,
+          borderRadius: s(borderRadius),
+          paddingVertical: s(paddingVertical),
+          paddingHorizontal: s(paddingHorizontal),
+          marginBottom: s(marginBottom),
+        },
+        style,
+      ]}
+    >
+      {glyph}
 
-    {children ?? (
-      <View style={styles.body}>
-        {title ? (
-          <Text style={[styles.title, { color: textColor }]}>{title}</Text>
-        ) : null}
-        {typeof text === 'string' ? (
-          <Text style={[styles.text, { color: textColor }]}>{text}</Text>
-        ) : (
-          text
-        )}
-      </View>
-    )}
-  </View>
-);
+      {/*
+        * `gap` laid out by hand (style `gap` misbehaves on this build): rich
+        * `children` are arbitrary nodes, so each gets a fixed spacer before
+        * it; the default body simply carries the space to the glyph.
+        */}
+      {children != null ? (
+        React.Children.toArray(children).map((child, index) => (
+          <React.Fragment key={index}>
+            {glyph || index > 0 ? <View style={{ width: s(gap) }} /> : null}
+            {child}
+          </React.Fragment>
+        ))
+      ) : (
+        <View style={[styles.body, glyph ? { marginLeft: s(gap) } : null]}>
+          {title ? (
+            <Text style={[styles.title, { color: textColor }]}>{title}</Text>
+          ) : null}
+          {typeof text === 'string' ? (
+            <Text style={[styles.text, { color: textColor }]}>{text}</Text>
+          ) : (
+            text
+          )}
+        </View>
+      )}
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   wrap: {

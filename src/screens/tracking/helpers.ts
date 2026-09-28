@@ -1,0 +1,357 @@
+import { MOTION_TEXT, type Motion } from '@utils/liveFleet';
+
+import type { TrackerDevice, TrailPoint, VehicleTrail } from './types';
+
+/**
+ * The pure parts of Live Tracking — no React, no network — so the rules the
+ * screens draw from can be tested on their own.
+ */
+
+/* ================================================================ units */
+
+export type UnitFilter = 'all' | Motion;
+
+/** The web panel's GPS-unit filters, in its order and words. */
+export const UNIT_FILTERS: Array<{ key: UnitFilter; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'moving', label: 'Moving' },
+  { key: 'idling', label: 'Idling' },
+  { key: 'parked', label: 'Parked' },
+  { key: 'not_reporting', label: 'No signal' },
+];
+
+/**
+ * Whether a unit passes the filter and the search.
+ *
+ * Units are keyed by the squashed plate (`AP31XX1234`), so the search is
+ * squashed and upper-cased the same way — `ap 31 xx` finds it.
+ */
+export function unitMatches(
+  device: TrackerDevice,
+  filter: UnitFilter,
+  query: string,
+): boolean {
+  if (filter !== 'all' && device.motion !== filter) {
+    return false;
+  }
+  const wanted = query.trim().toUpperCase().replace(/[\s-]/g, '');
+  return !wanted || device.registration.toUpperCase().includes(wanted);
+}
+
+/** How many units each filter holds. */
+export function unitCounts(
+  devices: readonly TrackerDevice[],
+): Record<UnitFilter, number> {
+  const tally: Record<UnitFilter, number> = {
+    all: devices.length,
+    moving: 0,
+    idling: 0,
+    parked: 0,
+    not_reporting: 0,
+  };
+  for (const device of devices) {
+    tally[device.motion] += 1;
+  }
+  return tally;
+}
+
+/** A unit's day is drawn in the web panel's trail blue. */
+export const UNIT_TRAIL_COLOUR = '#2563eb';
+
+/** The speed to quote for a unit: the measured one, then the reported one. */
+export function unitSpeed(device: TrackerDevice): number | null {
+  if (device.motion !== 'moving') {
+    return null;
+  }
+  const speed = device.measuredSpeedKmph ?? device.speedKmph;
+  return typeof speed === 'number' ? Math.round(speed) : null;
+}
+
+/* ================================================================ days */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+/** Today in India, as the `YYYY-MM-DD` the trail endpoint takes. */
+export function istToday(now: number = Date.now()): string {
+  return new Date(now + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** `YYYY-MM-DD` moved by whole days. */
+export function shiftDay(day: string, delta: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + delta * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+}
+
+/** A picked calendar date, as the IST day it names. */
+export function dayOf(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** `Today`, `Yesterday`, or `Mon 22 Sep`. */
+export function dayLabel(day: string, today: string): string {
+  if (day === today) {
+    return 'Today';
+  }
+  if (day === shiftDay(today, -1)) {
+    return 'Yesterday';
+  }
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+}
+
+/* ================================================================ replay */
+
+/** Distinct, colour-blind-safe-ish hues, one per lorry — the web's palette. */
+export const REPLAY_PALETTE = [
+  '#2563eb',
+  '#db2777',
+  '#059669',
+  '#ea580c',
+  '#7c3aed',
+  '#0891b2',
+  '#ca8a04',
+];
+
+export const REPLAY_WINDOWS = [
+  { minutes: 60, label: 'Last hour' },
+  { minutes: 180, label: '3 hours' },
+  { minutes: 360, label: '6 hours' },
+];
+
+/** How many real seconds pass per second on screen. */
+export const REPLAY_SPEEDS = [30, 60, 120, 300];
+
+/** The colour of each lorry, by its place in the (plate-sorted) list. */
+export function replayColours(
+  vehicles: readonly VehicleTrail[],
+): Map<string, string> {
+  return new Map(
+    vehicles.map((v, i) => [v.registration, REPLAY_PALETTE[i % REPLAY_PALETTE.length]]),
+  );
+}
+
+/**
+ * Where a lorry was at `t`: interpolated between the readings either side.
+ *
+ * Before its first reading it is at the first; after its last, at the last —
+ * a lorry does not vanish from the replay for the minutes it was not heard.
+ * `point` is the reading it is heading to, which is what its motion and speed
+ * are read from. Same as the web panel's replay.
+ */
+export function positionAt(
+  points: readonly TrailPoint[],
+  t: number,
+): { lat: number; lng: number; point: TrailPoint } | null {
+  if (points.length === 0) {
+    return null;
+  }
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (t <= Date.parse(first.at)) {
+    return { lat: first.lat, lng: first.lng, point: first };
+  }
+  if (t >= Date.parse(last.at)) {
+    return { lat: last.lat, lng: last.lng, point: last };
+  }
+  let i = 1;
+  while (i < points.length && Date.parse(points[i].at) < t) {
+    i += 1;
+  }
+  const a = points[i - 1];
+  const b = points[i];
+  const ta = Date.parse(a.at);
+  const tb = Date.parse(b.at);
+  const f = (t - ta) / (tb - ta || 1);
+  return {
+    lat: a.lat + (b.lat - a.lat) * f,
+    lng: a.lng + (b.lng - a.lng) * f,
+    point: b,
+  };
+}
+
+/**
+ * One CSV cell.
+ *
+ * A cell opening with `=`, `+`, `-`, `@` (or a tab/CR) runs as a formula when
+ * the file is opened in Excel or Sheets — a CSV-injection foothold from any
+ * field an outsider can set. A leading apostrophe shows it verbatim instead.
+ */
+function csvCell(value: string | number): string {
+  let text = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(text)) {
+    text = `'${text}`;
+  }
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Headers and rows as CSV — the web panel's `toCsv`. */
+export function toCsv(
+  headers: string[],
+  rows: Array<Array<string | number>>,
+): string {
+  return [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\n');
+}
+
+/**
+ * The window's readings as a table: one row per vehicle per reading (about one
+ * a minute), oldest first, with where it was and what it was doing. The same
+ * columns as the web panel's download.
+ */
+export function replayTable(
+  vehicles: readonly VehicleTrail[],
+  formatTime: (iso: string) => string = iso =>
+    new Date(iso).toLocaleString('en-IN'),
+): { headers: string[]; rows: Array<Array<string | number>> } {
+  const headers = [
+    'Time',
+    'Vehicle',
+    'Status',
+    'Speed (km/h)',
+    'Ignition',
+    'Place',
+    'Latitude',
+    'Longitude',
+  ];
+  const rows = vehicles
+    .flatMap(v => v.points.map(p => ({ v, p })))
+    .sort((a, b) => Date.parse(a.p.at) - Date.parse(b.p.at))
+    .map(({ v, p }) => [
+      formatTime(p.at),
+      v.registration,
+      MOTION_TEXT[p.motion as Motion]?.short ?? p.motion,
+      Math.round(p.speedKmph),
+      p.ignition == null ? '' : p.ignition ? 'On' : 'Off',
+      p.place ?? '',
+      p.lat,
+      p.lng,
+    ]);
+  return { headers, rows };
+}
+
+/** `vehicle-tracking-60min-2026-09-26T1430` — the web panel's file name. */
+export function replayFileBase(minutes: number, now: Date = new Date()): string {
+  return `vehicle-tracking-${minutes}min-${now
+    .toISOString()
+    .slice(0, 16)
+    .replace(':', '')}`;
+}
+
+/* ================================================================ layout */
+
+/**
+ * The bottom sheet's three heights, in points.
+ *
+ * `peek` is measured (the grab handle and the counts, plus the home-indicator
+ * inset). `full` stops short of the floating top bar so the search and filters
+ * stay usable over an expanded list. `half` is half the screen, kept between
+ * the other two so a short phone never gets a "half" taller than "full".
+ */
+export function sheetSnaps(o: {
+  windowHeight: number;
+  topChromeBottom: number;
+  peek: number;
+  spacing: number;
+}): { peek: number; half: number; full: number } {
+  const full = Math.max(o.peek, Math.round(o.windowHeight - o.topChromeBottom - o.spacing));
+  const half = Math.min(full, Math.max(o.peek, Math.round(o.windowHeight * 0.5)));
+  return { peek: o.peek, half, full };
+}
+
+/**
+ * Where the sheet rests and the floating card sits, for this screen and chrome.
+ *
+ * The card (a picked vehicle, or the replay's player) floats above the
+ * peeking sheet. On a tall phone that leaves plenty of map between the top bar
+ * and the card. On a short one (a 360 × 640 dp Android) the peek, the card and
+ * the top bar together would leave a sliver — so there the sheet tucks down to
+ * its grab handle while a card is open, still draggable, and the card drops to
+ * sit just above it. `minMap` is the least map worth keeping visible.
+ */
+export function trackingLayout(o: {
+  windowHeight: number;
+  topChromeBottom: number;
+  /** The sheet's header (grab handle + counts) as measured. */
+  headerHeight: number;
+  /** The grab handle alone. */
+  handleHeight: number;
+  bottomInset: number;
+  /** The floating card's measured height; 0 when there is none. */
+  cardHeight: number;
+  spacing: number;
+  minMap: number;
+}): {
+  peek: number;
+  half: number;
+  full: number;
+  /** True when the sheet is tucked to its handle to make room for the card. */
+  tucked: boolean;
+  /** The card's distance from the bottom of the screen. */
+  cardBottom: number;
+  /** How much of the map's bottom edge is covered at rest. */
+  bottomCover: number;
+} {
+  const fullPeek = Math.round(o.headerHeight + o.bottomInset);
+  const miniPeek = Math.round(o.handleHeight + o.bottomInset);
+  let peek = fullPeek;
+  let tucked = false;
+  if (o.cardHeight > 0) {
+    const cardTop = o.windowHeight - fullPeek - o.spacing - o.cardHeight;
+    if (cardTop - o.topChromeBottom < o.minMap) {
+      peek = miniPeek;
+      tucked = true;
+    }
+  }
+  const snaps = sheetSnaps({
+    windowHeight: o.windowHeight,
+    topChromeBottom: o.topChromeBottom,
+    peek,
+    spacing: o.spacing,
+  });
+  const cardBottom = peek + o.spacing;
+  return {
+    ...snaps,
+    tucked,
+    cardBottom,
+    bottomCover: o.cardHeight > 0 ? cardBottom + o.cardHeight : peek,
+  };
+}
+
+/**
+ * How the round map controls are laid out in the space they have.
+ *
+ * One column down the right edge when it fits. On a short phone with a vehicle
+ * card open there may not be room for all of them, and a column that ran on
+ * would sit under the card — so the buttons wrap into a second column to the
+ * left instead. Returns the button indices per column, rightmost first; empty
+ * when not even one button fits.
+ */
+export function controlColumns(
+  count: number,
+  available: number,
+  button: number,
+  spacing: number,
+): number[][] {
+  if (count <= 0) {
+    return [];
+  }
+  const rows = Math.floor((available + spacing) / (button + spacing));
+  if (rows < 1) {
+    return [];
+  }
+  const columns: number[][] = [];
+  for (let i = 0; i < count; i += rows) {
+    columns.push(
+      Array.from({ length: Math.min(rows, count - i) }, (_, k) => i + k),
+    );
+  }
+  return columns;
+}

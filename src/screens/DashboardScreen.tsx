@@ -576,7 +576,7 @@ export const DashboardScreen: React.FC = () => {
             <Card
               key={stat.label}
               padding={11}
-              marginBottom={0}
+              marginBottom={8}
               style={styles.gridCell}
               onPress={() => openStat(stat.target)}
               accessibilityLabel={`${stat.label}: ${stat.value}. Open`}
@@ -717,7 +717,7 @@ export const DashboardScreen: React.FC = () => {
           QUICK ACTIONS
         </Text>
         <View style={styles.quickGrid}>
-          {QUICK_ACTIONS.map(action => (
+          {QUICK_ACTIONS.map((action, index) => (
             <Pressable
               key={action.lines.join(' ')}
               onPress={() => runQuickAction(action)}
@@ -725,6 +725,7 @@ export const DashboardScreen: React.FC = () => {
               accessibilityLabel={action.lines.join(' ')}
               style={({ pressed }) => [
                 styles.quickCell,
+                index < QUICK_ACTIONS.length - 1 && styles.quickCellGap,
                 pressed && styles.pressed,
               ]}
             >
@@ -765,7 +766,11 @@ export const DashboardScreen: React.FC = () => {
                 }
                 start={{ x: 0, y: 0 }}
                 end={{ x: 0, y: 1 }}
-                style={[styles.bar, { height: `${bar.height}%` }]}
+                style={[
+                  styles.bar,
+                  index < week.length - 1 && styles.chartColGap,
+                  { height: `${bar.height}%` },
+                ]}
               />
             ))}
           </View>
@@ -774,7 +779,10 @@ export const DashboardScreen: React.FC = () => {
             {week.map((bar, index) => (
               <Text
                 key={`${bar.day}-label-${index}`}
-                style={bar.today ? styles.axisTextToday : styles.axisText}
+                style={[
+                  bar.today ? styles.axisTextToday : styles.axisText,
+                  index < week.length - 1 && styles.chartColGap,
+                ]}
               >
                 {bar.day}
               </Text>
@@ -806,12 +814,17 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
     width: '100%',
   },
   // 40/36, down from 48/44: the avatar is the tallest thing in the header row,
   // so the band cannot get shorter than it however the padding is trimmed.
-  avatarWrap: { width: s(40), height: s(40), alignItems: 'center', justifyContent: 'center' },
+  avatarWrap: {
+    width: s(40),
+    height: s(40),
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: s(12),
+  },
   avatarRing: {
     ...StyleSheet.absoluteFill,
     borderRadius: radius.full,
@@ -825,7 +838,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   avatarText: font(12, '800', { color: palette.navy }),
-  greetBlock: { flex: 1, minWidth: 0 },
+  greetBlock: { flex: 1, minWidth: 0, marginRight: s(12) },
   greetSmall: { ...font(9, '700', { color: palette.white }), opacity: 0.7 },
   greetName: font(14, '800', { color: palette.white, lineHeight: 1.15 }),
   greetOrg: {
@@ -871,14 +884,15 @@ const styles = StyleSheet.create({
   failure: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     padding: s(10),
     marginBottom: s(10),
     borderRadius: radius.md,
     backgroundColor: palette.redTint },
+  // Both gaps live on the text: `Icon` takes no style of its own.
   failureText: {
     ...font(9, '700', { lineHeight: 1.3, color: palette.red }),
-    flex: 1 },
+    flex: 1,
+    marginHorizontal: s(8) },
   failureRetry: font(9, '800', { color: palette.navy }),
   /*
    * The gap under the header.
@@ -908,16 +922,19 @@ const styles = StyleSheet.create({
     marginBottom: s(10),
   },
   fleetLabel: font(9, '800', { color: palette.red, letterSpacing: 1 }),
-  nowChip: { flexDirection: 'row', alignItems: 'center', gap: s(4) },
-  nowText: font(9, '800', { color: palette.gold }),
+  nowChip: { flexDirection: 'row', alignItems: 'center' },
+  nowText: { ...font(9, '800', { color: palette.gold }), marginLeft: s(4) },
   fleetStats: { flexDirection: 'row' },
   fleetStat: { flex: 1, alignItems: 'center', paddingVertical: s(4) },
   fleetStatDivider: {
     borderRightWidth: StyleSheet.hairlineWidth,
     borderRightColor: palette.divider,
   },
-  fleetValueRow: { flexDirection: 'row', alignItems: 'center', gap: s(3) },
-  fleetValue: font(16, '800', { color: palette.navy, lineHeight: 1 }),
+  fleetValueRow: { flexDirection: 'row', alignItems: 'center' },
+  fleetValue: {
+    ...font(16, '800', { color: palette.navy, lineHeight: 1 }),
+    marginLeft: s(3),
+  },
   fleetStatLabel: {
     ...font(8, '800', { color: palette.slate500, letterSpacing: 0.5 }),
     marginTop: s(4),
@@ -945,7 +962,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(11),
   },
   ctaIconWrap: {
     width: s(40),
@@ -953,6 +969,7 @@ const styles = StyleSheet.create({
     // Defaults to 0 in React Native, so a long headline would squash the disc
     // into an oval rather than wrapping.
     flexShrink: 0,
+    marginRight: s(11),
   },
   ctaIcon: {
     position: 'absolute',
@@ -965,17 +982,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  ctaBody: { flex: 1, minWidth: 0 },
+  ctaBody: { flex: 1, minWidth: 0, marginRight: s(11) },
   /* The count and its label share a baseline rather than stacking. */
   ctaHeadline: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    gap: s(5),
   },
   ctaCount: font(19, '800', { color: palette.navy, letterSpacing: -0.3 }),
   ctaTitle: {
     ...font(11, '800', { color: palette.navy }),
     flexShrink: 1,
+    marginLeft: s(5),
   },
   ctaMeta: {
     ...font(9, '700', { color: palette.navy }),
@@ -985,17 +1002,22 @@ const styles = StyleSheet.create({
   /* Present, not shouting — the whole card is the target. */
   ctaChevron: { opacity: 0.55, flexShrink: 0 },
 
+  /*
+   * Cells carry the 8px spacing as their own right/bottom margins. The
+   * negative right margin lets each row's last cell end flush with the content
+   * edge (so the flex-grown widths match), and the bottom one takes the last
+   * row's margin back out of the 12px below the grid.
+   */
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: s(8),
-    marginBottom: s(12),
+    marginRight: -s(8),
+    marginBottom: s(12) - s(8),
   },
-  gridCell: { flexGrow: 1, flexBasis: 0, minWidth: '45%' },
+  gridCell: { flexGrow: 1, flexBasis: 0, minWidth: '45%', marginRight: s(8) },
   statHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     marginBottom: s(4),
   },
   statTile: {
@@ -1004,6 +1026,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(6),
   },
   statLabel: font(9, '800', { color: palette.slate500, letterSpacing: 0.4 }),
   statValue: font(19, '800', { color: palette.navy, lineHeight: 1 }),
@@ -1039,14 +1062,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: s(8),
   },
-  tripStatus: { flexDirection: 'row', alignItems: 'center', gap: s(5) },
-  tripStatusText: font(9, '800', { color: palette.gold, letterSpacing: 1 }),
+  tripStatus: { flexDirection: 'row', alignItems: 'center' },
+  tripStatusText: {
+    ...font(9, '800', { color: palette.gold, letterSpacing: 1 }),
+    marginLeft: s(5),
+  },
   tripRef: font(10, '800', { color: palette.gold }),
   tripRoute: { marginTop: s(2) },
   tripMeta: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     marginTop: s(3),
   },
   /* Driver names and registrations run long too — same rule. */
@@ -1061,6 +1086,7 @@ const styles = StyleSheet.create({
     ...font(9, '700', { color: palette.white }),
     opacity: 0.4,
     flexShrink: 0,
+    marginHorizontal: s(8),
   },
   tripProgressBlock: { marginTop: s(8) },
   tripProgressHead: {
@@ -1082,17 +1108,19 @@ const styles = StyleSheet.create({
   tripEmpty: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(9),
     padding: s(14),
     backgroundColor: palette.surfaceAlt,
     borderRadius: radius.xl,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
   },
-  tripEmptyText: font(10, '600', { color: palette.slate500 }),
+  tripEmptyText: {
+    ...font(10, '600', { color: palette.slate500 }),
+    marginLeft: s(9),
+  },
   tripFill: { height: '100%', width: '21%', borderRadius: radius.xxs },
 
-  quickGrid: { flexDirection: 'row', gap: s(6), marginBottom: s(12) },
+  quickGrid: { flexDirection: 'row', marginBottom: s(12) },
   quickCell: {
     flex: 1,
     backgroundColor: palette.white,
@@ -1103,6 +1131,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
   },
+  quickCellGap: { marginRight: s(6) },
   quickTile: {
     width: s(34),
     height: s(34),
@@ -1131,26 +1160,27 @@ const styles = StyleSheet.create({
   chart: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: s(5),
     height: s(60),
   },
   bar: { flex: 1, borderTopLeftRadius: s(3), borderTopRightRadius: s(3) },
+  /* The 5px between columns, on every bar and label but the last. */
+  chartColGap: { marginRight: s(5) },
   /*
    * The axis must share the bars' column rules, not its own.
    *
-   * The bars are `flex: 1` with `gap: 5`, so each occupies an equal share of
-   * the row. The labels used `justifyContent: 'space-between'` with no flex
-   * and no gap, which lays out seven glyph-width labels edge to edge instead —
-   * the first pinned left, the last pinned right, the rest spread evenly. That
-   * spacing does not match equal columns, so every label between the ends sat
-   * off its bar, drifting further towards the middle.
+   * The bars are `flex: 1` with a 5px right margin on all but the last, so
+   * each occupies an equal share of the row. The labels used
+   * `justifyContent: 'space-between'` with no flex and no spacing, which lays
+   * out seven glyph-width labels edge to edge instead — the first pinned left,
+   * the last pinned right, the rest spread evenly. That spacing does not match
+   * equal columns, so every label between the ends sat off its bar, drifting
+   * further towards the middle.
    *
-   * Same `gap`, and each label `flex: 1` and centred: one label per column,
+   * Same margins, and each label `flex: 1` and centred: one label per column,
    * centred on the bar above it.
    */
   chartAxis: {
     flexDirection: 'row',
-    gap: s(5),
     marginTop: s(6),
   },
   axisText: {

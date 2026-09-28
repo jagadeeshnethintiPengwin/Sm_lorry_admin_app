@@ -228,8 +228,11 @@ export const PodViewerScreen: React.FC = () => {
 
         {/* Metrics */}
         <View style={styles.metrics}>
-          {metrics.map(metric => (
-            <View key={metric.label} style={styles.metric}>
+          {metrics.map((metric, index) => (
+            <View
+              key={metric.label}
+              style={[styles.metric, index > 0 && styles.metricGap]}
+            >
               <Text style={metric.gold ? styles.metricValueGold : styles.metricValue}>
                 {metric.value}
               </Text>
@@ -353,8 +356,11 @@ export const PodViewerScreen: React.FC = () => {
         <Text style={[styles.section, styles.sectionGap]}>TRIP INFO</Text>
         <Card padding={11} marginBottom={0}>
           <View style={styles.infoGrid}>
-            {tripInfo.map(item => (
-              <View key={item.label} style={styles.infoCell}>
+            {tripInfo.map((item, index) => (
+              <View
+                key={item.label}
+                style={[styles.infoCell, index % 2 === 0 && styles.infoCellGap]}
+              >
                 <Text style={styles.infoLabel}>{item.label}</Text>
                 <Text style={styles.infoValue}>{item.value}</Text>
               </View>
@@ -409,7 +415,7 @@ const styles = StyleSheet.create({
     marginTop: s(2),
   },
 
-  metrics: { flexDirection: 'row', gap: s(6), marginBottom: s(12) },
+  metrics: { flexDirection: 'row', marginBottom: s(12) },
   metric: {
     flex: 1,
     backgroundColor: palette.white,
@@ -420,6 +426,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
   },
+  metricGap: { marginLeft: s(6) },
   metricValue: font(14, '800', { color: palette.navy }),
   metricValueGold: font(12, '800', { color: palette.gold }),
   metricLabel: {
@@ -436,11 +443,13 @@ const styles = StyleSheet.create({
   photoGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: s(8),
-    marginBottom: s(10),
+    // Negative margins absorb each photo's trailing right/bottom margin, so the
+    // growing tiles still end flush and the space below stays s(10).
+    marginRight: -s(8),
+    marginBottom: s(10) - s(8),
   },
   noPhotos: font(11, '600', { color: palette.slate500 }),
-  photoWrap: { flex: 1 },
+  photoWrap: { flex: 1, marginRight: s(8), marginBottom: s(8) },
   photo: {
     height: s(88),
     borderRadius: radius.lg,
@@ -460,7 +469,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  receiverRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  receiverRow: { flexDirection: 'row', alignItems: 'center' },
   receiverAvatar: {
     width: s(38),
     height: s(38),
@@ -482,19 +491,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  receiverBody: { flex: 1 },
+  receiverBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
   receiverName: font(11, '800', { color: palette.navy }),
   receiverRole: font(9, '400', { color: palette.slate500 }),
   verifiedRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     marginTop: s(2),
   },
-  verifiedText: font(9, '800', { color: palette.gold }),
+  verifiedText: { ...font(9, '800', { color: palette.gold }), marginLeft: s(3) },
 
-  infoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: s(10) },
-  infoCell: { width: '46%' },
+  // Negative bottom margin cancels the last row's marginBottom.
+  infoGrid: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: -s(10) },
+  infoCell: { width: '46%', marginBottom: s(10) },
+  // Always two 46% cells per row, so only the left one carries the column gap.
+  infoCellGap: { marginRight: s(10) },
   infoLabel: font(8, '800', { color: palette.slate500 }),
   infoValue: {
     ...font(10, '800', { color: palette.navy }),

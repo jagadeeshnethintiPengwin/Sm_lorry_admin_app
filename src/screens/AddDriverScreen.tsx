@@ -668,7 +668,7 @@ export const AddDriverScreen: React.FC = () => {
           <FieldError>{errors.mobile}</FieldError>
 
           <View style={styles.row}>
-            <View style={styles.col}>
+            <View style={[styles.col, styles.colGap]}>
               <DateField
                 label="DOB"
                 value={dob}
@@ -720,7 +720,7 @@ export const AddDriverScreen: React.FC = () => {
           />
 
           <View style={styles.row}>
-            <View style={styles.col}>
+            <View style={[styles.col, styles.colGap]}>
               <DateField
                 label="Issue Date"
                 value={issueDate}
@@ -817,7 +817,7 @@ export const AddDriverScreen: React.FC = () => {
           {[
             { key: 'dl', label: 'DL Photo' },
             { key: 'kyc', label: 'Aadhar + PAN' },
-          ].map(slot => {
+          ].map((slot, index) => {
             const attached = docs[slot.key];
             const busy = uploading === slot.key;
             return (
@@ -834,6 +834,7 @@ export const AddDriverScreen: React.FC = () => {
                 }
                 style={({ pressed }) => [
                   styles.slot,
+                  index > 0 && styles.slotGap,
                   attached && styles.slotDone,
                   /* Outlined red once a submit has been refused for it. */
                   !attached && submitError ? styles.slotMissing : null,
@@ -930,7 +931,6 @@ const styles = StyleSheet.create({
   photoCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
     backgroundColor: palette.white,
     borderRadius: radius.xl,
     padding: s(14),
@@ -958,7 +958,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  photoBody: { flex: 1 },
+  photoBody: { flex: 1, minWidth: 0, marginLeft: s(12) },
   photoTitle: font(11, '800', { color: palette.navy }),
   photoMeta: {
     ...font(9, '400', { color: palette.slate500 }),
@@ -968,14 +968,13 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     marginTop: s(5),
     paddingVertical: s(5),
     paddingHorizontal: s(10),
     backgroundColor: palette.navyTint,
     borderRadius: radius.sm,
   },
-  uploadText: font(9, '800', { color: palette.navy }),
+  uploadText: { ...font(9, '800', { color: palette.navy }), marginLeft: s(4) },
 
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
@@ -989,8 +988,9 @@ const styles = StyleSheet.create({
     marginBottom: s(4),
   },
 
-  row: { flexDirection: 'row', gap: s(8) },
+  row: { flexDirection: 'row' },
   col: { flex: 1, minWidth: 0 },
+  colGap: { marginRight: s(8) },
   spaced: { letterSpacing: s(0.5) },
   aadharInput: { letterSpacing: s(2) },
   panInput: { letterSpacing: s(1.5) },
@@ -1015,11 +1015,11 @@ const styles = StyleSheet.create({
     marginTop: s(12),
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(8),
     backgroundColor: palette.redTint,
   },
   errorText: {
     flex: 1,
+    marginLeft: s(8),
     ...font(10, '700', { color: palette.red }),
   },
   prefix: {
@@ -1033,23 +1033,26 @@ const styles = StyleSheet.create({
   prefixInputWrap: { flex: 1, minWidth: 0 },
   prefixInput: { paddingVertical: s(9), paddingHorizontal: s(11) },
 
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: s(5) },
+  // Negative bottom margin cancels the last chip row's marginBottom.
+  chips: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: -s(5) },
   chip: {
     paddingVertical: s(5),
     paddingHorizontal: s(10),
     borderRadius: s(14),
     borderWidth: s(1.5),
+    marginRight: s(5),
+    marginBottom: s(5),
   },
   chipOn: { backgroundColor: palette.goldTint, borderColor: palette.gold },
   chipOff: { backgroundColor: palette.white, borderColor: palette.gray200 },
   chipText: font(10, '700', { color: palette.navy }),
   chipTextOn: font(10, '800', { color: palette.goldText }),
 
-  slotGrid: { flexDirection: 'row', gap: s(6), marginBottom: s(10) },
+  slotGrid: { flexDirection: 'row', marginBottom: s(10) },
+  slotGap: { marginLeft: s(6) },
   slot: {
     flex: 1,
     alignItems: 'center',
-    gap: s(4),
     paddingVertical: s(14),
     paddingHorizontal: s(8),
     backgroundColor: palette.goldTint,
@@ -1058,7 +1061,7 @@ const styles = StyleSheet.create({
     borderColor: palette.goldSoft,
     borderRadius: radius.lg,
   },
-  slotLabel: font(10, '800', { color: palette.goldText }),
+  slotLabel: { ...font(10, '800', { color: palette.goldText }), marginTop: s(4) },
   /* Solid once something is on file, so a filled tile reads as finished
      rather than as one still waiting to be tapped. */
   /* The tile the submit is waiting on. */
@@ -1110,6 +1113,7 @@ const styles = StyleSheet.create({
     ...font(8, '600', { color: palette.goldText }),
     opacity: 0.85,
     maxWidth: '100%',
+    marginTop: s(4),
   },
   uploadError: {
     ...font(9, '600', { color: palette.red }),

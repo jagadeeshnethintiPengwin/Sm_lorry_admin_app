@@ -352,7 +352,7 @@ export const CustomerPicker: React.FC<CustomerPickerProps> = ({
                 </View>
                 <View style={styles.rowBody}>
                   <View style={styles.rowTop}>
-                    <View style={styles.flexMin}>
+                    <View style={[styles.flexMin, styles.titleGap]}>
                       <Highlight
                         text={title}
                         query={query}
@@ -480,7 +480,6 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(9),
     paddingVertical: s(8),
     paddingHorizontal: s(11),
   },
@@ -489,8 +488,10 @@ const styles = StyleSheet.create({
     borderBottomColor: palette.divider,
   },
   rowPressed: { backgroundColor: palette.surfaceAlt },
-  rowBody: { flex: 1, minWidth: 0 },
-  rowTop: { flexDirection: 'row', alignItems: 'flex-start', gap: s(6) },
+  rowBody: { flex: 1, minWidth: 0, marginLeft: s(9) },
+  rowTop: { flexDirection: 'row', alignItems: 'flex-start' },
+  // Space before the badge / UNVERIFIED tag (the badge Icon takes no style).
+  titleGap: { marginRight: s(6) },
 
   avatar: {
     width: s(28),
@@ -517,11 +518,14 @@ const styles = StyleSheet.create({
   stateRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     paddingVertical: s(10),
     paddingHorizontal: s(11),
   },
-  stateText: { ...font(9, '500', { color: palette.slate400 }), flex: 1 },
+  stateText: {
+    ...font(9, '500', { color: palette.slate400 }),
+    flex: 1,
+    marginLeft: s(6),
+  },
   emptyText: {
     ...font(9, '500', { color: palette.slate400 }),
     paddingVertical: s(10),
@@ -536,12 +540,15 @@ const styles = StyleSheet.create({
   addRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     paddingVertical: s(10),
     paddingHorizontal: s(11),
     backgroundColor: palette.surfaceAlt,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.divider,
   },
-  addText: { ...font(10, '800', { color: palette.red }), flex: 1 },
+  addText: {
+    ...font(10, '800', { color: palette.red }),
+    flex: 1,
+    marginLeft: s(6),
+  },
 });

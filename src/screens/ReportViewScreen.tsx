@@ -1,5 +1,14 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -204,6 +213,7 @@ export const ReportViewScreen: React.FC = () => {
                   <RowAction
                     icon="receipt"
                     label="Invoice"
+                    style={styles.rowActionGap}
                     busy={busy === `${reference}:invoice`}
                     disabled={busy !== null}
                     onPress={() => exportRow(reference, 'invoice')}
@@ -259,12 +269,14 @@ const RowAction: React.FC<{
   busy: boolean;
   disabled: boolean;
   onPress: () => void;
-}> = ({ icon, label, busy, disabled, onPress }) => (
+  style?: StyleProp<ViewStyle>;
+}> = ({ icon, label, busy, disabled, onPress, style }) => (
   <Pressable
     onPress={onPress}
     disabled={disabled}
     style={({ pressed }) => [
       styles.rowAction,
+      style,
       (pressed || busy) && styles.rowActionOn,
       disabled && !busy && styles.rowActionOff,
     ]}
@@ -287,7 +299,6 @@ const styles = StyleSheet.create({
   search: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
     backgroundColor: palette.screenBg,
@@ -298,20 +309,21 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
+    marginLeft: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
   contentTop: { paddingTop: s(10) },
 
-  row: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  row: { flexDirection: 'row', alignItems: 'center' },
   body: { flex: 1, minWidth: 0 },
   primary: font(12, '800', { color: palette.navy }),
   secondary: font(9, '500', { color: palette.slate500 }),
   meta: font(9, '700', { color: palette.slate400 }),
-  value: font(13, '800', { color: palette.navy }),
+  // Optional trailing figure: it carries the margin, so none shows without it.
+  value: { ...font(13, '800', { color: palette.navy }), marginLeft: s(10) },
 
   rowActions: {
     flexDirection: 'row',
-    gap: s(6),
     marginTop: s(9),
     paddingTop: s(9),
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -320,7 +332,6 @@ const styles = StyleSheet.create({
   rowAction: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(6),
     paddingHorizontal: s(10),
     borderRadius: radius.pill,
@@ -328,9 +339,13 @@ const styles = StyleSheet.create({
     borderColor: palette.gray200,
     backgroundColor: palette.surfaceAlt,
   },
+  rowActionGap: { marginLeft: s(6) },
   rowActionOn: { backgroundColor: palette.navyTint },
   rowActionOff: { opacity: 0.45 },
-  rowActionText: font(9, '800', { color: palette.navy }),
+  rowActionText: {
+    ...font(9, '800', { color: palette.navy }),
+    marginLeft: s(5),
+  },
 
   unknown: font(11, '600', { color: palette.slate500 }),
 });

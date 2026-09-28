@@ -1,5 +1,7 @@
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
+import type { StaffRow } from '@services/staff.service';
+
 /** Bottom tabs — `.tabs` in the mock (Home / Vehicles / Drivers / Bookings / Menu). */
 export type TabParamList = {
   Home: undefined;
@@ -158,9 +160,20 @@ export type RootStackParamList = {
   // Account
   Documents: undefined;
   Notifications: undefined;
-  /** The office writing a notification of its own — owner and managers only. */
+  /** The office writing a notification of its own — any admin. */
   SendNotification: undefined;
   BusinessDetails: undefined;
+  /** Admins & access — who can sign into the panel and this app. */
+  Staff: undefined;
+  /**
+   * `member` turns Add admin into Edit admin.
+   *
+   * The row itself travels rather than an id: there is no `GET /staff/:id`,
+   * and the roster that opens the form has just read it.
+   */
+  StaffForm: { member?: StaffRow } | undefined;
+  /** The signed-in admin changing their own password. */
+  ChangePassword: undefined;
   /** Permanently deleting the signed-in account — App Store 5.1.1(v) / Play. */
   DeleteAccount: undefined;
   LogoutConfirm: undefined;

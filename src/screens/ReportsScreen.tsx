@@ -124,8 +124,11 @@ export const ReportsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  cardHead: { flexDirection: 'row', alignItems: 'center', gap: s(6) },
-  cardKicker: font(9, '800', { color: palette.red, letterSpacing: 1 }),
+  cardHead: { flexDirection: 'row', alignItems: 'center' },
+  cardKicker: {
+    ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
+    marginLeft: s(6),
+  },
 
   kpiGrid: {
     flexDirection: 'row',
@@ -149,7 +152,7 @@ const styles = StyleSheet.create({
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
   },
 
-  reportRow: { flexDirection: 'row', alignItems: 'center', gap: s(11) },
+  reportRow: { flexDirection: 'row', alignItems: 'center' },
   reportIcon: {
     width: s(38),
     height: s(38),
@@ -157,8 +160,9 @@ const styles = StyleSheet.create({
     backgroundColor: palette.navyTint,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(11),
   },
-  reportBody: { flex: 1, minWidth: 0 },
+  reportBody: { flex: 1, minWidth: 0, marginRight: s(11) },
   reportTitle: font(12, '800', { color: palette.navy }),
   reportBlurb: font(9, '500', { color: palette.slate500 }),
 });

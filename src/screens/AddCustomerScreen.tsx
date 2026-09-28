@@ -188,6 +188,7 @@ export const AddCustomerScreen: React.FC = () => {
               accessibilityLabel="Individual"
               style={[
                 styles.segment,
+                styles.segmentGap,
                 type === 'individual' ? styles.segmentOn : styles.segmentOff,
               ]}
             >
@@ -312,7 +313,7 @@ export const AddCustomerScreen: React.FC = () => {
           />
 
           <View style={styles.row}>
-            <View style={styles.col}>
+            <View style={[styles.col, styles.colGap]}>
               <Input
                 label="City"
                 value={city}
@@ -396,13 +397,14 @@ const styles = StyleSheet.create({
     marginBottom: s(4),
   },
 
-  segmented: { flexDirection: 'row', gap: s(6), marginBottom: s(10) },
+  segmented: { flexDirection: 'row', marginBottom: s(10) },
   segment: {
     flex: 1,
     padding: s(9),
     borderRadius: radius.lg,
     alignItems: 'center',
   },
+  segmentGap: { marginRight: s(6) },
   segmentOn: { backgroundColor: palette.navy },
   segmentOff: {
     backgroundColor: palette.white,
@@ -415,8 +417,9 @@ const styles = StyleSheet.create({
   gstin: { letterSpacing: s(0.5) },
   pan: { letterSpacing: s(1.5) },
 
-  row: { flexDirection: 'row', gap: s(8) },
+  row: { flexDirection: 'row' },
   col: { flex: 1, minWidth: 0 },
+  colGap: { marginRight: s(8) },
 
   prefixWrap: {
     flexDirection: 'row',
@@ -439,8 +442,8 @@ const styles = StyleSheet.create({
   prefixInputWrap: { flex: 1, minWidth: 0 },
   prefixInput: { paddingVertical: s(9), paddingHorizontal: s(11) },
 
-  smsRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
-  smsBody: { flex: 1 },
+  smsRow: { flexDirection: 'row', alignItems: 'center' },
+  smsBody: { flex: 1, minWidth: 0, marginHorizontal: s(10) },
   smsTitle: font(11, '800', { color: palette.navy }),
   smsMeta: {
     ...font(9, '400', { color: palette.slate500 }),

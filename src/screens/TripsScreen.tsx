@@ -232,13 +232,17 @@ export const TripsScreen: React.FC = () => {
       </View>
 
       <View style={styles.tabs}>
-        {tabsWithCounts.map(([key, label]) => (
+        {tabsWithCounts.map(([key, label], index) => (
           <Pressable
             key={key}
             onPress={() => setTab(key)}
             accessibilityRole="tab"
             accessibilityState={{ selected: tab === key }}
-            style={[styles.tab, tab === key && styles.tabOn]}
+            style={[
+              styles.tab,
+              index < tabsWithCounts.length - 1 && styles.tabGap,
+              tab === key && styles.tabOn,
+            ]}
           >
             <Text style={tab === key ? styles.tabTextOn : styles.tabText}>
               {label}
@@ -282,7 +286,7 @@ export const TripsScreen: React.FC = () => {
               </View>
               <View style={[styles.pill, PILL_STYLE[trip.pillKind]]}>
                 {trip.pillKind === 'transit' ? (
-                  <BlinkDot color={palette.gold} size={4} />
+                  <BlinkDot color={palette.gold} size={4} style={styles.pillDot} />
                 ) : null}
                 <Text style={[styles.pillText, PILL_TEXT_STYLE[trip.pillKind]]}>
                   {trip.statusLabel}
@@ -301,7 +305,9 @@ export const TripsScreen: React.FC = () => {
             {trip.progress !== undefined ? (
               <View>
                 <View style={styles.progressHead}>
-                  <Text style={styles.driverLine}>{trip.driverLine}</Text>
+                  <Text style={styles.driverLine} numberOfLines={1}>
+                    {trip.driverLine}
+                  </Text>
                   <Text style={styles.distance}>{trip.distance}</Text>
                 </View>
                 <View style={styles.track}>
@@ -334,7 +340,6 @@ const styles = StyleSheet.create({
   search: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
     backgroundColor: palette.screenBg,
@@ -345,6 +350,7 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
+    marginLeft: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
 
@@ -355,7 +361,6 @@ const styles = StyleSheet.create({
     marginHorizontal: s(12),
     borderRadius: radius.lg,
     padding: s(3),
-    gap: s(2),
   },
   tab: {
     flex: 1,
@@ -364,6 +369,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     alignItems: 'center',
   },
+  tabGap: { marginRight: s(2) },
   tabOn: { backgroundColor: palette.navy },
   tabText: font(8.5, '700', { color: palette.slate500 }),
   tabTextOn: font(8.5, '800', { color: palette.white }),
@@ -385,11 +391,12 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     borderRadius: radius.sm,
   },
+  // On the dot, which only transit pills have, so the others get no stray space.
+  pillDot: { marginRight: s(3) },
   pillTransit: { backgroundColor: palette.navyTint },
   pillScheduled: { backgroundColor: palette.redSoft },
   pillDelivered: { backgroundColor: 'rgba(22,163,74,0.14)' },
@@ -409,7 +416,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: s(3),
   },
-  driverLine: font(8, '700', { color: palette.slate500 }),
+  driverLine: { ...font(8, '700', { color: palette.slate500 }), flexShrink: 1 },
   distance: font(8, '700', { color: palette.gold }),
   track: {
     height: s(4),

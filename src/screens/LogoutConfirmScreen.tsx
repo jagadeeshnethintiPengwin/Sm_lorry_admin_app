@@ -4,20 +4,14 @@ import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import {
-  BottomSheet,
-  Button,
-  Card,
-  Icon,
-  IconWell,
-  Screen,
-} from '@components/index';
+import { BottomSheet, Button, Icon, type IconName } from '@components/index';
 import { useAppDispatch, useAppSelector } from '@store/index';
 import { logout } from '@store/slices/auth.slice';
-import { alpha, gradients, palette } from '@theme/colors';
+import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
+import { shadows } from '@theme/shadows';
 import type { RootStackParamList } from '@navigation/types';
 import { reportService } from '@services/report.service';
 import { useApi } from '@hooks/useApi';
@@ -25,9 +19,11 @@ import { useApi } from '@hooks/useApi';
 /**
  * Screen 27 — Logout Confirm.
  *
- * Bottom sheet over a dimmed glimpse of the menu: red `log-out` well,
- * headline, a gold warning about pending work, the active-session row, then
- * Cancel / Yes, Log out.
+ * A sheet over the real menu (the route is a transparent modal, so the screen
+ * behind shows through the dim): a red emblem with a soft halo, the question,
+ * who is signed in here, what is still open — as two tiles,
+ * not a sentence — how to get back in, then a full-width Log out with "Stay
+ * signed in" beneath it, the order a thumb reaches them.
  */
 export const LogoutConfirmScreen: React.FC = () => {
   const navigation = useNavigation();
@@ -105,252 +101,316 @@ export const LogoutConfirmScreen: React.FC = () => {
     }
   }, [busy, dispatch, rootNavigation]);
 
-  return (
-    <Screen backgroundColor={palette.screenBg}>
-      {/* Dimmed glimpse of the menu underneath */}
-      <View style={styles.backdrop} pointerEvents="none">
-        <LinearGradient
-          colors={gradients.navyHero as unknown as string[]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.profileCard}
-        >
-          <View style={styles.profileAvatar} />
-          <View style={styles.profileName} />
-        </LinearGradient>
-        <Card>
-          <View style={styles.skeleton} />
-        </Card>
-        <Card>
-          <View style={styles.skeleton} />
-        </Card>
-      </View>
+  const signInWith = profile?.email || profile?.mobile || null;
 
+  return (
+    <View style={styles.root}>
       <BottomSheet
         visible
-        onClose={navigation.goBack}
-        paddingTop={20}
+        onClose={busy ? () => undefined : navigation.goBack}
+        dismissOnBackdropPress={!busy}
+        paddingTop={12}
         paddingHorizontal={18}
-        paddingBottom={18}
+        paddingBottom={12}
       >
-        <View style={styles.warn}>
-          <Icon name="log-out" size={26} color={palette.red} />
-        </View>
-
-        <View style={styles.center}>
-          <Text style={styles.title}>Log out of admin app?</Text>
+        {/* Emblem — a red disc inside a soft halo */}
+        <View style={styles.hero}>
+          <View style={styles.halo}>
+            <LinearGradient
+              colors={gradients.red as unknown as string[]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.emblem}
+            >
+              <Icon name="log-out" size={24} color={palette.white} />
+            </LinearGradient>
+          </View>
+          <Text style={styles.title}>Log out of SMT Admin?</Text>
           <Text style={styles.body}>
-            {/*
-              The number this account actually signs in with. It read
-              `+91 98980 XXXXX` — a masked number belonging to nobody — so the
-              one line telling an owner how to get back in was wrong.
-            */}
-            You&apos;ll stop receiving alerts &amp; real-time fleet updates.
-            {profile?.mobile ? (
-              <>
-                {' '}Sign in with{' '}
-                <Text style={styles.bodyStrong}>{profile.mobile}</Text>.
-              </>
-            ) : null}
+            You&apos;ll stop getting live alerts on this device. Trips, drivers
+            and customers carry on as normal.
           </Text>
         </View>
 
+        {/* Who is signed in here */}
+        <View style={styles.account}>
+          <LinearGradient
+            colors={gradients.navyHero as unknown as string[]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.avatar}
+          >
+            <Text style={styles.avatarText}>
+              {initialsOf(profile?.name ?? profile?.initials ?? '')}
+            </Text>
+          </LinearGradient>
+          <View style={styles.accountBody}>
+            <View style={styles.accountTop}>
+              <Text style={styles.accountName} numberOfLines={1}>
+                {profile?.name ?? 'This account'}
+              </Text>
+              {/*
+                "Admin" for everyone: there are no roles, every admin has full
+                access, so the chip says what the account is — not "Owner".
+              */}
+              <View style={styles.roleChip}>
+                <Icon name="shield-check" size={10} color={palette.goldText} />
+                <Text style={[styles.roleText, styles.roleGap]}>Admin</Text>
+              </View>
+            </View>
+            <Text style={styles.accountMeta} numberOfLines={1}>
+              {[profile?.mobile, profile?.email].filter(Boolean).join(' · ') ||
+                'Signed in'}
+            </Text>
+          </View>
+          <View style={styles.deviceChip}>
+            <Icon name="smartphone" size={11} color={palette.navy} />
+            <Text style={styles.deviceText}>
+              This {Platform.OS === 'ios' ? 'iPhone' : 'phone'}
+            </Text>
+          </View>
+        </View>
+
         {/*
-          What signing out leaves behind, counted rather than asserted.
-          
-          This said `7 pending bookings awaiting approval · 18 trips in transit`
-          to everyone, always — including at 2am with an empty board. An owner
-          deciding whether to sign out was reading two invented numbers.
-          
-          The counts come from the same summary the dashboard uses, and the
-          box is not drawn at all while they are unknown or zero: a warning
-          about nothing is worse than no warning.
+          What is still open, counted rather than asserted — the same summary
+          the dashboard uses. Not drawn while unknown or zero: a warning about
+          nothing is worse than no warning.
         */}
         {pending > 0 || running > 0 ? (
-          <View style={styles.warningBox}>
-            <Icon name="alert-triangle" size={16} color={palette.gold} />
-            <Text style={styles.warningText}>
+          <View style={styles.progress}>
+            <Text style={styles.kicker}>STILL IN PROGRESS</Text>
+            <View style={styles.tiles}>
               {pending > 0 ? (
-                <>
-                  <Text style={styles.warningStrong}>
-                    {pending} pending {pending === 1 ? 'booking' : 'bookings'}
-                  </Text>{' '}
-                  awaiting approval
-                </>
+                <StatTile
+                  icon="clipboard-list"
+                  value={pending}
+                  label={pending === 1 ? 'Booking to approve' : 'Bookings to approve'}
+                  tone="gold"
+                />
               ) : null}
-              {pending > 0 && running > 0 ? ' · ' : null}
+              {pending > 0 && running > 0 ? <View style={styles.tileGap} /> : null}
               {running > 0 ? (
-                <>
-                  <Text style={styles.warningStrong}>
-                    {running} {running === 1 ? 'trip' : 'trips'}
-                  </Text>{' '}
-                  in transit will continue
-                </>
+                <StatTile
+                  icon="truck"
+                  value={running}
+                  label={running === 1 ? 'Trip on the road' : 'Trips on the road'}
+                  tone="navy"
+                />
               ) : null}
-              .
+            </View>
+          </View>
+        ) : null}
+
+        {/* How to get back in — the sign-in this app actually uses. */}
+        {signInWith ? (
+          <View style={styles.hint}>
+            <Icon name="shield-check" size={13} color={palette.green} />
+            <Text style={styles.hintText}>
+              Sign back in any time with{' '}
+              <Text style={styles.hintStrong}>{signInWith}</Text>.
             </Text>
           </View>
         ) : null}
 
-        {/* Session info */}
-        <View style={styles.session}>
-          <IconWell
-            icon="smartphone"
-            size={26}
-            iconSize={14}
-            backgroundColor={palette.navyTint}
-            color={palette.navy}
-            borderRadius={radius.md}
-          />
-          <View style={styles.sessionBody}>
-            {/*
-              The account being signed out, which is the one thing this row
-              can honestly say.
-              
-              It read `iPhone 17 · Hyderabad · Active since 18 May · 2FA
-              verified` — a device, a city, a date and a security claim, none
-              of which the app knows and none of which were true. The last was
-              the worst of them: this account signs in with a PIN, and telling
-              an operator two-factor was verified is the sort of assurance
-              somebody makes a decision on.
-              
-              Who is signed in and on what platform are both known for certain,
-              so those are what it shows.
-            */}
-            <Text style={styles.sessionTitle} numberOfLines={1}>
-              {profile?.name ?? 'This account'}
-              {profile?.mobile ? ` · ${profile.mobile}` : ''}
-            </Text>
-            <Text style={styles.sessionMeta}>
-              Signed in on this {Platform.OS === 'ios' ? 'iPhone' : 'device'}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.actions}>
-          <Button
-            label="Cancel"
-            variant="outline"
-            flex={1}
-            padding={12}
-            fontSize={12}
-            /*
-             * Closed off once the sign-out is under way.
-             *
-             * The two buttons were both live throughout, so Cancel during a
-             * slow request dismissed the sheet while the session was already
-             * being torn down — leaving the operator on a signed-in-looking
-             * screen whose every request was about to fail.
-             */
-            disabled={busy}
-            onPress={navigation.goBack}
-          />
-          <Button
-            label={busy ? 'Signing out…' : 'Yes, Log out'}
-            variant="red"
-            icon="log-out"
-            iconSize={14}
-            flex={1}
-            padding={12}
-            fontSize={12}
-            gap={5}
-            /*
-             * Says what it is doing.
-             *
-             * `confirm` already refused a second press, but silently — so a
-             * button that looked idle while the request ran invited exactly
-             * that, and read as broken when nothing happened.
-             */
-            loading={busy}
-            disabled={busy}
-            onPress={confirm}
-          />
-        </View>
+        <Button
+          label={busy ? 'Logging out…' : 'Log out'}
+          variant="red"
+          icon="log-out"
+          iconSize={15}
+          padding={14}
+          fontSize={13}
+          gap={6}
+          /*
+           * Says what it is doing, and cannot be pressed twice: a button that
+           * looked idle while the request ran invited a second press.
+           */
+          loading={busy}
+          disabled={busy}
+          onPress={confirm}
+          style={styles.primary}
+        />
+        <Button
+          label="Stay signed in"
+          variant="ghost"
+          padding={12}
+          fontSize={12}
+          /*
+           * Closed off once the sign-out is under way — cancelling mid-request
+           * left a signed-in-looking screen whose every call was about to fail.
+           */
+          disabled={busy}
+          onPress={navigation.goBack}
+        />
       </BottomSheet>
-    </Screen>
+    </View>
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: { flex: 1, padding: s(12), opacity: 0.55 },
-  profileCard: {
-    borderRadius: radius.xl,
-    padding: s(16),
-    marginBottom: s(12),
-  },
-  profileAvatar: {
-    width: s(50),
-    height: s(50),
-    borderRadius: radius.full,
-    backgroundColor: palette.white,
-    alignSelf: 'center',
-    marginBottom: s(6),
-  },
-  profileName: {
-    height: s(10),
-    borderRadius: s(5),
-    width: '60%',
-    alignSelf: 'center',
-    backgroundColor: alpha.white20,
-  },
-  skeleton: { height: s(40) },
+const initialsOf = (name: string) =>
+  name
+    .trim()
+    .split(/\s+/)
+    .map(part => part[0] ?? '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase() || 'A';
 
-  warn: {
-    width: s(60),
-    height: s(60),
+/** One open count: an icon, the number, what it counts. */
+const StatTile: React.FC<{
+  icon: IconName;
+  value: number;
+  label: string;
+  tone: 'gold' | 'navy';
+}> = ({ icon, value, label, tone }) => (
+  <View style={[styles.tile, tone === 'gold' ? styles.tileGold : styles.tileNavy]}>
+    <View style={[styles.tileIcon, tone === 'gold' ? styles.tileIconGold : styles.tileIconNavy]}>
+      <Icon name={icon} size={14} color={tone === 'gold' ? palette.goldText : palette.navy} />
+    </View>
+    <View style={styles.tileBody}>
+      <Text style={styles.tileValue}>{value}</Text>
+      <Text style={styles.tileLabel} numberOfLines={2}>
+        {label}
+      </Text>
+    </View>
+  </View>
+);
+
+const styles = StyleSheet.create({
+  // Transparent: the route is a transparent modal, so the real menu shows
+  // behind the sheet's dim instead of a painted imitation of it.
+  root: { flex: 1, backgroundColor: 'transparent' },
+
+  hero: { alignItems: 'center', marginTop: s(2) },
+  halo: {
+    width: s(78),
+    height: s(78),
     borderRadius: radius.full,
     backgroundColor: palette.redTint,
+    borderWidth: s(6),
+    borderColor: '#fff5f5',
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'center',
-    marginBottom: s(12),
+    ...shadows.subtle,
   },
-  center: { alignItems: 'center' },
-  title: font(16, '800', { color: palette.navy }),
-  body: {
-    ...font(10, '400', { color: palette.slate500, lineHeight: 1.5 }),
-    marginTop: s(5),
-    paddingHorizontal: s(8),
+  emblem: {
+    width: s(54),
+    height: s(54),
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  title: {
+    ...font(17, '800', { color: palette.navy, letterSpacing: -0.2 }),
+    marginTop: s(12),
     textAlign: 'center',
   },
-  bodyStrong: font(10, '800', { color: palette.navy }),
+  body: {
+    ...font(10, '500', { color: palette.slate500, lineHeight: 1.5 }),
+    marginTop: s(5),
+    paddingHorizontal: s(10),
+    textAlign: 'center',
+  },
 
-  warningBox: {
+  account: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
-    backgroundColor: palette.goldTint,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.goldSoft,
-    borderRadius: radius.lg,
+    marginTop: s(16),
     paddingVertical: s(10),
     paddingHorizontal: s(12),
-    marginVertical: s(14),
-  },
-  warningText: {
-    ...font(9, '700', { color: palette.goldText, lineHeight: 1.4 }),
-    flex: 1,
-  },
-  warningStrong: font(9, '800', { color: palette.goldText }),
-
-  session: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: s(9),
+    borderRadius: radius.lg,
     backgroundColor: palette.surfaceAlt,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
-    borderRadius: radius.lg,
-    paddingVertical: s(10),
-    paddingHorizontal: s(12),
-    marginBottom: s(14),
   },
-  sessionBody: { flex: 1 },
-  sessionTitle: font(10, '800', { color: palette.navy }),
-  sessionMeta: {
-    ...font(8, '400', { color: palette.slate500 }),
+  avatar: {
+    width: s(38),
+    height: s(38),
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: s(2),
+    borderColor: palette.gold,
+  },
+  avatarText: font(12, '800', { color: palette.white }),
+  accountBody: { flex: 1, minWidth: 0, marginLeft: s(10), marginRight: s(8) },
+  accountTop: { flexDirection: 'row', alignItems: 'center' },
+  accountName: { ...font(11, '800', { color: palette.navy }), flexShrink: 1 },
+  roleChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: s(6),
+    paddingVertical: s(2),
+    paddingHorizontal: s(6),
+    borderRadius: radius.full,
+    backgroundColor: palette.goldTint,
+  },
+  roleText: font(7, '800', { color: palette.goldText, letterSpacing: 0.6 }),
+  roleGap: { marginLeft: s(3) },
+  accountMeta: {
+    ...font(8, '500', { color: palette.slate500 }),
+    marginTop: s(2),
+  },
+  deviceChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(4),
+    paddingHorizontal: s(7),
+    borderRadius: radius.full,
+    backgroundColor: palette.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+  },
+  deviceText: {
+    ...font(7, '800', { color: palette.navy }),
+    marginLeft: s(4),
+  },
+
+  progress: { marginTop: s(14) },
+  kicker: {
+    ...font(8, '800', { color: palette.slate500, letterSpacing: 1 }),
+    marginBottom: s(6),
+  },
+  tiles: { flexDirection: 'row' },
+  tileGap: { width: s(8) },
+  tile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(9),
+    paddingHorizontal: s(10),
+    borderRadius: radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  tileGold: { backgroundColor: palette.goldTint, borderColor: palette.goldSoft },
+  tileNavy: { backgroundColor: palette.navyTint, borderColor: palette.border },
+  tileIcon: {
+    width: s(28),
+    height: s(28),
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileIconGold: { backgroundColor: 'rgba(255,255,255,0.8)' },
+  tileIconNavy: { backgroundColor: palette.white },
+  tileBody: { flex: 1, minWidth: 0, marginLeft: s(8) },
+  tileValue: font(15, '800', { color: palette.navy }),
+  tileLabel: {
+    ...font(8, '600', { color: palette.slate700, lineHeight: 1.3 }),
     marginTop: s(1),
   },
 
-  actions: { flexDirection: 'row', gap: s(8) },
+  hint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: s(14),
+  },
+  hintText: {
+    ...font(9, '500', { color: palette.slate500 }),
+    marginLeft: s(5),
+    flexShrink: 1,
+  },
+  hintStrong: font(9, '800', { color: palette.navy }),
+
+  primary: { marginTop: s(16), marginBottom: s(4) },
 });

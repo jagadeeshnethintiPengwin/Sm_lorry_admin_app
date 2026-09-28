@@ -134,13 +134,12 @@ export type OwnerProfile = {
   mobile: string;
   email?: string;
   /**
-   * What this account may do — `OWNER`, `MANAGER`, `DISPATCHER`, `ACCOUNTANT`.
+   * The server's role for this account — `OWNER` for every admin now.
    *
-   * The API has always sent it, on sign-in and on `GET /owner/profile`; it was
-   * simply not declared here, so nothing in the app could read it. Screens that
-   * offer an action the API restricts — sending a notification to every driver,
-   * which only the owner and managers may do — need it to avoid offering a
-   * button that answers 403.
+   * There are no roles in the product any more: every admin has full access,
+   * and the app calls everyone "Admin" rather than showing this value. It is
+   * still sent on sign-in and on `GET /owner/profile`, and the few permission
+   * checks that read it (sending a notification) pass for every admin.
    */
   role?: string;
   businessName: string;

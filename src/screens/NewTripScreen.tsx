@@ -16,6 +16,11 @@ import {
   PlaceInput,
   Screen,
   Select,
+  TrackingSourcePicker,
+  HaltAlertsPicker,
+  haltBody,
+  useFleetHaltMinutes,
+  type HaltChoice,
   customerCompany,
   customerMobile,
   customerPerson,
@@ -30,6 +35,7 @@ import {
   driverService,
   vehicleService,
   type AdminCustomer,
+  type TrackingSource,
 } from '@services/fleet.service';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -100,6 +106,11 @@ export const NewTripScreen: React.FC = () => {
   const [vehicleId, setVehicleId] = useState('');
   const [driverId, setDriverId] = useState('');
   const [showAllTypes, setShowAllTypes] = useState(false);
+  // How the trip is followed once raised — both feeds unless the office picks
+  // one, the same default as Review Booking and the web panel.
+  const [trackingSource, setTrackingSource] = useState<TrackingSource>('BOTH');
+  const fleetHaltMinutes = useFleetHaltMinutes();
+  const [halt, setHalt] = useState<HaltChoice>({ enabled: true, minutes: '' });
 
   const [custMode, setCustMode] = useState<'existing' | 'new'>('existing');
   const [custQuery, setCustQuery] = useState('');
@@ -329,6 +340,8 @@ export const NewTripScreen: React.FC = () => {
         const approved = (await bookingService.approve(bookingId, {
           vehicleId,
           driverId,
+          trackingSource,
+          ...haltBody(halt, fleetHaltMinutes),
         })) as { trip?: { id?: string } };
         const tripId = str(approved.trip?.id);
         if (tripId) {
@@ -377,6 +390,9 @@ export const NewTripScreen: React.FC = () => {
     willAssign,
     vehicleId,
     driverId,
+    trackingSource,
+    halt,
+    fleetHaltMinutes,
     navigation,
   ]);
 
@@ -437,6 +453,7 @@ export const NewTripScreen: React.FC = () => {
                     onPress={() => setSelected(null)}
                     accessibilityRole="button"
                     accessibilityLabel="Change customer"
+                    style={styles.changeBtn}
                   >
                     <Text style={styles.link}>Change</Text>
                   </Pressable>
@@ -527,7 +544,7 @@ export const NewTripScreen: React.FC = () => {
                 marginBottom={10}
               />
               <View style={styles.row}>
-                <View style={styles.col}>
+                <View style={[styles.col, styles.colLeft]}>
                   <Input
                     label="Email"
                     labelNote="(optional)"
@@ -625,7 +642,7 @@ export const NewTripScreen: React.FC = () => {
             marginBottom={10}
           />
           <View style={styles.row}>
-            <View style={styles.col}>
+            <View style={[styles.col, styles.colLeft]}>
               <Input
                 label="Weight (tonnes)"
                 required
@@ -700,6 +717,31 @@ export const NewTripScreen: React.FC = () => {
             placeholder={drivers.length === 0 ? 'No driver free' : 'Assign later'}
             marginBottom={0}
           />
+          {/*
+            Asked only when this raises a trip: a pending booking has nothing
+            to track yet, and Review Booking asks again when it is assigned.
+          */}
+          {willAssign ? (
+            <>
+              <TrackingSourcePicker
+                value={trackingSource}
+                onChange={setTrackingSource}
+                disabled={busy}
+                style={styles.tracking}
+              />
+              <View style={styles.tracking}>
+                <HaltAlertsPicker
+                  value={{
+                    ...halt,
+                    minutes: halt.minutes || String(fleetHaltMinutes),
+                  }}
+                  onChange={setHalt}
+                  fleetMinutes={fleetHaltMinutes}
+                  disabled={busy}
+                />
+              </View>
+            </>
+          ) : null}
           <Text style={styles.hint}>
             {willAssign
               ? 'Creating raises the trip now — the vehicle and driver go on the road and the distance is calculated from the route.'
@@ -738,13 +780,15 @@ const styles = StyleSheet.create({
     marginBottom: s(10),
   },
 
-  row: { flexDirection: 'row', gap: s(8) },
+  row: { flexDirection: 'row' },
   col: { flex: 1, minWidth: 0 },
+  colLeft: { marginRight: s(8) },
 
   link: font(10, '800', { color: palette.red }),
 
-  selectedRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  selectedRow: { flexDirection: 'row', alignItems: 'center' },
   selAvatar: {
+    marginRight: s(10),
     width: s(32),
     height: s(32),
     borderRadius: radius.full,
@@ -755,6 +799,7 @@ const styles = StyleSheet.create({
   selInitials: font(10, '800', { color: palette.navy }),
   selName: font(12, '800', { color: palette.navy }),
   selMeta: { ...font(9, '400', { color: palette.slate500 }), marginTop: s(1) },
+  changeBtn: { marginLeft: s(10) },
   warn: {
     ...font(9, '600', { color: palette.red, lineHeight: 1.4 }),
     marginTop: s(8),
@@ -769,6 +814,7 @@ const styles = StyleSheet.create({
   newTitle: font(11, '800', { color: palette.navy }),
 
   showAll: { alignSelf: 'flex-start', marginBottom: s(10) },
+  tracking: { marginTop: s(12) },
   hint: {
     ...font(9, '400', { color: palette.slate500, lineHeight: 1.4 }),
     marginTop: s(10),

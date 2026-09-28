@@ -109,7 +109,7 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
             showsVerticalScrollIndicator={false}
             bounces={false}
           >
-            {free.map(vehicle => {
+            {free.map((vehicle, index) => {
               const id = String(vehicle.id);
               const isChosen = id === chosen;
               return (
@@ -122,6 +122,7 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
                   accessibilityLabel={String(vehicle.registration ?? 'Vehicle')}
                   style={({ pressed }) => [
                     styles.option,
+                    index > 0 && styles.optionGap,
                     isChosen && styles.optionOn,
                     pressed && styles.pressed,
                   ]}
@@ -212,20 +213,20 @@ const styles = StyleSheet.create({
     marginTop: s(3),
   },
 
-  body: { padding: s(14), gap: s(10), flexShrink: 1, minHeight: 0 },
+  body: { padding: s(14), flexShrink: 1, minHeight: 0 },
   list: { maxHeight: hp(38), flexShrink: 1, minHeight: 0 },
-  listContent: { gap: s(8), paddingVertical: s(3), paddingHorizontal: s(2) },
+  listContent: { paddingVertical: s(3), paddingHorizontal: s(2) },
 
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
     padding: s(11),
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
     borderRadius: radius.xl,
     backgroundColor: palette.white,
   },
+  optionGap: { marginTop: s(8) },
   optionOn: { backgroundColor: palette.goldTint, borderColor: palette.gold },
   tile: {
     width: s(32),
@@ -237,32 +238,35 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   tileOn: { backgroundColor: palette.gold },
-  optionBody: { flex: 1, minWidth: 0 },
+  optionBody: { flex: 1, minWidth: 0, marginLeft: s(12) },
   reg: font(11, '800', { color: palette.navy }),
   meta: { ...font(9, '600', { color: palette.slate500 }), marginTop: s(1) },
 
-  state: { alignItems: 'center', paddingVertical: s(22), gap: s(4) },
+  state: { alignItems: 'center', paddingVertical: s(22) },
   stateTitle: font(12, '800', { color: palette.navy }),
   stateBody: {
     ...font(9, '600', { color: palette.slate500 }),
     textAlign: 'center',
     lineHeight: s(14),
+    marginTop: s(4),
   },
 
   error: {
     ...font(9, '700', { color: palette.red }),
     textAlign: 'center',
+    marginTop: s(10),
   },
 
   actions: {
     flexDirection: 'row',
-    gap: s(8),
+    marginTop: s(10),
     paddingTop: s(12),
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.divider,
   },
   cancel: {
     flex: 1,
+    marginRight: s(8),
     paddingVertical: s(11),
     alignItems: 'center',
     borderRadius: radius.lg,

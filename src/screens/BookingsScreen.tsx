@@ -21,6 +21,7 @@ import {
   Content,
   DateFilter,
   ALL_TIME,
+  bookedForOf,
   dateRangeParams,
   type DateRange,
   Icon,
@@ -50,6 +51,8 @@ type BookingRow = {
   id: string;
   reference: string;
   customer: string;
+  /** The company it was booked on behalf of, or blank for the customer's own. */
+  forCompany: string;
   initials: string;
   tileBg: string;
   tileColor: string;
@@ -146,11 +149,13 @@ function toRow(
 ): BookingRow {
   const company = String(booking.customer?.company ?? 'Customer');
   const contact = booking.customer?.contactName;
+  const forCompany = String(bookedForOf(booking)?.companyName ?? '').trim();
 
   return {
     id: booking.id,
     reference: `#${booking.reference ?? ''}`,
     customer: [company, contact].filter(Boolean).join(' · '),
+    forCompany,
     initials: initialsOf(company),
     ...TILE[index % TILE.length],
     pickup: String(booking.pickupPlace ?? '—'),
@@ -300,7 +305,7 @@ export const BookingsScreen: React.FC = () => {
 
       {/* Status tabs */}
       <View style={styles.tabs}>
-        {TABS.map(([key, label]) => {
+        {TABS.map(([key, label], index) => {
           const count = counts[key];
           const on = tab === key;
           return (
@@ -310,7 +315,11 @@ export const BookingsScreen: React.FC = () => {
               accessibilityRole="tab"
               accessibilityState={{ selected: on }}
               accessibilityLabel={`${label}, ${count}`}
-              style={[styles.tab, on && styles.tabOn]}
+              style={[
+                styles.tab,
+                index < TABS.length - 1 && styles.tabGap,
+                on && styles.tabOn,
+              ]}
             >
               <Text style={on ? styles.tabTextOn : styles.tabText}>{label}</Text>
               <View style={on ? styles.countOn : styles.count}>
@@ -360,7 +369,9 @@ export const BookingsScreen: React.FC = () => {
             key={booking.id}
             onPress={() => review(booking.id)}
             accessibilityRole="button"
-            accessibilityLabel={`${booking.reference}, ${booking.customer}`}
+            accessibilityLabel={`${booking.reference}, ${booking.customer}${
+              booking.forCompany ? `, for ${booking.forCompany}` : ''
+            }`}
             style={({ pressed }) => [pressed && styles.pressed]}
           >
             <LinearGradient
@@ -386,7 +397,14 @@ export const BookingsScreen: React.FC = () => {
                     {booking.initials}
                   </Text>
                 </View>
-                <Text style={styles.customer}>{booking.customer}</Text>
+                <Text style={styles.customer}>
+                  {booking.customer}
+                  {booking.forCompany ? (
+                    <Text style={styles.forCompany}>
+                      {` · for ${booking.forCompany}`}
+                    </Text>
+                  ) : null}
+                </Text>
               </View>
 
               <RouteView
@@ -398,7 +416,7 @@ export const BookingsScreen: React.FC = () => {
               />
 
               <View style={styles.metaStrip}>
-                <Text style={styles.meta}>{booking.meta}</Text>
+                <Text style={[styles.meta, styles.metaLead]}>{booking.meta}</Text>
                 <Text style={styles.meta}>{booking.age}</Text>
               </View>
 
@@ -453,12 +471,14 @@ export const BookingsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  state: { alignItems: 'center', gap: s(6), paddingVertical: s(24) },
-  stateTitle: font(11, '800', { color: palette.navy }),
+  // The texts are never first (an icon or spinner leads), so each spaces itself.
+  state: { alignItems: 'center', paddingVertical: s(24) },
+  stateTitle: { ...font(11, '800', { color: palette.navy }), marginTop: s(6) },
   stateBody: {
     ...font(9, '600', { lineHeight: 1.35, color: palette.slate500 }),
-    textAlign: 'center' },
-  stateAction: font(9, '800', { color: palette.navy }),
+    textAlign: 'center',
+    marginTop: s(6) },
+  stateAction: { ...font(9, '800', { color: palette.navy }), marginTop: s(6) },
   tabs: {
     flexDirection: 'row',
     backgroundColor: palette.navyTint,
@@ -466,7 +486,6 @@ const styles = StyleSheet.create({
     marginHorizontal: s(12),
     borderRadius: radius.lg,
     padding: s(3),
-    gap: s(2),
   },
   tab: {
     flex: 1,
@@ -474,8 +493,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(2),
     borderRadius: radius.md,
     alignItems: 'center',
-    gap: s(2),
   },
+  tabGap: { marginRight: s(2) },
   tabOn: { backgroundColor: palette.navy },
   tabText: font(9, '700', { color: palette.slate500 }),
   tabTextOn: font(9, '800', { color: palette.white }),
@@ -485,6 +504,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     backgroundColor: 'rgba(13,38,71,0.08)',
     alignItems: 'center',
+    marginTop: s(2),
   },
   countOn: {
     paddingHorizontal: s(5),
@@ -492,6 +512,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     backgroundColor: 'rgba(255,255,255,0.22)',
     alignItems: 'center',
+    marginTop: s(2),
   },
   countText: font(8, '700', { color: palette.slate500 }),
   countTextOn: font(8, '800', { color: palette.white }),
@@ -516,18 +537,16 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     backgroundColor: palette.goldSoft,
     borderRadius: radius.sm,
   },
-  pillText: font(8, '800', { color: palette.goldText }),
+  pillText: { ...font(8, '800', { color: palette.goldText }), marginLeft: s(3) },
 
   customerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     marginBottom: s(6),
   },
   tile: {
@@ -536,9 +555,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(8),
   },
   tileText: font(9, '800'),
   customer: { ...font(11, '800', { color: palette.navy }), flex: 1 },
+  forCompany: font(10, '700', { color: palette.goldText }),
 
   route: { marginBottom: s(6) },
 
@@ -551,32 +572,33 @@ const styles = StyleSheet.create({
     borderStyle: 'dashed',
   },
   meta: font(9, '700', { color: palette.goldText }),
+  /* A long vehicle/distance/date line wraps rather than pushing the age off. */
+  metaLead: { flexShrink: 1 },
 
-  actions: { flexDirection: 'row', gap: s(6), marginTop: s(8) },
+  actions: { flexDirection: 'row', marginTop: s(8) },
   reject: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(4),
     padding: s(8),
+    marginRight: s(6),
     backgroundColor: palette.white,
     borderWidth: s(1.5),
     borderColor: palette.redSoft,
     borderRadius: radius.md,
   },
-  rejectText: font(10, '800', { color: palette.red }),
+  rejectText: { ...font(10, '800', { color: palette.red }), marginLeft: s(4) },
   reviewWrap: { flex: 1.4 },
   review: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(4),
     padding: s(8),
     borderRadius: radius.md,
     ...shadows.goldSmall,
   },
-  reviewText: font(10, '800', { color: palette.navy }),
+  reviewText: { ...font(10, '800', { color: palette.navy }), marginLeft: s(4) },
 
   pressed: { opacity: 0.85 },
 });

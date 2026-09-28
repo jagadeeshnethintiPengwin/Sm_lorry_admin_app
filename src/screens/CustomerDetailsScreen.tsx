@@ -294,7 +294,9 @@ export const CustomerDetailsScreen: React.FC = () => {
                 </Text>
                 {/* No invented job title — the API does not record one. */}
                 <Text style={styles.contactRole}>
-                  {customer?.businessType === 'company'
+                  {/* The API sends `COMPANY`; compared case-blind so an
+                      older lowercase value still reads right. */}
+                  {String(customer?.businessType ?? '').toUpperCase() === 'COMPANY'
                     ? 'Business account'
                     : 'Individual'}
                 </Text>
@@ -313,7 +315,7 @@ export const CustomerDetailsScreen: React.FC = () => {
             </View>
 
             <View style={styles.dashedRow}>
-              <View style={styles.pairCell}>
+              <View style={[styles.pairCell, styles.pairCellFirst]}>
                 <Text style={styles.pairLabel}>MOBILE</Text>
                 <Text style={styles.pairValue}>{mobile || '—'}</Text>
               </View>
@@ -353,7 +355,7 @@ export const CustomerDetailsScreen: React.FC = () => {
               {/* A GSTIN nobody supplied is not a GSTIN. */}
               <Text style={styles.gstValue}>{gstin || 'Not provided'}</Text>
               {verified && gstin ? (
-                <View style={styles.pillGold}>
+                <View style={[styles.pillGold, styles.gstPill]}>
                   <Text style={styles.pillGoldText}>VERIFIED</Text>
                 </View>
               ) : null}
@@ -459,6 +461,7 @@ export const CustomerDetailsScreen: React.FC = () => {
             variant="outline"
             icon="edit-3"
             flex={1}
+            style={styles.btnGap}
             onPress={editCustomer}
           />
           <Button
@@ -479,6 +482,7 @@ export const CustomerDetailsScreen: React.FC = () => {
               variant="outline"
               icon="shield-off"
               flex={1}
+              style={styles.btnGap}
               loading={verifying}
               disabled={verifying}
               onPress={() => verifyAccount(false)}
@@ -534,13 +538,13 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
   },
   logoWrap: {
     width: s(66),
     height: s(66),
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(12),
   },
   logoRing: { ...StyleSheet.absoluteFill, borderRadius: radius.xl },
   logo: {
@@ -563,14 +567,16 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     marginTop: s(5),
     paddingVertical: s(2),
     paddingHorizontal: s(8),
     backgroundColor: palette.gold,
     borderRadius: radius.pill,
   },
-  verifiedText: font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
+  verifiedText: {
+    ...font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
+    marginLeft: s(3),
+  },
 
   statsWrap: { paddingHorizontal: s(12), marginTop: s(-24) },
   statsCard: {
@@ -609,7 +615,7 @@ const styles = StyleSheet.create({
   },
   seeAll: font(9, '800', { color: palette.navy }),
 
-  contactRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  contactRow: { flexDirection: 'row', alignItems: 'center' },
   contactAvatar: {
     width: s(36),
     height: s(36),
@@ -618,7 +624,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   contactInitials: font(12, '800', { color: palette.white }),
-  contactBody: { flex: 1 },
+  // Both sides of the gap live here, so the gradient avatar takes no margin.
+  contactBody: { flex: 1, marginHorizontal: s(10) },
   contactName: font(11, '800', { color: palette.navy }),
   contactRole: font(9, '400', { color: palette.slate500 }),
   callBtn: {
@@ -631,7 +638,6 @@ const styles = StyleSheet.create({
   },
   dashedRow: {
     flexDirection: 'row',
-    gap: s(8),
     marginTop: s(10),
     paddingTop: s(10),
     borderTopWidth: s(1),
@@ -639,14 +645,15 @@ const styles = StyleSheet.create({
     borderStyle: 'dashed',
   },
   pairCell: { flex: 1 },
+  pairCellFirst: { marginRight: s(8) },
   pairLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.5 }),
   pairValue: {
     ...font(10, '800', { color: palette.navy }),
     marginTop: s(2),
   },
 
-  bizRow: { flexDirection: 'row', gap: s(10) },
-  bizBody: { flex: 1 },
+  bizRow: { flexDirection: 'row' },
+  bizBody: { flex: 1, marginLeft: s(10) },
   bizName: font(10, '800', { color: palette.navy }),
   bizAddress: {
     ...font(9, '400', { color: palette.slate500, lineHeight: 1.4 }),
@@ -655,18 +662,21 @@ const styles = StyleSheet.create({
   gstRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     marginTop: s(8),
     paddingTop: s(8),
     borderTopWidth: s(1),
     borderTopColor: palette.gray200,
     borderStyle: 'dashed',
   },
-  gstLabel: font(8, '800', { color: palette.slate500 }),
+  gstLabel: {
+    ...font(8, '800', { color: palette.slate500 }),
+    marginRight: s(8),
+  },
   gstValue: {
     ...font(10, '800', { color: palette.navy, letterSpacing: 0.5 }),
     flex: 1,
   },
+  gstPill: { marginLeft: s(8) },
 
   tripRow: {
     flexDirection: 'row',
@@ -703,14 +713,13 @@ const styles = StyleSheet.create({
   pillGoldText: font(8, '800', { color: palette.goldText }),
 
   verifyBlock: {
-    gap: s(10),
     paddingTop: s(14),
     paddingHorizontal: s(12),
   },
   verifyBanner: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(8),
+    marginBottom: s(10),
     padding: s(11),
     borderRadius: radius.md,
     backgroundColor: '#fff7e0',
@@ -718,20 +727,21 @@ const styles = StyleSheet.create({
   verifyBannerText: {
     ...font(11, '600', { color: '#8a5a00', lineHeight: 1.4 }),
     flex: 1,
+    marginLeft: s(8),
   },
   actions: {
     flexDirection: 'row',
-    gap: s(8),
     paddingTop: s(14),
     paddingHorizontal: s(12),
     paddingBottom: s(10),
   },
   secondaryActions: {
     flexDirection: 'row',
-    gap: s(8),
     paddingHorizontal: s(12),
     paddingBottom: s(20),
   },
+  /** The row gap, on every button but the last. */
+  btnGap: { marginRight: s(8) },
 
   pressed: { opacity: 0.8 },
 });

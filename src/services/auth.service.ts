@@ -33,20 +33,34 @@ export type PinLoginResponse =
  * What `login` answers instead of a session when two-step sign-in is on.
  *
  * The password was right, but it no longer buys tokens on its own: the server
- * has emailed a six-digit code, and `login/verify` trades that code — against
- * this `challengeId` — for the session. Nothing here is a credential.
+ * has sent a six-digit code — by e-mail once e-mail is confirmed in Settings,
+ * by SMS to the admin's mobile until then — and `login/verify` trades that
+ * code, against this `challengeId`, for the session. Nothing here is a
+ * credential.
+ *
+ * The SMS may not go to the admin at all. With Settings → Security set to use
+ * the office's security phone, every admin's code is texted to that one number
+ * and whoever holds it passes it on — `sentTo` says which, so the screen can
+ * send the admin to that phone rather than have them wait for a text that will
+ * never reach them.
  */
 export type TwoStepChallenge = {
   twoFactorRequired: true;
   challengeId: string;
-  channel: 'email';
-  /** Masked by the server — `ow•••@simhadritransport.in` — so safe to show. */
+  channel: 'email' | 'sms';
+  /**
+   * Whose phone or inbox has the code: the admin's own (`self`), or the
+   * office security phone. Absent from an API older than the security phone,
+   * which only ever sent codes to the admin — read that as `self`.
+   */
+  sentTo?: 'self' | 'security-phone';
+  /** Masked by the server — `ow•••@simhadritransport.in`, `+91 ••••••0553`. */
   destination: string;
   /** Seconds until another code may be asked for. */
   resendIn: number;
   /** Seconds the emailed code stays good — 300. */
   expiresIn: number;
-  /** Only from a development API with no mailer; never in production. */
+  /** Only from a development API that did not send it; never in production. */
   devCode?: string;
 };
 
@@ -195,11 +209,12 @@ export const authService = {
   },
 
   /**
-   * POST /auth/login/resend — a fresh code, emailed again.
+   * POST /auth/login/resend — a fresh code, sent the same way again.
    *
-   * The answer is a *new* challenge — the code in the new email belongs to it,
-   * not to the `challengeId` passed in — so the caller verifies against the one
-   * returned here from then on.
+   * The answer is a *new* challenge — the new code belongs to it, not to the
+   * `challengeId` passed in — so the caller verifies against the one returned
+   * here from then on. It carries its own `sentTo`, since the office may have
+   * switched the security phone on or off in between.
    */
   async resendTwoStep(challengeId: string): Promise<TwoStepChallenge> {
     const { data } = await apiClient.post<TwoStepChallenge>(

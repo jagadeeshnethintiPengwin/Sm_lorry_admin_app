@@ -20,7 +20,9 @@ import {
   Button,
   Card,
   ConfirmDialog,
+  ContactPersonRow,
   Content,
+  CustomerCard,
   DriverGeoMap,
   Footer,
   HaltUpdates,
@@ -30,6 +32,15 @@ import {
   ListState,
   RadialGlow,
   Screen,
+  TRACKING_LABEL,
+  TRACKING_SOURCES,
+  TrackingEditChip,
+  TrackingSourceSheet,
+  asTrackingSource,
+  bookedForOf,
+  canChangeTracking,
+  prettyMobile,
+  samePerson,
 } from '@components/index';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -44,6 +55,7 @@ import {
   tripService,
   type AdminDocument,
   type Halt,
+  type TrackingSource,
   type TripDocumentRequest,
   type TripFinance,
 } from '@services/fleet.service';
@@ -61,9 +73,10 @@ import { useApi } from '@hooks/useApi';
  * Screen 19 — Trip Details.
  *
  *   navy hero (#TR-2026-8836, IN TRANSIT chip, route, 21% rail + ETA) ·
- *   DRIVER & VEHICLE card with a dashed divider and GPS freshness ·
- *   CUSTOMER card · DOCUMENTS · 5 as a 2-up grid ·
- *   Timeline / Track Live footer
+ *   DRIVER & VEHICLE card with a dashed divider and GPS freshness, and the
+ *   LIVE TRACKING row (Edit while the trip is on the road) ·
+ *   CUSTOMER card (the full record, call / WhatsApp, Full details) ·
+ *   DOCUMENTS · 5 as a 2-up grid · Timeline / Track Live footer
  */
 /** A pending decision or outcome shown by the dialog at the foot of the screen. */
 type Dialog = {
@@ -335,14 +348,11 @@ export const TripDetailsScreen: React.FC = () => {
       alive = false;
     };
   }, [pickupKey, dropKey]);
+  // The whole Customer row plus its `user { name, mobile }` — the card reads it.
   const customer = booking?.customer;
-  const customerName: string =
-    customer?.company || customer?.user?.name || 'Customer';
   // The name as the customer is known, without the placeholder — for sentences.
   const knownCustomer: string | undefined =
     customer?.company || customer?.user?.name || undefined;
-  const customerContact: string = customer?.user?.name ?? '';
-  const customerMobile: string = customer?.user?.mobile ?? '';
 
   // The route, with the full street address the driver actually needs on the
   // road — the booking carries a short place ("Kondapur") and a fuller address.
@@ -523,14 +533,6 @@ export const TripDetailsScreen: React.FC = () => {
     Linking.openURL(`tel:${driverMobile}`).catch(() => undefined);
   }, [driverMobile]);
 
-  /** Rings the shipper on this trip. */
-  const callCustomer = useCallback(() => {
-    if (!customerMobile) {
-      return;
-    }
-    Linking.openURL(`tel:${customerMobile}`).catch(() => undefined);
-  }, [customerMobile]);
-
   const openReassign = useCallback(
     () => navigation.navigate('ReassignTrip', { tripId }),
     [navigation, tripId],
@@ -639,6 +641,28 @@ export const TripDetailsScreen: React.FC = () => {
     ? 'Delivered · awaiting completion'
     : String(trip?.status ?? '').replace('_', ' ');
 
+  /*
+   * The receiver at the drop — whom the booking named, and once the load is
+   * handed over, who actually signed for it. The two are set side by side and
+   * compared, so a load taken by someone else stands out before the office
+   * approves the run. No verdict when either side is unknown.
+   */
+  const delivered = Boolean(deliveredAt) || trip?.status === 'DELIVERED';
+  const namedReceiver = {
+    name: booking?.receiverName,
+    phone: booking?.receiverPhone,
+  };
+  const signedReceiver = { name: trip?.receiverName, phone: trip?.receiverPhone };
+  const receiverMatch = delivered
+    ? samePerson(namedReceiver, signedReceiver)
+    : null;
+  const signedPhone: string = trip?.receiverPhone
+    ? prettyMobile(String(trip.receiverPhone))
+    : '';
+  const signedBy: string = trip?.receiverName
+    ? `${trip.receiverName}${signedPhone ? ` (${signedPhone})` : ''}`
+    : signedPhone;
+
   // Only a running trip can be handed over or moved on; a delivered or
   // cancelled one is settled, so these actions are offered only while there is
   // something to change. Once the load is handed over the server refuses
@@ -646,6 +670,58 @@ export const TripDetailsScreen: React.FC = () => {
   const canReassign =
     (trip?.status === 'SCHEDULED' || trip?.status === 'IN_TRANSIT') &&
     !deliveredAt;
+
+  /*
+   * How the live map follows this run — the driver's phone, the lorry's GPS
+   * box, or both. Chosen at approval, and switchable from here while the trip
+   * is on the road: a phone that died or a box gone quiet mid-route otherwise
+   * leaves the office watching a map that has stopped moving.
+   *
+   * `savedTracking` bridges the moment between Save and the re-read landing,
+   * so the row never shows the old feed under a note naming the new one; any
+   * fresh read of the trip is the truth again.
+   */
+  const canEditTracking = canChangeTracking(trip);
+  const [trackingSheet, setTrackingSheet] = useState(false);
+  const [savedTracking, setSavedTracking] = useState<TrackingSource | null>(
+    null,
+  );
+  const [trackingNote, setTrackingNote] = useState('');
+  const tracking = savedTracking ?? asTrackingSource(trip?.trackingSource);
+  const trackingIcon: IconName =
+    TRACKING_SOURCES.find(option => option.value === tracking)?.icon ??
+    'layers';
+
+  useEffect(() => {
+    setSavedTracking(null);
+  }, [data]);
+
+  // A confirmation, not a record — the timeline keeps that — so it clears.
+  useEffect(() => {
+    if (!trackingNote) {
+      return;
+    }
+    const timer = setTimeout(() => setTrackingNote(''), 6000);
+    return () => clearTimeout(timer);
+  }, [trackingNote]);
+
+  const openTrackingSheet = useCallback(() => setTrackingSheet(true), []);
+  const closeTrackingSheet = useCallback(() => setTrackingSheet(false), []);
+
+  /*
+   * Said on the card rather than in the dialog: the sheet is still leaving
+   * when this runs, and a second modal raised over a closing one is dropped
+   * on iOS.
+   */
+  const onTrackingSaved = useCallback(
+    (source: TrackingSource) => {
+      setTrackingSheet(false);
+      setSavedTracking(source);
+      setTrackingNote(`Tracking changed to ${TRACKING_LABEL[source]}.`);
+      refetch();
+    },
+    [refetch],
+  );
 
   /*
    * The completion checklist's own state — the approval in flight, the
@@ -819,11 +895,17 @@ export const TripDetailsScreen: React.FC = () => {
             </View>
 
             <View style={styles.heroRoute}>
-              <Text style={styles.heroCity} numberOfLines={1}>
+              <Text
+                style={[styles.heroCity, styles.heroCityFrom]}
+                numberOfLines={1}
+              >
                 {booking?.pickupPlace ?? '—'}
               </Text>
               <Icon name="arrow-right" size={14} color={palette.gold} />
-              <Text style={styles.heroCity} numberOfLines={1}>
+              <Text
+                style={[styles.heroCity, styles.heroCityTo]}
+                numberOfLines={1}
+              >
                 {booking?.dropPlace ?? '—'}
               </Text>
             </View>
@@ -855,7 +937,7 @@ export const TripDetailsScreen: React.FC = () => {
         </LinearGradient>
 
         {/* Route — from and to with full addresses, what a driver on the road
-            reads to reach the pickup and the drop. */}
+            reads to reach the pickup and the drop, and whom to hand it to. */}
         <Text style={styles.section}>ROUTE</Text>
         <Card padding={12}>
           <View style={styles.routeRow}>
@@ -897,6 +979,41 @@ export const TripDetailsScreen: React.FC = () => {
               {dropAddress ? (
                 <Text style={styles.routeAddr}>{dropAddress}</Text>
               ) : null}
+
+              {/* Who takes the load here. Before the handover, whom the
+                  booking named; after it, that and who actually signed. */}
+              {delivered ? (
+                <>
+                  <ContactPersonRow
+                    label="RECEIVER ON THE BOOKING"
+                    {...namedReceiver}
+                    emptyText="No receiver named on the booking"
+                    style={styles.receiverGap}
+                  />
+                  <ContactPersonRow
+                    label="RECEIVED BY"
+                    icon="package-check"
+                    {...signedReceiver}
+                    emptyText="Not recorded at the handover"
+                    note={
+                      receiverMatch === true
+                        ? '✓ The receiver named on the booking'
+                        : receiverMatch === false
+                          ? 'Not the receiver named on the booking'
+                          : null
+                    }
+                    noteTone={receiverMatch === false ? 'warn' : 'ok'}
+                    style={styles.receiverGapTight}
+                  />
+                </>
+              ) : (
+                <ContactPersonRow
+                  label="RECEIVER AT THE DROP"
+                  {...namedReceiver}
+                  emptyText="No receiver named on the booking"
+                  style={styles.receiverGap}
+                />
+              )}
             </View>
           </View>
         </Card>
@@ -968,6 +1085,40 @@ export const TripDetailsScreen: React.FC = () => {
             */}
           </View>
 
+          {/* Live tracking — which of the two above feeds the live map. It
+              sits with them because they are the choice: the driver's phone,
+              the lorry's box, or both. */}
+          <View style={styles.trackingRow}>
+            <IconWell
+              icon={trackingIcon}
+              size={38}
+              iconSize={18}
+              backgroundColor={palette.navy}
+              color={palette.gold}
+              borderRadius={radius.lg}
+            />
+            <View style={styles.trackingBody}>
+              <Text style={styles.trackingKicker}>LIVE TRACKING</Text>
+              <Text style={styles.driverName} numberOfLines={1}>
+                {TRACKING_LABEL[tracking]}
+              </Text>
+              <Text style={styles.trackingHelp}>
+                {canEditTracking
+                  ? 'Where the live map gets its position — switch it if a feed goes quiet.'
+                  : 'How the live map followed this trip.'}
+              </Text>
+            </View>
+            {canEditTracking ? (
+              <TrackingEditChip onPress={openTrackingSheet} />
+            ) : null}
+          </View>
+          {trackingNote ? (
+            <View style={styles.trackingNote}>
+              <Icon name="check-circle-2" size={12} color={palette.green} />
+              <Text style={styles.trackingNoteText}>{trackingNote}</Text>
+            </View>
+          ) : null}
+
           {/* Office controls — change the status, or swap the driver/lorry. */}
           {canReassign ? (
             <>
@@ -998,6 +1149,16 @@ export const TripDetailsScreen: React.FC = () => {
             </>
           ) : null}
         </Card>
+
+        {/* Customer — the full record, not just a name and a number, and on
+            every status: scheduled, on the road, delivered and completed. It
+            sits beside the driver and the lorry so the three parties to the
+            run are read together, without scrolling past the map. */}
+        <CustomerCard
+          customer={customer}
+          sender={{ name: booking?.senderName, phone: booking?.senderPhone }}
+          bookedFor={bookedForOf(booking)}
+        />
 
         {/* Geo location — the whole journey on one map: the pickup→drop line,
             a pin at each end, a pause pin at every halt, and the lorry with its
@@ -1075,7 +1236,7 @@ export const TripDetailsScreen: React.FC = () => {
                     title="Driver completed ✓"
                     detail={[
                       formatWhen(deliveredAt),
-                      trip.receiverName ? `received by ${trip.receiverName}` : '',
+                      signedBy ? `received by ${signedBy}` : '',
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -1121,6 +1282,7 @@ export const TripDetailsScreen: React.FC = () => {
                             flex={1}
                             padding={9}
                             fontSize={11}
+                            style={styles.btnGap}
                             disabled={savingCustomer}
                             onPress={() => {
                               setRecordingForCustomer(false);
@@ -1199,48 +1361,6 @@ export const TripDetailsScreen: React.FC = () => {
             </Card>
           </>
         ) : null}
-
-        {/* Customer */}
-        <Text style={[styles.section, styles.sectionGap]}>CUSTOMER</Text>
-        <Card padding={11} style={styles.customerRow}>
-          <View style={styles.customerTile}>
-            <Text style={styles.customerInitials}>
-              {initialsOf(customerName)}
-            </Text>
-          </View>
-          <View style={styles.driverBody}>
-            <Text style={styles.driverName} numberOfLines={1}>
-              {customerName}
-            </Text>
-            <Text style={styles.driverPhone} numberOfLines={1}>
-              {[customerContact, customerMobile].filter(Boolean).join(' · ') ||
-                'No contact on file'}
-            </Text>
-          </View>
-          {/*
-            Rings the customer, not the driver.
-            
-            This button called `callDriver` — the same handler as the card
-            above it — so the office rang the driver while believing they were
-            ringing the shipper.
-          */}
-          <Pressable
-            onPress={callCustomer}
-            disabled={!customerMobile}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !customerMobile }}
-            accessibilityLabel={
-              customerMobile ? `Call ${customerName}` : 'No number on file'
-            }
-            style={({ pressed }) => [
-              styles.callNavy,
-              !customerMobile && styles.callOff,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Icon name="phone" size={14} color={palette.white} />
-          </Pressable>
-        </Card>
 
         {/* Documents */}
         {/*
@@ -1479,6 +1599,7 @@ export const TripDetailsScreen: React.FC = () => {
             loading={exporting === 'excel'}
             disabled={exporting !== null}
             onPress={() => runExport('excel')}
+            style={styles.btnGap}
           />
           <Button
             label="Report PDF"
@@ -1509,6 +1630,7 @@ export const TripDetailsScreen: React.FC = () => {
             loading={exporting === 'invoice'}
             disabled={exporting !== null}
             onPress={() => runExport('invoice')}
+            style={styles.btnGap}
           />
           <Button
             label="Delivery Proof"
@@ -1594,6 +1716,15 @@ export const TripDetailsScreen: React.FC = () => {
         onCancel={closeDialog}
       />
 
+      {/* Change tracking — opened by the Edit on the live-tracking row. */}
+      <TrackingSourceSheet
+        visible={trackingSheet}
+        tripId={tripId}
+        current={tracking}
+        onClose={closeTrackingSheet}
+        onSaved={onTrackingSaved}
+      />
+
       {/* Full-screen map — the same Google map, now with gestures, a
           satellite toggle and recentre, fed the same route, halts and fixes. */}
       <Modal
@@ -1628,8 +1759,8 @@ export const TripDetailsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  routeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: s(11) },
-  routeBody: { flex: 1, minWidth: 0 },
+  routeRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  routeBody: { flex: 1, minWidth: 0, marginLeft: s(11) },
   routeLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.8 }),
   routePlace: font(13, '800', { color: palette.navy }),
   routeAddr: font(10, '500', { color: palette.slate500 }),
@@ -1639,9 +1770,11 @@ const styles = StyleSheet.create({
     marginVertical: s(10),
     marginLeft: s(43),
   },
+  receiverGap: { marginTop: s(8) },
+  receiverGapTight: { marginTop: s(6) },
 
-  financeRow: { flexDirection: 'row', alignItems: 'center', gap: s(11) },
-  financeBody: { flex: 1, minWidth: 0 },
+  financeRow: { flexDirection: 'row', alignItems: 'center' },
+  financeBody: { flex: 1, minWidth: 0, marginHorizontal: s(11) },
   financeTitle: font(12, '800', { color: palette.navy }),
   financeSub: font(9, '500', { color: palette.slate500 }),
 
@@ -1662,7 +1795,6 @@ const styles = StyleSheet.create({
   heroChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(4),
     paddingHorizontal: s(10),
     backgroundColor: alpha.gold20,
@@ -1670,9 +1802,16 @@ const styles = StyleSheet.create({
     borderColor: alpha.gold40,
     borderRadius: s(20),
   },
-  heroChipText: font(8, '800', { color: palette.gold, letterSpacing: 1 }),
-  heroRoute: { flexDirection: 'row', alignItems: 'center', gap: s(8) },
-  heroCity: font(13, '800', { color: palette.white }),
+  heroChipText: {
+    ...font(8, '800', { color: palette.gold, letterSpacing: 1 }),
+    marginLeft: s(5),
+  },
+  heroRoute: { flexDirection: 'row', alignItems: 'center' },
+  // `flexShrink: 1` so a long place truncates instead of pushing the arrow and
+  // the drop off the card.
+  heroCity: { ...font(13, '800', { color: palette.white }), flexShrink: 1 },
+  heroCityFrom: { marginRight: s(8) },
+  heroCityTo: { marginLeft: s(8) },
   progressBlock: { marginTop: s(10) },
   progressHead: {
     flexDirection: 'row',
@@ -1711,7 +1850,6 @@ const styles = StyleSheet.create({
   driverRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     marginBottom: s(8),
   },
   driverAvatar: {
@@ -1733,38 +1871,61 @@ const styles = StyleSheet.create({
     borderWidth: s(2),
     borderColor: palette.white,
   },
-  driverBody: { flex: 1 },
+  // Shared by the driver, vehicle and completion rows; always second in each.
+  driverBody: { flex: 1, marginLeft: s(10) },
   driverName: font(11, '800', { color: palette.navy }),
   driverPhone: font(9, '400', { color: palette.slate500 }),
   callGold: {
     width: s(30),
     height: s(30),
+    marginLeft: s(10),
     borderRadius: radius.full,
     backgroundColor: palette.gold,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  callOff: { opacity: 0.45 },
-  callNavy: {
-    width: s(30),
-    height: s(30),
-    borderRadius: radius.full,
-    backgroundColor: palette.navy,
     alignItems: 'center',
     justifyContent: 'center',
   },
   vehicleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     paddingTop: s(8),
     borderTopWidth: s(1),
     borderTopColor: palette.gray200,
     borderStyle: 'dashed',
   },
+  // The third row of the card, under the vehicle, with the same dashed rule.
+  trackingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(8),
+    paddingTop: s(8),
+    borderTopWidth: s(1),
+    borderTopColor: palette.gray200,
+    borderStyle: 'dashed',
+  },
+  trackingBody: { flex: 1, minWidth: 0, marginHorizontal: s(10) },
+  trackingKicker: font(8, '800', { color: palette.slate500, letterSpacing: 0.8 }),
+  trackingHelp: {
+    ...font(9, '500', { color: palette.slate500, lineHeight: 1.4 }),
+    marginTop: s(1),
+  },
+  // What Save just did, in green, until it clears a few seconds later.
+  trackingNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(8),
+    paddingVertical: s(6),
+    paddingHorizontal: s(9),
+    backgroundColor: palette.greenTint,
+    borderRadius: radius.md,
+  },
+  trackingNoteText: {
+    ...font(9, '700', { color: palette.green }),
+    flex: 1,
+    marginLeft: s(6),
+  },
   reassignBtn: { marginTop: s(10) },
   /* The completion card's heading row — icon beside the state it reports. */
-  approveHead: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  approveHead: { flexDirection: 'row', alignItems: 'center' },
   // The customer's confirmation under an approved trip's heading.
   custLine: {
     ...font(9, '800', { color: palette.green }),
@@ -1776,29 +1937,23 @@ const styles = StyleSheet.create({
     marginBottom: s(10),
   },
   stepAction: { marginTop: s(8) },
-  formActions: { flexDirection: 'row', gap: s(8), marginTop: s(8) },
+  formActions: { flexDirection: 'row', marginTop: s(8) },
+  /** The row gap on the first of two side-by-side buttons. */
+  btnGap: { marginRight: s(8) },
   completionError: {
     ...font(10, '700', { color: palette.red, lineHeight: 1.4 }),
     marginTop: s(10),
   },
   gps: font(9, '800', { color: palette.gold }),
 
-  customerRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
-  customerTile: {
-    width: s(38),
-    height: s(38),
-    backgroundColor: palette.navyTint,
-    borderRadius: radius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  customerInitials: font(11, '800', { color: palette.navy }),
-
+  // Every card carries the gaps as trailing margins; the negative margins take
+  // the last column's and last line's back, so the cards still end flush and
+  // the 12 below is unchanged.
   docGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: s(8),
-    marginBottom: s(12),
+    marginRight: -s(8),
+    marginBottom: s(12) - s(8),
   },
   docCard: {
     flexGrow: 1,
@@ -1806,20 +1961,20 @@ const styles = StyleSheet.create({
     minWidth: '45%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
+    marginRight: s(8),
+    marginBottom: s(8),
     backgroundColor: palette.white,
     borderRadius: radius.lg,
     padding: s(9),
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
   },
-  docBody: { flex: 1, minWidth: 0 },
+  docBody: { flex: 1, minWidth: 0, marginHorizontal: s(6) },
   docName: font(9, '800', { color: palette.navy }),
   docSize: font(8, '400', { color: palette.slate500 }),
   docEmpty: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     marginBottom: s(12),
     padding: s(11),
     backgroundColor: palette.surfaceAlt,
@@ -1827,13 +1982,14 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
   },
-  reportRow: { flexDirection: 'row', gap: s(8), marginBottom: s(12) },
+  reportRow: { flexDirection: 'row', marginBottom: s(12) },
   // The second pair sits tight under the first — one block of downloads, not
   // two lists that happen to be near each other.
   reportRowGap: { marginTop: s(-4) },
   docEmptyText: {
     ...font(9, '600', { color: palette.slate500 }),
     flex: 1,
+    marginLeft: s(8),
   },
 
   /* Document requests — one row per ask, divided by a hairline. Margins, not

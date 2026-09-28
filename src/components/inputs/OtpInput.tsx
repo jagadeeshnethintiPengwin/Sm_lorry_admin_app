@@ -104,6 +104,7 @@ const OtpInputComponent: React.FC<OtpInputProps> = ({
           placeholderTextColor={palette.slate400}
           style={[
             styles.box,
+            index > 0 ? styles.boxGap : null,
             digit
               ? [
                   styles.boxFilled,
@@ -121,7 +122,6 @@ const OtpInputComponent: React.FC<OtpInputProps> = ({
 const styles = StyleSheet.create({
   boxes: {
     flexDirection: 'row',
-    gap: s(6),
     justifyContent: 'center',
     marginBottom: s(6),
   },
@@ -134,6 +134,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     ...font(18, '800', { color: palette.slate400 }),
   },
+  boxGap: { marginLeft: s(6) },
   boxFilled: { color: palette.navy },
 });
 

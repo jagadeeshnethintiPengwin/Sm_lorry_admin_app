@@ -467,7 +467,9 @@ export const DriverDetailsScreen: React.FC = () => {
             </View>
 
             <View style={styles.heroBody}>
-              <Text style={styles.heroName}>{name}</Text>
+              <Text style={styles.heroName} numberOfLines={1}>
+                {name}
+              </Text>
               <Text style={styles.heroPhone}>{mobile ?? 'No number on file'}</Text>
               {/*
                 The driver's real state. This chip said VERIFIED · ONLINE for
@@ -589,7 +591,10 @@ export const DriverDetailsScreen: React.FC = () => {
                     contains instead of asking the API to change shape.
                   */}
                   <View style={styles.tripRoute}>
-                    <Text style={styles.tripCity} numberOfLines={1}>
+                    <Text
+                      style={[styles.tripCity, styles.tripCityPick]}
+                      numberOfLines={1}
+                    >
                       {trip.route?.split('→')[0]?.trim() || '—'}
                     </Text>
                     <Icon name="arrow-right" size={14} color={palette.gold} />
@@ -863,7 +868,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
   },
   avatarWrap: { width: s(66), height: s(66), alignItems: 'center', justifyContent: 'center' },
   avatarRing: { ...StyleSheet.absoluteFill, borderRadius: radius.full },
@@ -887,7 +891,7 @@ const styles = StyleSheet.create({
     borderWidth: s(2),
     borderColor: palette.navy,
   },
-  heroBody: { flex: 1, minWidth: 0 },
+  heroBody: { flex: 1, minWidth: 0, marginHorizontal: s(12) },
   heroName: font(15, '800', { color: palette.white, lineHeight: 1.15 }),
   heroPhone: {
     ...font(10, '400', { color: palette.white }),
@@ -898,14 +902,16 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     marginTop: s(5),
     paddingVertical: s(2),
     paddingHorizontal: s(8),
     backgroundColor: palette.gold,
     borderRadius: radius.pill,
   },
-  verifiedText: font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
+  verifiedText: {
+    ...font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
+    marginLeft: s(3),
+  },
   callBtn: {
     width: s(36),
     height: s(36),
@@ -931,8 +937,11 @@ const styles = StyleSheet.create({
     borderRightWidth: StyleSheet.hairlineWidth,
     borderRightColor: palette.divider,
   },
-  statValueRow: { flexDirection: 'row', alignItems: 'center', gap: s(4) },
-  statValue: font(16, '800', { color: palette.navy, lineHeight: 1 }),
+  statValueRow: { flexDirection: 'row', alignItems: 'center' },
+  statValue: {
+    ...font(16, '800', { color: palette.navy, lineHeight: 1 }),
+    marginLeft: s(4),
+  },
   statLabel: {
     ...font(8, '800', { color: palette.slate500, letterSpacing: 0.5 }),
     marginTop: s(5),
@@ -952,14 +961,15 @@ const styles = StyleSheet.create({
   },
   tripRef: font(9, '800', { color: palette.gold, letterSpacing: 0.5 }),
   tripKm: font(9, '800', { color: palette.gold }),
-  tripRoute: { flexDirection: 'row', alignItems: 'center', gap: s(6) },
+  tripRoute: { flexDirection: 'row', alignItems: 'center' },
   // Each end takes half the row and truncates, so a long pickup address no
   // longer swallows the line and pushes the arrow and drop out of alignment.
   tripCity: { ...font(11, '800', { color: palette.white }), flex: 1, minWidth: 0 },
-  tripCityDrop: { textAlign: 'right' },
+  tripCityPick: { marginRight: s(6) },
+  tripCityDrop: { textAlign: 'right', marginLeft: s(6) },
 
-  vehicleRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
-  vehicleBody: { flex: 1 },
+  vehicleRow: { flexDirection: 'row', alignItems: 'center' },
+  vehicleBody: { flex: 1, marginHorizontal: s(10) },
   callDisabled: { opacity: 0.4 },
   noTrip: font(11, '700', { color: 'rgba(255,255,255,0.7)' }),
   noKyc: font(11, '600', { color: palette.slate500 }),
@@ -974,7 +984,6 @@ const styles = StyleSheet.create({
   kycRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(11),
     paddingVertical: s(11),
     paddingHorizontal: s(12),
   },
@@ -982,7 +991,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: palette.divider,
   },
-  kycBody: { flex: 1 },
+  kycBody: { flex: 1, marginHorizontal: s(11) },
   kycTitle: font(11, '800', { color: palette.navy }),
   kycMeta: font(9, '400', { color: palette.slate500 }),
   pillGold: {
@@ -1003,17 +1012,18 @@ const styles = StyleSheet.create({
   approveAllBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     paddingVertical: s(4),
     paddingHorizontal: s(9),
     borderRadius: radius.pill,
     backgroundColor: palette.goldSoft,
   },
-  approveAllText: font(9, '800', { color: palette.navy, letterSpacing: 0.3 }),
+  approveAllText: {
+    ...font(9, '800', { color: palette.navy, letterSpacing: 0.3 }),
+    marginLeft: s(4),
+  },
   gateNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(7),
     padding: s(10),
     marginBottom: s(8),
     borderRadius: radius.md,
@@ -1022,11 +1032,13 @@ const styles = StyleSheet.create({
   gateNoteText: {
     ...font(10, '600', { color: '#8a5a00', lineHeight: 1.4 }),
     flex: 1,
+    marginLeft: s(7),
   },
   statusPill: {
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     borderRadius: radius.sm,
+    marginRight: s(11),
   },
   statusPillText: font(8, '800', { letterSpacing: 0.4 }),
   statusApproved: { backgroundColor: '#e8f7ee' },
@@ -1037,22 +1049,27 @@ const styles = StyleSheet.create({
   statusRejectedText: { color: palette.red },
   reviewRow: {
     flexDirection: 'row',
-    gap: s(8),
     paddingHorizontal: s(12),
     paddingBottom: s(11),
   },
   reviewBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(6),
     paddingHorizontal: s(12),
     borderRadius: radius.md,
   },
   reviewApprove: { backgroundColor: palette.goldSoft },
-  reviewApproveText: font(10, '800', { color: palette.navy }),
-  reviewReject: { backgroundColor: '#fff1f2' },
-  reviewRejectText: font(10, '800', { color: palette.red }),
+  reviewApproveText: {
+    ...font(10, '800', { color: palette.navy }),
+    marginLeft: s(5),
+  },
+  // Reject is optional and always second, so it carries the row's gap.
+  reviewReject: { backgroundColor: '#fff1f2', marginLeft: s(8) },
+  reviewRejectText: {
+    ...font(10, '800', { color: palette.red }),
+    marginLeft: s(5),
+  },
 
   footerBlock: {
     paddingTop: s(14),

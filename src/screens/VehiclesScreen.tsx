@@ -223,7 +223,7 @@ export const VehiclesScreen: React.FC = () => {
           onPress={() => setTab('in_trip')}
           accessibilityRole="tab"
           accessibilityState={{ selected: tab === 'in_trip' }}
-          style={[styles.tab, tab === 'in_trip' && styles.tabOn]}
+          style={[styles.tab, styles.tabGap, tab === 'in_trip' && styles.tabOn]}
         >
           <Text style={tab === 'in_trip' ? styles.tabTextOn : styles.tabText}>
             In Trip {inTripCount}
@@ -289,7 +289,11 @@ export const VehiclesScreen: React.FC = () => {
                     ]}
                   >
                     {vehicle.status === 'in_trip' && vehicle.pill === 'navy' ? (
-                      <BlinkDot color={palette.gold} size={4} />
+                      <BlinkDot
+                        color={palette.gold}
+                        size={4}
+                        style={styles.pillDot}
+                      />
                     ) : null}
                     <Text
                       style={
@@ -333,7 +337,12 @@ export const VehiclesScreen: React.FC = () => {
                 ) : null}
 
                 {vehicle.docs ? (
-                  <View style={styles.docs}>
+                  <View
+                    style={[
+                      styles.docs,
+                      vehicle.docs.length > 0 && styles.docsFilled,
+                    ]}
+                  >
                     {vehicle.docs.map(doc => (
                       <View
                         key={doc.label}
@@ -414,7 +423,6 @@ const styles = StyleSheet.create({
   search: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
     backgroundColor: palette.screenBg,
@@ -422,9 +430,11 @@ const styles = StyleSheet.create({
     borderColor: palette.border,
     borderRadius: radius.lg,
   },
+  // Spaces both neighbours: the magnifier before and the QR button after.
   searchInput: {
     flex: 1,
     padding: 0,
+    marginHorizontal: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
 
@@ -435,7 +445,6 @@ const styles = StyleSheet.create({
     marginHorizontal: s(12),
     borderRadius: radius.lg,
     padding: s(3),
-    gap: s(2),
   },
   tab: {
     flex: 1,
@@ -444,26 +453,27 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     alignItems: 'center',
   },
+  tabGap: { marginRight: s(2) },
   tabOn: { backgroundColor: palette.navy },
   tabText: font(9.5, '700', { color: palette.slate500 }),
   tabTextOn: font(9.5, '800', { color: palette.white }),
 
   contentTop: { paddingTop: s(10) },
 
-  row: { flexDirection: 'row', alignItems: 'flex-start', gap: s(10) },
+  row: { flexDirection: 'row', alignItems: 'flex-start' },
   tile: {
     width: s(38),
     height: s(38),
     borderRadius: radius.lg,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(10),
   },
   body: { flex: 1, minWidth: 0 },
   head: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: s(8),
   },
   /*
    * The plate yields, the pill does not.
@@ -482,12 +492,14 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     borderRadius: radius.sm,
     flexShrink: 0,
+    marginLeft: s(8),
   },
+  // On the dot, which only in-trip pills have, so the others get no stray space.
+  pillDot: { marginRight: s(3) },
   pillNavy: { backgroundColor: palette.navyTint },
   pillGold: { backgroundColor: palette.goldSoft },
   pillTextNavy: font(8, '800', { color: palette.navy }),
@@ -500,7 +512,6 @@ const styles = StyleSheet.create({
   driverRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     marginTop: s(4),
   },
   driverAvatar: {
@@ -511,6 +522,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    marginRight: s(4),
   },
   driverInitials: font(8, '800', { color: palette.white }),
   // A real name is longer than "Ramesh K" and must not push the avatar around.
@@ -533,13 +545,17 @@ const styles = StyleSheet.create({
   docs: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: s(3),
     marginTop: s(6),
   },
+  // Takes back the last line's and last column's chip margins, so chips wrap
+  // exactly where `gap` wrapped them; an empty row has none to take.
+  docsFilled: { marginBottom: -s(3), marginRight: -s(3) },
   docChip: {
     paddingVertical: s(1),
     paddingHorizontal: s(5),
     borderRadius: s(5),
+    marginRight: s(3),
+    marginBottom: s(3),
   },
   docText: font(7, '800'),
 });

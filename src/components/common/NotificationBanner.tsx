@@ -271,7 +271,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(245,166,35,0.35)',
     ...shadows.elevatedCard,
   },
-  topRow: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  topRow: { flexDirection: 'row', alignItems: 'center' },
   pressed: { opacity: 0.9 },
   iconWell: {
     width: s(28),
@@ -281,6 +281,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(245,166,35,0.16)',
     flexShrink: 0,
+    marginRight: s(10),
   },
   bigImage: {
     width: '100%',
@@ -289,7 +290,7 @@ const styles = StyleSheet.create({
     marginTop: s(9),
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
-  body: { flex: 1, minWidth: 0 },
+  body: { flex: 1, minWidth: 0, marginRight: s(10) },
   title: font(11, '800', { color: palette.white }),
   detail: {
     ...font(9, '500', { color: 'rgba(255,255,255,0.72)', lineHeight: 1.4 }),

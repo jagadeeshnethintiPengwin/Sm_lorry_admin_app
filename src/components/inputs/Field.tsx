@@ -107,13 +107,17 @@ const FieldComponent: React.FC<FieldProps> = ({
         style,
       ]}
     >
+      {/* Glyphs take no style and `children` / `trailing` are the caller's
+          nodes, so the 8px gap rides on thin wrappers around the ends. */}
       {icon ? (
-        <Icon
-          name={icon}
-          size={16}
-          color={iconColor}
-          strokeWidth={2}
-        />
+        <View style={styles.leading}>
+          <Icon
+            name={icon}
+            size={16}
+            color={iconColor}
+            strokeWidth={2}
+          />
+        </View>
       ) : null}
 
       {children ?? (
@@ -128,9 +132,11 @@ const FieldComponent: React.FC<FieldProps> = ({
         </Text>
       )}
 
-      {trailing}
+      {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
       {!trailing && trailingIcon ? (
-        <Icon name={trailingIcon} size={14} color={trailingIconColor} />
+        <View style={styles.trailing}>
+          <Icon name={trailingIcon} size={14} color={trailingIconColor} />
+        </View>
       ) : null}
     </View>
   </View>
@@ -163,7 +169,6 @@ const styles = StyleSheet.create({
   field: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(10),
     paddingHorizontal: s(12),
     minHeight: s(40),
@@ -185,6 +190,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
   },
   fieldTop: { alignItems: 'flex-start' },
+  leading: { marginRight: s(8) },
+  trailing: { marginLeft: s(8) },
 
   value: { ...typography.fieldText, color: palette.slate900, flex: 1 },
   valueStrong: { ...font(12, '700', { color: palette.slate900 }), flex: 1 },

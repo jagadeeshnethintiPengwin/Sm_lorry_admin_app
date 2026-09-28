@@ -163,10 +163,9 @@ const styles = StyleSheet.create({
   loadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     marginTop: s(6),
   },
-  loadingText: font(9, '600', { color: palette.slate500 }),
+  loadingText: { ...font(9, '600', { color: palette.slate500 }), marginLeft: s(6) },
   list: {
     marginTop: s(6),
     borderWidth: StyleSheet.hairlineWidth,
@@ -178,7 +177,6 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
   },
@@ -187,7 +185,7 @@ const styles = StyleSheet.create({
     borderBottomColor: palette.divider,
   },
   rowPressed: { backgroundColor: palette.surfaceAlt },
-  rowBody: { flex: 1, minWidth: 0 },
+  rowBody: { flex: 1, minWidth: 0, marginLeft: s(8) },
   primary: font(11, '800', { color: palette.navy }),
   secondary: {
     ...font(9, '400', { color: palette.slate500 }),

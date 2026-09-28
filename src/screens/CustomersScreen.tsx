@@ -271,7 +271,6 @@ const styles = StyleSheet.create({
   search: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(8),
     paddingVertical: s(9),
     paddingHorizontal: s(11),
     backgroundColor: palette.screenBg,
@@ -282,6 +281,7 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
+    marginLeft: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
 
@@ -302,13 +302,14 @@ const styles = StyleSheet.create({
 
   contentTop: { paddingTop: s(10) },
 
-  row: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
+  row: { flexDirection: 'row', alignItems: 'center' },
   tile: {
     width: s(38),
     height: s(38),
     borderRadius: radius.lg,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(10),
   },
   tileText: font(12, '800'),
   body: { flex: 1, minWidth: 0 },

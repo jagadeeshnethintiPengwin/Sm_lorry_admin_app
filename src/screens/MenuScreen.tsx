@@ -1,5 +1,5 @@
 import React, { useCallback } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -27,7 +27,7 @@ import type { RootStackParamList } from '@navigation/types';
 /**
  * Screen 25 — Menu / More.
  *
- *   navy owner hero (gold ring avatar, FLEET OWNER crown chip, gold + red
+ *   navy admin hero (gold ring avatar, ADMIN shield chip, gold + red
  *   blooms) · business stats overlapping by -24px · MANAGEMENT rows ·
  *   ACCOUNT & SETTINGS rows (Security carries a 2FA pill) · red Logout ·
  *   version chip
@@ -66,9 +66,12 @@ export const MenuScreen: React.FC = () => {
       .slice(0, 2)
       .map(w => w[0]?.toUpperCase() ?? '')
       .join('') || 'AD';
-  // `role` rides on the signed-in payload but is not on the profile type.
-  const role = (profile as { role?: string } | null)?.role;
-  const roleLabel = role && role !== 'OWNER' ? role.replace(/_/g, ' ') : 'FLEET OWNER';
+  /*
+   * "ADMIN" for everyone. There are no roles — every admin has full access —
+   * so the chip no longer reads "FLEET OWNER" or a role name; the API's
+   * `role` (now `OWNER` on every admin) is deliberately not shown.
+   */
+  const roleLabel = 'ADMIN';
 
   const management: MenuRow[] = [
     {
@@ -174,16 +177,27 @@ export const MenuScreen: React.FC = () => {
       go: () => navigation.navigate('BusinessDetails'),
     },
     {
+      // The admin roster. Every admin has full access, so every admin can
+      // add, edit and remove the others from here.
+      id: 'staff',
+      title: 'Admins & access',
+      meta: 'Who can sign in, and as what',
+      icon: 'shield-user',
+      bg: palette.goldTint,
+      color: palette.gold,
+      go: () => navigation.navigate('Staff'),
+    },
+    {
       id: 'security',
       title: 'Security',
-      // Honest: this app signs in with an email and password, like the web
-      // panel — there is no PIN and no two-factor, so "2FA enabled" was a
-      // claim the app could not back up.
-      meta: 'Email & password sign-in',
+      // Email and password, then the 6-digit code. This row used to go
+      // nowhere; it now opens the one security setting an admin controls
+      // themselves — their own password.
+      meta: 'Change your password',
       icon: 'shield',
       bg: palette.navyTint,
       color: palette.navy,
-      go: () => undefined,
+      go: () => navigation.navigate('ChangePassword'),
     },
     {
       id: 'support',
@@ -236,10 +250,15 @@ export const MenuScreen: React.FC = () => {
             borderRadius={radius.md}
           />
           <View style={styles.rowBody}>
-            <Text style={[styles.rowTitle, row.danger && styles.rowTitleDanger]}>
+            <Text
+              style={[styles.rowTitle, row.danger && styles.rowTitleDanger]}
+              numberOfLines={1}
+            >
               {row.title}
             </Text>
-            <Text style={styles.rowMeta}>{row.meta}</Text>
+            <Text style={styles.rowMeta} numberOfLines={1}>
+              {row.meta}
+            </Text>
           </View>
 
           {row.pill ? (
@@ -268,7 +287,7 @@ export const MenuScreen: React.FC = () => {
        * inset itself; without it the gradient would run under the clock.
        */}
       <Content padding={0} safeBottom>
-        {/* Owner profile hero */}
+        {/* Signed-in admin hero */}
         <LinearGradient
           colors={[palette.navy, palette.navyMid, palette.navyDark]}
           locations={[0, 0.6, 1]}
@@ -313,7 +332,7 @@ export const MenuScreen: React.FC = () => {
                 {mobile || 'No number on file'}
               </Text>
               <View style={styles.crownChip}>
-                <Icon name="crown" size={10} color={palette.navy} />
+                <Icon name="shield-check" size={10} color={palette.navy} />
                 <Text style={styles.crownText}>{roleLabel}</Text>
               </View>
             </View>
@@ -363,15 +382,19 @@ export const MenuScreen: React.FC = () => {
           </Pressable>
         </View>
 
-        {/* Version */}
+        {/*
+          * Version.
+          *
+          * Text only. The pill used to lead with the full SMT wordmark shrunk
+          * into a 34×14 box — a 3200×978 artwork drawn about ten points tall,
+          * which reads as a blank patch — so the label sat visibly right of
+          * the pill's centre. The brand is on the line beneath.
+          *
+          * The number is fixed: the app exposes no version at runtime, and the
+          * native projects disagree (iOS 1.0, Android 0.0.1).
+          */}
         <View style={styles.version}>
           <View style={styles.versionChip}>
-            <Image
-              source={require('@assets/images/logo.png')}
-              style={styles.versionLogo}
-              resizeMode="contain"
-              accessibilityLabel="SMT"
-            />
             <Text style={styles.versionText}>Admin App v1.0.0</Text>
           </View>
           <Text style={styles.copyright}>
@@ -384,8 +407,6 @@ export const MenuScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  //  is applied inline — it carries the status-bar inset now that
-  // the gradient runs to the top of the screen.
   // `paddingTop` is applied inline — it carries the status-bar inset now that
   // the gradient runs to the top of the screen.
   hero: {
@@ -401,9 +422,9 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
   },
   avatarWrap: {
+    marginRight: s(12),
     width: s(66),
     height: s(66),
     alignItems: 'center',
@@ -430,14 +451,16 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(3),
     marginTop: s(6),
     paddingVertical: s(2),
     paddingHorizontal: s(8),
     backgroundColor: palette.gold,
     borderRadius: radius.pill,
   },
-  crownText: font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
+  crownText: {
+    ...font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
+    marginLeft: s(3),
+  },
 
   statsWrap: { paddingHorizontal: s(12), marginTop: s(-24) },
   statsCard: {
@@ -474,7 +497,6 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(11),
     paddingVertical: s(11),
     paddingHorizontal: s(12),
   },
@@ -482,7 +504,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: palette.divider,
   },
-  rowBody: { flex: 1 },
+  // Between the icon well and the chevron (or pill), so it carries both spaces.
+  rowBody: { flex: 1, minWidth: 0, marginHorizontal: s(11) },
   rowTitle: font(11, '800', { color: palette.navy }),
   rowTitleDanger: { color: palette.red },
   rowMeta: {
@@ -501,14 +524,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(6),
     padding: s(12),
     backgroundColor: palette.white,
     borderWidth: s(1.5),
     borderColor: palette.redSoft,
     borderRadius: radius.card,
   },
-  logoutText: font(12, '800', { color: palette.red }),
+  logoutText: { ...font(12, '800', { color: palette.red }), marginLeft: s(6) },
 
   version: {
     alignItems: 'center',
@@ -517,9 +539,6 @@ const styles = StyleSheet.create({
     paddingBottom: s(16),
   },
   versionChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: s(5),
     paddingVertical: s(5),
     paddingHorizontal: s(10),
     backgroundColor: palette.white,
@@ -527,8 +546,10 @@ const styles = StyleSheet.create({
     borderColor: palette.border,
     borderRadius: radius.pill,
   },
-  versionLogo: { height: s(14), width: s(34) },
-  versionText: font(9, '800', { color: palette.navy, letterSpacing: 0.3 }),
+  versionText: {
+    ...font(9, '800', { color: palette.navy, letterSpacing: 0.3 }),
+    textAlign: 'center',
+  },
   copyright: {
     ...font(8, '700', { color: palette.slate400, letterSpacing: 0.5 }),
     marginTop: s(6),

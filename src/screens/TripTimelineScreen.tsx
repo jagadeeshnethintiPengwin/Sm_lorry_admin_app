@@ -40,6 +40,9 @@ const ICON_FOR_STAGE: Record<string, IconName> = {
   ASSIGNED: 'user-check',
   PICKUP_COMPLETED: 'package-check',
   STARTED: 'truck',
+  // The office switching the live feed mid-route (driver mobile / vehicle
+  // GPS / both); the note carries the before → after.
+  TRACKING_CHANGED: 'locate-fixed',
   // The three sign-offs that close a trip: the driver's hand-over, the
   // customer's confirmation (their own, or recorded by the office), and the
   // office's approval.

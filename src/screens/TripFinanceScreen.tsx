@@ -442,7 +442,6 @@ const styles = StyleSheet.create({
   addChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     flexShrink: 0,
     paddingVertical: s(5),
     paddingHorizontal: s(10),
@@ -452,10 +451,12 @@ const styles = StyleSheet.create({
     backgroundColor: palette.white,
   },
   addChipPressed: { opacity: 0.7 },
-  addChipText: font(10, '800', { color: palette.navy }),
+  // The Icon takes no style, so the icon-to-label spacing sits on the label.
+  addChipText: { ...font(10, '800', { color: palette.navy }), marginLeft: s(4) },
 
-  row: { flexDirection: 'row', alignItems: 'center', gap: s(9) },
+  row: { flexDirection: 'row', alignItems: 'center' },
   chip: {
+    marginRight: s(9),
     paddingVertical: s(2),
     paddingHorizontal: s(7),
     backgroundColor: palette.navyTint,
@@ -464,7 +465,7 @@ const styles = StyleSheet.create({
   chipGold: { backgroundColor: palette.goldTint },
   chipText: font(8, '800', { color: palette.navy }),
   chipTextGold: { color: palette.goldText },
-  body: { flex: 1, minWidth: 0 },
+  body: { flex: 1, minWidth: 0, marginRight: s(9) },
   rowMeta: font(9, '600', { color: palette.slate500 }),
   amount: font(12, '800', { color: palette.navy }),
 

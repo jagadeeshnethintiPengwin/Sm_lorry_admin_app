@@ -263,7 +263,7 @@ export const BusinessDetailsScreen: React.FC = () => {
           />
 
           <View style={styles.row}>
-            <View style={styles.col}>
+            <View style={[styles.col, styles.colGap]}>
               <Input
                 label="City"
                 value={city}
@@ -350,7 +350,7 @@ export const BusinessDetailsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  logoCard: { flexDirection: 'row', alignItems: 'center', gap: s(14) },
+  logoCard: { flexDirection: 'row', alignItems: 'center' },
   logoTile: {
     width: s(60),
     height: s(60),
@@ -372,7 +372,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoBody: { flex: 1 },
+  logoBody: { flex: 1, minWidth: 0, marginLeft: s(14) },
   logoTitle: font(12, '800', { color: palette.navy }),
   logoMeta: {
     ...font(9, '400', { color: palette.slate500 }),
@@ -389,8 +389,9 @@ const styles = StyleSheet.create({
   pan: { letterSpacing: s(1) },
   cin: { letterSpacing: s(0.5) },
 
-  row: { flexDirection: 'row', gap: s(8) },
+  row: { flexDirection: 'row' },
   col: { flex: 1, minWidth: 0 },
+  colGap: { marginRight: s(8) },
 
   pressed: { opacity: 0.8 },
 });

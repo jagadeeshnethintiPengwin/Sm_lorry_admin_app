@@ -34,13 +34,16 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'SendNotification'>;
  * thing `POST /notifications` accepts. Picking a person out of a roster is a
  * different feature, and a free-text id would be a way to message somebody by
  * guessing a `cuid`.
+ *
+ * Admins are one audience now. There are no roles — every admin holds the
+ * full-access `OWNER` role on the server — so `OWNER` reaches every admin and
+ * is labelled that way, and Managers / Dispatchers, which no account holds
+ * any more, are no longer offered: a message to them would reach nobody.
  */
 const AUDIENCES: Array<{ label: string; value: NotifyAudience }> = [
   { label: 'All drivers', value: 'DRIVER' },
   { label: 'All customers', value: 'CUSTOMER' },
-  { label: 'Owner', value: 'OWNER' },
-  { label: 'Managers', value: 'MANAGER' },
-  { label: 'Dispatchers', value: 'DISPATCHER' },
+  { label: 'All admins', value: 'OWNER' },
 ];
 
 /** Decides the glyph and the tone the row is drawn with in every app's feed. */
@@ -402,7 +405,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(7),
     paddingVertical: s(11),
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
@@ -410,12 +412,12 @@ const styles = StyleSheet.create({
     backgroundColor: palette.surfaceAlt,
   },
   pickPressed: { opacity: 0.7 },
-  pickText: font(10, '800', { color: palette.navy }),
+  // The Icon takes no style, so the spacing after it sits on the text.
+  pickText: { ...font(10, '800', { color: palette.navy }), marginLeft: s(7) },
 
   errorBox: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(7),
     marginTop: s(12),
     padding: s(10),
     borderRadius: radius.md,
@@ -424,6 +426,7 @@ const styles = StyleSheet.create({
   errorText: {
     ...font(9, '700', { color: palette.redDark, lineHeight: 1.4 }),
     flex: 1,
+    marginLeft: s(7),
   },
 
   footNote: {

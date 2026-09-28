@@ -472,7 +472,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.card,
     marginBottom: s(6),
   },
-  topRow: { flexDirection: 'row', gap: s(10) },
+  topRow: { flexDirection: 'row' },
   bigImage: {
     width: '100%',
     height: s(150),
@@ -491,16 +491,19 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: s(10),
   },
   body: { flex: 1, minWidth: 0 },
-  titleRow: { flexDirection: 'row', justifyContent: 'space-between', gap: s(6) },
-  title: font(11, '800', { color: palette.navy }),
+  titleRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  // Wraps beside the unread dot rather than pushing it off the card.
+  title: { ...font(11, '800', { color: palette.navy }), flexShrink: 1 },
   dot: {
     width: s(7),
     height: s(7),
     borderRadius: radius.full,
     backgroundColor: palette.red,
     marginTop: s(4),
+    marginLeft: s(6),
   },
   text: { ...font(10, '400'), marginTop: s(1) },
 

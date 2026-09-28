@@ -6,12 +6,17 @@ import {
   ScrollView,
   StyleProp,
   StyleSheet,
+  useWindowDimensions,
   View,
   ViewStyle,
 } from 'react-native';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut, SlideInDown, SlideOutDown } from 'react-native-reanimated';
 
-import { useSheetBottom } from '@hooks/useSafeBottom';
 import { palette } from '@theme/colors';
 import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
@@ -65,8 +70,32 @@ export type BottomSheetProps = {
   style?: StyleProp<ViewStyle>;
 };
 
-const BottomSheetComponent: React.FC<BottomSheetProps> = ({
-  visible,
+/*
+ * The Modal is a window of its own, drawn edge to edge, so it measures its own
+ * safe area: a provider inside it, and the sheet's content in a SafeAreaView.
+ *
+ * The bottom padding used to be a guess — screen height minus window height,
+ * taken as the navigation bar. On Android 15, where apps are edge to edge,
+ * those two are equal, the guess came back 0, and every sheet's buttons (Log
+ * out, the document sheets) sat under the gesture bar. The white sheet still
+ * runs to the very bottom edge; only its content stops above the bar.
+ */
+const BottomSheetComponent: React.FC<BottomSheetProps> = props => (
+  <Modal
+    visible={props.visible}
+    transparent
+    animationType="none"
+    onRequestClose={props.onClose}
+    statusBarTranslucent
+    navigationBarTranslucent
+  >
+    <SafeAreaProvider>
+      <SheetFrame {...props} />
+    </SafeAreaProvider>
+  </Modal>
+);
+
+const SheetFrame: React.FC<BottomSheetProps> = ({
   onClose,
   children,
   floating = false,
@@ -79,83 +108,76 @@ const BottomSheetComponent: React.FC<BottomSheetProps> = ({
   maxHeightRatio = 0.88,
   style,
 }) => {
-  // Capped rather than raw: this modal covers the system bars, and the inset
-  // reported for such a window overstates the navigation bar on some handsets,
-  // which shows up as a dead band beneath the sheet's last row.
-  const sheet = useSheetBottom();
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+
+  const content = (
+    <>
+      {showHandle ? <View style={styles.handle} /> : null}
+      {scrollable ? (
+        <KeyboardAvoidingView
+          behavior="padding"
+          style={{
+            maxHeight: (height - insets.top - insets.bottom) * maxHeightRatio,
+          }}
+        >
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+            contentContainerStyle={styles.scrollContent}
+          >
+            {children}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      ) : (
+        children
+      )}
+    </>
+  );
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="none"
-      onRequestClose={onClose}
-      statusBarTranslucent
-        // Without this the Modal window stops above the Android navigation
-        // bar, leaving a strip of the screen behind showing under the sheet.
-        // Requires statusBarTranslucent; RN warns if it is missing.
-        navigationBarTranslucent
+    <Animated.View
+      entering={FadeIn.duration(200)}
+      exiting={FadeOut.duration(160)}
+      style={styles.scrim}
     >
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={dismissOnBackdropPress ? onClose : undefined}
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss"
+      />
       <Animated.View
-        entering={FadeIn.duration(200)}
-        exiting={FadeOut.duration(160)}
-        style={[styles.scrim, { height: sheet.height }]}
+        entering={SlideInDown.duration(300).dampingRatio(0.85)}
+        exiting={SlideOutDown.duration(220)}
+        style={[
+          styles.sheet,
+          floating ? styles.sheetFloating : null,
+          {
+            paddingHorizontal: s(paddingHorizontal),
+            paddingTop: s(paddingTop),
+          },
+          // A floating card clears the bar by margin; a docked sheet by the
+          // SafeAreaView below, so its white still meets the screen edge.
+          floating
+            ? {
+                paddingBottom: s(paddingBottom),
+                marginBottom: insets.bottom + s(12),
+              }
+            : null,
+          style,
+        ]}
       >
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={dismissOnBackdropPress ? onClose : undefined}
-          accessibilityRole="button"
-          accessibilityLabel="Dismiss"
-        />
-        <Animated.View
-          entering={SlideInDown.duration(300).dampingRatio(0.85)}
-          exiting={SlideOutDown.duration(220)}
-          style={[
-            styles.sheet,
-            floating ? styles.sheetFloating : null,
-            {
-              paddingHorizontal: s(paddingHorizontal),
-              paddingTop: s(paddingTop),
-              paddingBottom: floating
-                ? s(paddingBottom)
-                : s(paddingBottom) + sheet.paddingBottom,
-            },
-            floating
-              ? { marginBottom: sheet.paddingBottom + s(12) }
-              : null,
-            style,
-          ]}
-        >
-          {showHandle ? <View style={styles.handle} /> : null}
-          {scrollable ? (
-            /*
-             * `padding` on both platforms rather than `height` on Android.
-             *
-             * The app is `adjustResize`, which normally lifts content by
-             * itself — but this sheet lives in a modal window that spans the
-             * system bars, and such a window is not resized when the keyboard
-             * opens. Left to the default the keyboard simply covers the field
-             * being typed into.
-             */
-            <KeyboardAvoidingView
-              behavior="padding"
-              style={{ maxHeight: sheet.height * maxHeightRatio }}
-            >
-              <ScrollView
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                bounces={false}
-                contentContainerStyle={styles.scrollContent}
-              >
-                {children}
-              </ScrollView>
-            </KeyboardAvoidingView>
-          ) : (
-            children
-          )}
-        </Animated.View>
+        {floating ? (
+          content
+        ) : (
+          <SafeAreaView edges={['bottom']}>
+            <View style={{ paddingBottom: s(paddingBottom) }}>{content}</View>
+          </SafeAreaView>
+        )}
       </Animated.View>
-    </Modal>
+    </Animated.View>
   );
 };
 

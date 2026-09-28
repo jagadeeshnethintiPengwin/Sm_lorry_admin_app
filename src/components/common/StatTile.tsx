@@ -55,7 +55,10 @@ const StatCellComponent: React.FC<StatCellProps> = ({
         <Icon name={icon} size={12} color={iconColor} fill={iconFill} />
       ) : null}
       <Text
-        style={font(valueSize, '800', { color: valueColor, lineHeight: 1 })}
+        style={[
+          font(valueSize, '800', { color: valueColor, lineHeight: 1 }),
+          icon ? styles.valueAfterIcon : null,
+        ]}
       >
         {value}
       </Text>
@@ -134,8 +137,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(3),
   },
+  valueAfterIcon: { marginLeft: s(3) },
   label: {
     ...typography.microLabel,
     color: palette.slate500,

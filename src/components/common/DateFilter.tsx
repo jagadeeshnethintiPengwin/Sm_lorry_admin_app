@@ -122,7 +122,7 @@ export const DateFilter: React.FC<{
 
       {custom ? (
         <View style={styles.customRow}>
-          <View style={styles.customCol}>
+          <View style={[styles.customCol, styles.customColGap]}>
             <DateField
               label="From"
               value={range.from}
@@ -148,23 +148,23 @@ const styles = StyleSheet.create({
   wrap: {
     paddingHorizontal: s(12),
     paddingTop: s(8),
-    gap: s(8),
   },
   chips: {
     alignItems: 'center',
-    gap: s(6),
   },
   kicker: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     marginRight: s(2),
   },
   kickerText: {
     ...font(9, '800', { color: palette.slate500, letterSpacing: 0.5 }),
     textTransform: 'uppercase',
+    marginLeft: s(4),
   },
   chip: {
+    // Every chip follows the kicker or another chip.
+    marginLeft: s(6),
     paddingVertical: s(5),
     paddingHorizontal: s(11),
     borderRadius: radius.pill,
@@ -177,9 +177,10 @@ const styles = StyleSheet.create({
   chipTextOn: font(9, '800', { color: palette.white }),
   customRow: {
     flexDirection: 'row',
-    gap: s(10),
+    marginTop: s(8),
   },
   customCol: { flex: 1 },
+  customColGap: { marginRight: s(10) },
 });
 
 DateFilter.displayName = 'DateFilter';

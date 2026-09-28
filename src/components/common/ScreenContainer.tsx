@@ -139,11 +139,22 @@ const FooterComponent: React.FC<FooterProps> = ({
           paddingBottom: s(paddingBottom) + insets.bottom,
         },
         row ? styles.footerRow : null,
-        row ? { gap: s(gap) } : null,
         style,
       ]}
     >
-      {children}
+      {/*
+        * In a row, a fixed spacer between each pair of actions — `gap` laid
+        * out by hand, since style `gap` misbehaves on this build and the
+        * children are arbitrary nodes that cannot all be handed a margin.
+        */}
+      {row
+        ? React.Children.toArray(children).map((child, index) => (
+            <React.Fragment key={index}>
+              {index > 0 ? <View style={{ width: s(gap) }} /> : null}
+              {child}
+            </React.Fragment>
+          ))
+        : children}
     </View>
   );
 };

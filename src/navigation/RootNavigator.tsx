@@ -35,6 +35,9 @@ import { DocumentsScreen } from '@screens/DocumentsScreen';
 import { NotificationsScreen } from '@screens/NotificationsScreen';
 import { SendNotificationScreen } from '@screens/SendNotificationScreen';
 import { BusinessDetailsScreen } from '@screens/BusinessDetailsScreen';
+import { StaffScreen } from '@screens/StaffScreen';
+import { StaffFormScreen } from '@screens/StaffFormScreen';
+import { ChangePasswordScreen } from '@screens/ChangePasswordScreen';
 import { DeleteAccountScreen } from '@screens/DeleteAccountScreen';
 import { LogoutConfirmScreen } from '@screens/LogoutConfirmScreen';
 import { ReportsScreen } from '@screens/ReportsScreen';
@@ -172,6 +175,13 @@ export const RootNavigator: React.FC = () => {
           component={SendNotificationScreen}
         />
         <Stack.Screen name="BusinessDetails" component={BusinessDetailsScreen} />
+        <Stack.Screen name="Staff" component={StaffScreen} />
+        <Stack.Screen
+          name="StaffForm"
+          component={StaffFormScreen}
+          options={{ animation: 'slide_from_bottom' }}
+        />
+        <Stack.Screen name="ChangePassword" component={ChangePasswordScreen} />
         <Stack.Screen name="DeleteAccount" component={DeleteAccountScreen} />
         <Stack.Screen
           name="LogoutConfirm"

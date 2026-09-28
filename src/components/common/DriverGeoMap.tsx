@@ -355,7 +355,7 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
           <Text style={styles.legendText}>Driver</Text>
         </View>
         {vehicle ? (
-          <View style={styles.legendItem}>
+          <View style={[styles.legendItem, styles.legendItemGap]}>
             <Icon name="truck" size={11} color={palette.navy} />
             <Text style={styles.legendText}>{vehicle.reg}</Text>
           </View>
@@ -378,6 +378,7 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
             }
             style={({ pressed }) => [
               styles.ctrlBtn,
+              styles.ctrlGap,
               mapType !== 'standard' && styles.ctrlBtnOn,
               pressed && styles.ctrlPressed,
             ]}
@@ -426,14 +427,14 @@ const styles = StyleSheet.create({
   empty: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: s(6),
     paddingHorizontal: s(24),
     backgroundColor: palette.screenBg,
   },
-  emptyText: font(12, '800', { color: palette.navy }),
+  emptyText: { ...font(12, '800', { color: palette.navy }), marginTop: s(6) },
   emptySub: {
     ...font(9, '400', { color: palette.slate500 }),
     textAlign: 'center' as const,
+    marginTop: s(6),
   },
 
   markerCol: { alignItems: 'center' },
@@ -515,14 +516,14 @@ const styles = StyleSheet.create({
     left: s(8),
     bottom: s(8),
     flexDirection: 'row',
-    gap: s(10),
     backgroundColor: 'rgba(255,255,255,0.92)',
     paddingHorizontal: s(8),
     paddingVertical: s(4),
     borderRadius: radius.sm,
     ...shadows.mapMarker,
   },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: s(4) },
+  legendItem: { flexDirection: 'row', alignItems: 'center' },
+  legendItemGap: { marginLeft: s(10) },
   legendDot: {
     width: s(10),
     height: s(10),
@@ -530,14 +531,14 @@ const styles = StyleSheet.create({
     borderWidth: s(2),
     backgroundColor: palette.white,
   },
-  legendText: font(8, '700', { color: palette.navy }),
+  legendText: { ...font(8, '700', { color: palette.navy }), marginLeft: s(4) },
 
   controls: {
     position: 'absolute',
     top: s(12),
     right: s(12),
-    gap: s(8),
   },
+  ctrlGap: { marginBottom: s(8) },
   ctrlBtn: {
     width: s(38),
     height: s(38),

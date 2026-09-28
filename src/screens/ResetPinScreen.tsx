@@ -292,9 +292,13 @@ const styles = StyleSheet.create({
     marginTop: s(12),
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(8),
     backgroundColor: palette.redTint,
   },
-  errorText: { flex: 1, ...font(10, '700', { color: palette.red }) },
+  // The Icon takes no style, so the spacing after it sits on the text.
+  errorText: {
+    flex: 1,
+    marginLeft: s(8),
+    ...font(10, '700', { color: palette.red }),
+  },
   action: { marginTop: s(18) },
 });

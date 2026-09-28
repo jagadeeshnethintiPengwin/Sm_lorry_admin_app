@@ -140,7 +140,11 @@ const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
                     ]}
                   >
                     {h.ongoing ? (
-                      <BlinkDot size={5} color={palette.red} />
+                      <BlinkDot
+                        size={5}
+                        color={palette.red}
+                        style={styles.haltDurDot}
+                      />
                     ) : null}
                     <Text
                       style={[
@@ -161,13 +165,15 @@ const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
                     size={10}
                     color={palette.slate400}
                   />
-                  <Text style={styles.haltChipText}>
+                  <Text style={[styles.haltChipText, styles.haltChipIconGap]}>
                     {haltDate(h.startedAt)}
                   </Text>
                 </View>
                 <View style={styles.haltChip}>
                   <Icon name="clock" size={10} color={palette.slate400} />
-                  <Text style={styles.haltChipText}>{haltTime(h.startedAt)}</Text>
+                  <Text style={[styles.haltChipText, styles.haltChipIconGap]}>
+                    {haltTime(h.startedAt)}
+                  </Text>
                 </View>
                 <View
                   style={[
@@ -262,14 +268,13 @@ const styles = StyleSheet.create({
   haltTotal: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(10),
     padding: s(11),
     marginBottom: s(10),
     backgroundColor: palette.goldTint,
     borderRadius: radius.xl,
   },
   haltTotalLive: { backgroundColor: palette.redTint },
-  haltTotalBody: { flex: 1, minWidth: 0 },
+  haltTotalBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
   haltTotalLabel: font(8, '800', {
     color: palette.goldText,
     letterSpacing: 0.8,
@@ -279,38 +284,49 @@ const styles = StyleSheet.create({
     marginTop: s(1),
   },
   haltTotalSub: font(10, '600', { color: palette.slate500 }),
-  haltRow: { padding: s(11), gap: s(9) },
+  haltRow: { padding: s(11) },
   haltDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.border,
   },
-  haltHead: { flexDirection: 'row', alignItems: 'center', gap: s(10) },
-  haltBody: { flex: 1, minWidth: 0 },
+  haltHead: { flexDirection: 'row', alignItems: 'center' },
+  haltBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
   haltReason: font(12, '800', { color: palette.navy }),
   haltMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
     marginTop: s(2),
   },
-  haltPlace: { ...font(10, '600', { color: palette.slate500 }), flexShrink: 1 },
+  haltPlace: {
+    ...font(10, '600', { color: palette.slate500 }),
+    flexShrink: 1,
+    marginLeft: s(4),
+  },
   haltDurPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
+    marginLeft: s(10),
     paddingHorizontal: s(9),
     paddingVertical: s(4),
     borderRadius: radius.full,
     backgroundColor: palette.goldTint,
   },
   haltDurPillLive: { backgroundColor: palette.redTint },
+  haltDurDot: { marginRight: s(4) },
   haltDurText: font(9, '800', { color: palette.goldText }),
   haltDurTextLive: { color: palette.red },
-  haltChips: { flexDirection: 'row', flexWrap: 'wrap', gap: s(6) },
+  // Negative bottom cancels the wrapped chips' last-row margin.
+  haltChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: s(9),
+    marginBottom: -s(6),
+  },
   haltChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(4),
+    marginRight: s(6),
+    marginBottom: s(6),
     paddingHorizontal: s(9),
     paddingVertical: s(4),
     borderRadius: radius.full,
@@ -319,17 +335,28 @@ const styles = StyleSheet.create({
     borderColor: palette.border,
   },
   haltChipText: font(9, '700', { color: palette.navy }),
+  haltChipIconGap: { marginLeft: s(4) },
   haltSourceChip: { borderWidth: 0 },
   haltSourceManual: { backgroundColor: palette.goldTint },
   haltSourceAuto: { backgroundColor: palette.navyTint },
   haltSourceTextManual: { color: palette.goldText },
   haltSourceTextAuto: { color: palette.navy },
   haltNote: {
-    ...font(10, '500', { color: palette.slate500, lineHeight: 14 }),
+    // `font()` takes lineHeight as a multiplier: 1.4 is the 14px meant here.
+    ...font(10, '500', { color: palette.slate500, lineHeight: 1.4 }),
     fontStyle: 'italic',
+    marginTop: s(9),
   },
-  haltPhotoRow: { flexDirection: 'row', flexWrap: 'wrap', gap: s(7) },
+  // Negative bottom cancels the wrapped thumbs' last-row margin.
+  haltPhotoRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: s(9),
+    marginBottom: -s(7),
+  },
   haltThumbWrap: {
+    marginRight: s(7),
+    marginBottom: s(7),
     borderRadius: radius.md,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,

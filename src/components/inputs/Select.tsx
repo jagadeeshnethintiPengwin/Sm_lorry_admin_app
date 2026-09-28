@@ -182,7 +182,7 @@ const SelectComponent: React.FC<SelectProps> = ({
             showsVerticalScrollIndicator={false}
             bounces={false}
           >
-            {options.map(option => {
+            {options.map((option, index) => {
               const isActive = option.value === value;
               return (
                 <Pressable
@@ -192,6 +192,7 @@ const SelectComponent: React.FC<SelectProps> = ({
                   accessibilityState={{ selected: isActive }}
                   style={({ pressed }) => [
                     styles.option,
+                    index > 0 ? styles.optionGap : null,
                     isActive ? styles.optionActive : null,
                     pressed ? styles.optionPressed : null,
                   ]}
@@ -309,7 +310,7 @@ const styles = StyleSheet.create({
 
   // `flexShrink` so that when room is tight it is the *list* that gives way.
   // The action below it must never be what gets squeezed off the card.
-  body: { padding: s(14), gap: s(10), flexShrink: 1, minHeight: 0 },
+  body: { padding: s(14), flexShrink: 1, minHeight: 0 },
 
   /*
    * Capped against the screen's height, not its width.
@@ -319,7 +320,12 @@ const styles = StyleSheet.create({
    * worked out at 43% of the height by coincidence; on a short wide screen it
    * would have exceeded it. `hp` asks the question actually being asked.
    */
-  list: { maxHeight: hp(42), flexShrink: 1, minHeight: 0 },
+  list: {
+    maxHeight: hp(42),
+    flexShrink: 1,
+    minHeight: 0,
+    marginBottom: s(10), // + the cancel's own 4px above its rule
+  },
   /*
    * Room for the cards' shadows inside the scroll area.
    *
@@ -327,12 +333,11 @@ const styles = StyleSheet.create({
    * the shadow that separates it from the one behind — and the last row ended
    * up looking cut off rather than scrollable.
    */
-  listContent: { gap: s(8), paddingVertical: s(3), paddingHorizontal: s(2) },
+  listContent: { paddingVertical: s(3), paddingHorizontal: s(2) },
 
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
     padding: s(11),
     backgroundColor: palette.white,
     borderWidth: StyleSheet.hairlineWidth,
@@ -340,6 +345,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.xl,
     ...shadows.card,
   },
+  optionGap: { marginTop: s(8) },
   optionActive: {
     backgroundColor: palette.goldTint,
     borderColor: palette.gold,
@@ -353,6 +359,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: palette.surfaceAlt,
     flexShrink: 0,
+    marginRight: s(12),
   },
   optionTileActive: { backgroundColor: palette.gold },
   optionLabel: {

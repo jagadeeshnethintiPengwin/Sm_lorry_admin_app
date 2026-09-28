@@ -136,6 +136,7 @@ const ConfirmDialogComponent: React.FC<ConfirmDialogProps> = ({
               fontSize={11}
               disabled={busy}
               onPress={onCancel}
+              style={styles.cancel}
             />
           ) : null}
           <Button
@@ -182,21 +183,22 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 
-  body: { padding: s(14), gap: s(12) },
+  body: { padding: s(14) },
   message: {
     ...font(10, '600', { color: palette.slate500 }),
     textAlign: 'center',
     lineHeight: s(15),
+    marginBottom: s(12),
   },
   // Separated from the message the same way the picker's footer is, so the
   // actions read as the decision rather than as more copy.
   actions: {
     flexDirection: 'row',
-    gap: s(8),
     paddingTop: s(12),
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.divider,
   },
+  cancel: { marginRight: s(8) },
 });
 
 export const ConfirmDialog = memo(ConfirmDialogComponent);

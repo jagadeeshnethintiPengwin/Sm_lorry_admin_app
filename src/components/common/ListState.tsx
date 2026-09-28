@@ -93,7 +93,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: s(46),
     paddingHorizontal: s(24),
-    gap: s(6),
   },
   well: {
     width: s(52),
@@ -105,24 +104,28 @@ const styles = StyleSheet.create({
     marginBottom: s(4),
   },
   wellError: { backgroundColor: palette.redTint },
-  title: font(12, '800', { color: palette.navy }),
+  title: { ...font(12, '800', { color: palette.navy }), marginTop: s(6) },
   body: {
     ...font(10, '500', { color: palette.slate500 }),
     textAlign: 'center',
     lineHeight: s(15),
+    marginTop: s(6),
   },
   retry: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
-    marginTop: s(10),
+    // Its own 10 plus the 6 the column used to put between rows.
+    marginTop: s(10) + s(6),
     paddingVertical: s(8),
     paddingHorizontal: s(14),
     borderRadius: radius.md,
     borderWidth: s(1.5),
     borderColor: palette.navy,
   },
-  retryText: font(9, '800', { color: palette.navy, letterSpacing: 1 }),
+  retryText: {
+    ...font(9, '800', { color: palette.navy, letterSpacing: 1 }),
+    marginLeft: s(6),
+  },
   pressed: { opacity: 0.8 },
 });
 

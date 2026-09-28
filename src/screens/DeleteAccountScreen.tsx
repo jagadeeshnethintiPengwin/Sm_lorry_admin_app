@@ -478,7 +478,6 @@ const styles = StyleSheet.create({
   warnCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(12),
     backgroundColor: palette.redTint,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.redSoft,
@@ -486,7 +485,7 @@ const styles = StyleSheet.create({
     padding: s(14),
     marginBottom: s(14),
   },
-  warnBody: { flex: 1 },
+  warnBody: { flex: 1, marginLeft: s(12) },
   warnTitle: font(13, '800', { color: palette.redDark }),
   warnText: {
     ...font(10, '600', { color: palette.red, lineHeight: 1.45 }),
@@ -500,11 +499,13 @@ const styles = StyleSheet.create({
   sectionHint: font(9, '600', { color: palette.slate400, letterSpacing: 0 }),
 
   listCard: { marginBottom: s(14) },
-  item: { flexDirection: 'row', alignItems: 'flex-start', gap: s(8) },
+  item: { flexDirection: 'row', alignItems: 'flex-start' },
   itemGap: { marginTop: s(8) },
+  // The Icon takes no style, so the spacing after it sits on the text.
   itemText: {
     ...font(10, '600', { color: palette.navy, lineHeight: 1.4 }),
     flex: 1,
+    marginLeft: s(8),
   },
 
   chips: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: s(6) },
@@ -540,7 +541,6 @@ const styles = StyleSheet.create({
   blocker: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: s(8),
     alignSelf: 'stretch',
     backgroundColor: palette.redTint,
     borderWidth: StyleSheet.hairlineWidth,
@@ -552,6 +552,7 @@ const styles = StyleSheet.create({
   blockerText: {
     ...font(10, '700', { color: palette.redDark, lineHeight: 1.45 }),
     flex: 1,
+    marginLeft: s(8),
   },
 
   codeCard: { alignItems: 'center' },
@@ -580,7 +581,6 @@ const styles = StyleSheet.create({
   failure: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: s(6),
     alignSelf: 'stretch',
     marginTop: s(8),
     marginBottom: s(4),
@@ -588,6 +588,7 @@ const styles = StyleSheet.create({
   failureText: {
     ...font(9, '700', { lineHeight: 1.3, color: palette.red }),
     flex: 1,
+    marginLeft: s(6),
   },
 
   resend: {
