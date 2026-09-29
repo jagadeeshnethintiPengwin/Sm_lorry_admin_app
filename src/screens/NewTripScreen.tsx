@@ -11,8 +11,10 @@ import {
   Content,
   CustomerPicker,
   DateField,
+  FleetPapers,
   Footer,
   Input,
+  PaperList,
   PlaceInput,
   Screen,
   Select,
@@ -42,6 +44,7 @@ import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
+import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'NewTrip'>;
 
@@ -150,16 +153,27 @@ export const NewTripScreen: React.FC = () => {
     ? vehicles.filter(v => norm(str(rec(v).type)) === norm(requestedType))
     : vehicles;
 
+  // Each candidate shows its papers with their Issued · Valid till dates in
+  // the picker, so a lapsed licence or policy is seen before it is chosen.
+  const now = new Date();
   const vehicleOptions = eligibleVehicles.map(v => ({
     label: `${str(rec(v).registrationNumber || rec(v).registration)} (${str(
       rec(v).type,
     )})`,
     value: str(rec(v).id),
+    detail: <PaperList papers={vehiclePapers(v, now)} chip="issues" />,
   }));
   const driverOptions = drivers.map(d => ({
     label: str(rec(rec(d).user).name || rec(d).name),
     value: str(rec(d).id),
+    detail: <PaperList papers={driverPapers(d, now)} />,
   }));
+  const chosenVehicle = vehicleId
+    ? vehicles.find(v => str(rec(v).id) === vehicleId) ?? null
+    : null;
+  const chosenDriver = driverId
+    ? drivers.find(d => str(rec(d).id) === driverId) ?? null
+    : null;
 
   /*
    * Pre-select the driver/vehicle handed in, once their roster has arrived and
@@ -709,6 +723,18 @@ export const NewTripScreen: React.FC = () => {
               </Text>
             </Pressable>
           ) : null}
+          {/* The chosen lorry's papers — creating the trip is refused while
+              any is unapproved, and an expired one is called out first. */}
+          {chosenVehicle ? (
+            <FleetPapers
+              of="vehicle"
+              record={chosenVehicle}
+              chip="issues"
+              alerts
+              reviewBlocks
+              style={styles.papersAfterVehicle}
+            />
+          ) : null}
           <Select
             label="Driver"
             options={driverOptions}
@@ -717,6 +743,15 @@ export const NewTripScreen: React.FC = () => {
             placeholder={drivers.length === 0 ? 'No driver free' : 'Assign later'}
             marginBottom={0}
           />
+          {chosenDriver ? (
+            <FleetPapers
+              of="driver"
+              record={chosenDriver}
+              alerts
+              reviewBlocks
+              style={styles.papersAfterDriver}
+            />
+          ) : null}
           {/*
             Asked only when this raises a trip: a pending booking has nothing
             to track yet, and Review Booking asks again when it is assigned.
@@ -814,6 +849,9 @@ const styles = StyleSheet.create({
   newTitle: font(11, '800', { color: palette.navy }),
 
   showAll: { alignSelf: 'flex-start', marginBottom: s(10) },
+  // Under the vehicle picker (which keeps its own 10 below), before the driver.
+  papersAfterVehicle: { marginTop: -s(2), marginBottom: s(12) },
+  papersAfterDriver: { marginTop: s(8) },
   tracking: { marginTop: s(12) },
   hint: {
     ...font(9, '400', { color: palette.slate500, lineHeight: 1.4 }),

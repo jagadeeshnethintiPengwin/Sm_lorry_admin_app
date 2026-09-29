@@ -15,6 +15,7 @@ import {
   type DateRange,
   Icon,
   ListState,
+  PaperList,
   Screen,
 } from '@components/index';
 import { gradients, palette } from '@theme/colors';
@@ -26,6 +27,7 @@ import type { RootStackParamList } from '@navigation/types';
 import { vehicleService } from '@services/fleet.service';
 import type { AdminVehicle } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { vehiclePapers, type KeyPaper } from '@utils/fleetPapers';
 
 /**
  * Screen 6 — Vehicles List.
@@ -33,9 +35,8 @@ import { useApi } from '@hooks/useApi';
  *   search bar (magnifier + QR) · In Trip / Available segmented control ·
  *   vehicle cards: gold or navy left rail, truck tile, registration +
  *   status pill, model line, driver chip or "No driver assigned", and the
- *   RC / INS / FIT / PUC document chips
+ *   RC / INS / FIT / PUC papers — each with its Issued · Valid till dates
  */
-type DocChip = { label: string; tone: 'navy' | 'gold' | 'red' };
 
 type VehicleRow = {
   id: string;
@@ -49,7 +50,8 @@ type VehicleRow = {
   tileColor: string;
   driver?: { initials: string; name: string };
   note?: { text: string; tone: 'red' | 'navy' };
-  docs?: DocChip[];
+  /** RC, INS, FIT and PUC with their dates, coloured by validity today. */
+  papers: KeyPaper[];
 };
 
 /**
@@ -60,11 +62,6 @@ type VehicleRow = {
  * while the dashboard beside it read the real ten. Everything below is derived
  * from the record rather than written down.
  */
-const DOC_TONE: Record<string, DocChip['tone']> = {
-  VALID: 'navy',
-  EXPIRING: 'gold',
-  EXPIRED: 'red',
-};
 
 /** `AP31XX1234` is stored unspaced; plates are read in groups. */
 const spacePlate = (plate: string): string =>
@@ -80,17 +77,13 @@ const initialsOf = (name: string): string =>
     .map(part => part[0]?.toUpperCase() ?? '')
     .join('');
 
-function toRow(vehicle: AdminVehicle): VehicleRow {
+function toRow(vehicle: AdminVehicle, now: Date): VehicleRow {
   const status = String(vehicle.status ?? '').toUpperCase();
   const inTrip = status === 'IN_TRIP';
   const maintenance = status === 'MAINTENANCE';
 
   const driverName =
     ((vehicle.driver as { user?: { name?: string } } | null)?.user?.name) ?? '';
-
-  const documents = Array.isArray(vehicle.documents)
-    ? (vehicle.documents as { kind?: string; health?: string }[])
-    : [];
 
   return {
     id: String(vehicle.id),
@@ -111,22 +104,16 @@ function toRow(vehicle: AdminVehicle): VehicleRow {
       ? { initials: initialsOf(driverName), name: driverName }
       : undefined,
     note: driverName ? undefined : { text: 'No driver assigned', tone: 'red' },
-    // A kind is what the chip says, so a record without one has nothing to
-    // draw — an empty chip is a stray coloured box, not information.
-    docs: documents
-      .filter(doc => doc.kind)
-      .map(doc => ({
-        label: String(doc.kind),
-        tone: DOC_TONE[String(doc.health ?? '').toUpperCase()] ?? 'navy',
-      })),
+    /*
+     * The four papers a truck runs on, with their dates — not a chip per
+     * stored `health`. That value is written when a paper is saved and never
+     * recomputed, so a policy filed as VALID last year stayed navy here long
+     * after it lapsed. The colour now comes from the expiry, today; photos and
+     * card backs carry no dates and are left to the vehicle's own screen.
+     */
+    papers: vehiclePapers(vehicle, now),
   };
 }
-
-const CHIP_TONE = {
-  navy: { bg: palette.navyTint, fg: palette.navy },
-  gold: { bg: palette.goldTint, fg: palette.goldText },
-  red: { bg: palette.redTint, fg: palette.redDark },
-};
 
 export const VehiclesScreen: React.FC = () => {
   const navigation =
@@ -153,7 +140,10 @@ export const VehiclesScreen: React.FC = () => {
     [range.from, range.to],
   );
 
-  const rows = useMemo(() => (data?.items ?? []).map(toRow), [data]);
+  const rows = useMemo(() => {
+    const now = new Date();
+    return (data?.items ?? []).map(vehicle => toRow(vehicle, now));
+  }, [data]);
 
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -336,33 +326,13 @@ export const VehiclesScreen: React.FC = () => {
                   </Text>
                 ) : null}
 
-                {vehicle.docs ? (
-                  <View
-                    style={[
-                      styles.docs,
-                      vehicle.docs.length > 0 && styles.docsFilled,
-                    ]}
-                  >
-                    {vehicle.docs.map(doc => (
-                      <View
-                        key={doc.label}
-                        style={[
-                          styles.docChip,
-                          { backgroundColor: CHIP_TONE[doc.tone].bg },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.docText,
-                            { color: CHIP_TONE[doc.tone].fg },
-                          ]}
-                        >
-                          {doc.label}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
+                {/* One row per paper; the chip only where one needs
+                    attention, so a truck in order reads as four green tags. */}
+                <PaperList
+                  papers={vehicle.papers}
+                  chip="issues"
+                  style={styles.docs}
+                />
               </View>
             </View>
           </Card>
@@ -534,28 +504,5 @@ const styles = StyleSheet.create({
   noteRed: { ...font(9, '700', { color: palette.red }), marginTop: s(4) },
   noteNavy: { ...font(9, '700', { color: palette.navy }), marginTop: s(4) },
 
-  /*
-   * Wraps, because the number of chips is not fixed.
-   *
-   * Four papers (RC, INS, FIT, PUC) fit on one line, which is all the mock
-   * ever had. A truck a driver registered also carries its onboarding photos,
-   * so the row can reach seven chips — and without wrapping the extras ran off
-   * the edge of the card.
-   */
-  docs: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginTop: s(6),
-  },
-  // Takes back the last line's and last column's chip margins, so chips wrap
-  // exactly where `gap` wrapped them; an empty row has none to take.
-  docsFilled: { marginBottom: -s(3), marginRight: -s(3) },
-  docChip: {
-    paddingVertical: s(1),
-    paddingHorizontal: s(5),
-    borderRadius: s(5),
-    marginRight: s(3),
-    marginBottom: s(3),
-  },
-  docText: font(7, '800'),
+  docs: { marginTop: s(6) },
 });

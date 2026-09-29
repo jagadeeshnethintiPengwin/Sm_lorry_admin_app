@@ -16,6 +16,7 @@ import {
   type DateRange,
   Icon,
   ListState,
+  PaperList,
   Screen,
 } from '@components/index';
 import { gradients, palette } from '@theme/colors';
@@ -27,13 +28,15 @@ import type { RootStackParamList } from '@navigation/types';
 import { driverService, vehicleService } from '@services/fleet.service';
 import type { AdminDriver } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { driverPapers, type KeyPaper } from '@utils/fleetPapers';
 
 /**
  * Screen 10 — Drivers List.
  *
  *   search · Online / On Trip / Offline segmented control · driver cards with
- *   a gradient avatar, presence dot, on-time score, vehicle line and an
- *   ONLINE / OFFLINE pill (or an Assign button when no vehicle) · gold FAB
+ *   a gradient avatar, presence dot, on-time score, the licence's Issued ·
+ *   Valid till with its validity chip, vehicle line and an ONLINE / OFFLINE
+ *   pill (or an Assign button when no vehicle) · gold FAB
  */
 type Tab = 'online' | 'on_trip' | 'offline';
 
@@ -50,6 +53,8 @@ type DriverRow = {
   vehicle?: string;
   onTrip: boolean;
   rail?: boolean;
+  /** The driving licence — its dates and how long it has left, read today. */
+  licence: KeyPaper[];
   tabs: Tab[];
 };
 
@@ -75,7 +80,7 @@ const AVATAR: Record<string, readonly string[]> = {
   OFFLINE: gradients.red,
 };
 
-function toRow(driver: AdminDriver): DriverRow {
+function toRow(driver: AdminDriver, now: Date): DriverRow {
   const status = String(driver.status ?? '').toUpperCase();
   const onTrip = status === 'ON_TRIP';
   const online = status === 'ONLINE' || onTrip;
@@ -86,6 +91,10 @@ function toRow(driver: AdminDriver): DriverRow {
   const vehicle = driver.vehicle as { registration?: string } | null;
   const rating = Number(driver.rating ?? 0);
   const trips = Number(driver.totalTrips ?? 0);
+
+  // The DL document's dates, or the driver's own `licenceValid` for a licence
+  // filed before dates were asked for.
+  const licence = driverPapers(driver, now);
 
   return {
     id: String(driver.id),
@@ -106,6 +115,10 @@ function toRow(driver: AdminDriver): DriverRow {
       ? `${vehicle.registration}${onTrip ? ' · IN TRIP' : ''}`
       : undefined,
     onTrip,
+    // A lapsed licence puts the red rail on the card, so it stands out in a
+    // scroll of drivers before anyone reads a date.
+    rail: licence.some(paper => paper.validity?.tone === 'bad'),
+    licence,
     tabs: onTrip ? ['online', 'on_trip'] : online ? ['online'] : ['offline'],
   };
 }
@@ -123,7 +136,10 @@ export const DriversScreen: React.FC = () => {
     [range.from, range.to],
   );
 
-  const rows = useMemo(() => (data?.items ?? []).map(toRow), [data]);
+  const rows = useMemo(() => {
+    const now = new Date();
+    return (data?.items ?? []).map(driver => toRow(driver, now));
+  }, [data]);
 
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -322,6 +338,8 @@ export const DriversScreen: React.FC = () => {
                   {driver.meta}
                 </Text>
 
+                <PaperList papers={driver.licence} style={styles.licence} />
+
                 <View style={styles.footer}>
                   {driver.vehicle ? (
                     <View style={styles.vehicleRow}>
@@ -513,6 +531,7 @@ const styles = StyleSheet.create({
     ...font(9, '600', { color: palette.slate500 }),
     marginTop: s(2),
   },
+  licence: { marginTop: s(5) },
   footer: {
     flexDirection: 'row',
     justifyContent: 'space-between',

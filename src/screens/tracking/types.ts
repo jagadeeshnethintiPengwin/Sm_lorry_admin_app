@@ -40,6 +40,12 @@ export type TrackerDevice = {
   vehicleStatus: string | null;
   /** False when the plate matches no vehicle in the fleet. */
   matched: boolean;
+  /**
+   * The trip on this lorry now (scheduled or on the road, not yet delivered)
+   * — its planned road is drawn under the unit. Null when idle; absent from
+   * an older server.
+   */
+  trip?: { id: string; reference: string; status: string } | null;
 };
 
 export type TrackersResponse = {

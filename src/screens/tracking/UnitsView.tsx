@@ -5,6 +5,8 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { Card, Icon, ListState } from '@components/index';
 import type { FleetVehicle, MapLine, MapPin } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
+import { RouteLegend } from '@components/common/TwoToneRoute';
+import { useRouteSplit } from '@hooks/useTripRoute';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -18,10 +20,12 @@ import {
   unitTone,
   type PillKind,
 } from '@utils/liveFleet';
+import { formatKm } from '@utils/distance';
 
 import {
   UNIT_FILTERS,
   UNIT_TRAIL_COLOUR,
+  UNIT_TRAIL_FAINT,
   dayLabel,
   dayOf,
   istToday,
@@ -31,7 +35,7 @@ import {
   unitSpeed,
   type UnitFilter,
 } from './helpers';
-import { useAreaName } from './hooks';
+import { useAreaName, useTripTracking } from './hooks';
 import { trackingApi } from './trackingApi';
 import { NoMatch } from './TripsView';
 import type { TrackerDevice, TrackerTrail, TrackersResponse } from './types';
@@ -50,6 +54,10 @@ import type { TrackingContext, TrackingViewModel } from './viewModel';
  * Live Tracking → GPS units: every box on the tracking account, whether or not
  * its lorry is on a trip, and — for the one picked — the day's recorded path
  * with its stops, for today or any past day. The web panel's `GpsUnits`.
+ *
+ * A picked unit whose lorry is on a trip also shows that trip the way "On the
+ * road" does: the planned road in two colours (dark blue driven, yellow to go) with
+ * its covered / remaining / total legend, and a chip that opens the trip.
  */
 
 /** The units report about once a minute; half that keeps the list honest. */
@@ -152,6 +160,47 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
   const trail = trailState?.key === trailKey ? trailState.trail : null;
   const trailLoading = trailKey !== null && trailState?.key !== trailKey;
 
+  /*
+   * The trip on the picked lorry, if any: its planned road (read once) cut at
+   * its route marker, and its distances — the trip's own tracking, re-read at
+   * the unit list's pace while the unit is picked and this view is on show.
+   */
+  const unitTrip = selected?.trip ?? null;
+  const unitTripId = unitTrip?.id ?? null;
+  const unitTracking = useTripTracking(active ? unitTripId : null, POLL_MS);
+  const { split: tripSplit } = useRouteSplit(unitTripId, unitTracking.progress);
+  const tripRoute = unitTripId ? (tripSplit ?? null) : null;
+  const onTripLine = tripRoute !== null;
+  const tripPath = tripRoute?.path ?? null;
+  const tripEnds = useMemo<LatLng[]>(
+    () => (tripPath ? [tripPath[0], tripPath[tripPath.length - 1]] : []),
+    [tripPath],
+  );
+  /*
+   * The trip road's bounding box as two corners — enough to frame all of it
+   * (a road can bulge well past the line between its ends) without handing
+   * the map every vertex of a 600 km route.
+   */
+  const tripBounds = useMemo<LatLng[]>(() => {
+    if (!tripPath || tripPath.length < 2) {
+      return [];
+    }
+    let south = Infinity;
+    let west = Infinity;
+    let north = -Infinity;
+    let east = -Infinity;
+    tripPath.forEach(p => {
+      south = Math.min(south, p.latitude);
+      north = Math.max(north, p.latitude);
+      west = Math.min(west, p.longitude);
+      east = Math.max(east, p.longitude);
+    });
+    return [
+      { latitude: south, longitude: west },
+      { latitude: north, longitude: east },
+    ];
+  }, [tripPath]);
+
   const markers = useMemo<FleetVehicle[]>(
     () =>
       visible.map(d => ({
@@ -173,17 +222,37 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
   const lines = useMemo<MapLine[]>(
     () =>
       trailPath.length > 1
-        ? [{ id: `trail:${trailKey}`, coordinates: trailPath, color: UNIT_TRAIL_COLOUR, width: 3.5 }]
+        ? [
+            {
+              id: `trail:${trailKey}`,
+              coordinates: trailPath,
+              // Under a trip's road the day's trail steps back — thin and
+              // see-through — so the two colours stay the line to read.
+              color: onTripLine ? UNIT_TRAIL_FAINT : UNIT_TRAIL_COLOUR,
+              width: onTripLine ? 2.5 : 3.5,
+            },
+          ]
         : [],
-    [trailPath, trailKey],
+    [trailPath, trailKey, onTripLine],
   );
   const pins = useMemo<MapPin[]>(() => {
-    if (!trail || !trailPath.length) {
-      return [];
+    const list: MapPin[] = [];
+    // The trip's two ends, green and red, as every trip map pins them.
+    if (tripEnds.length === 2) {
+      list.push(
+        { id: `pickup:${unitTripId}`, position: tripEnds[0], kind: 'pickup' },
+        { id: `drop:${unitTripId}`, position: tripEnds[1], kind: 'drop' },
+      );
     }
-    const list: MapPin[] = [
-      { id: `start:${trailKey}`, position: trailPath[0], kind: 'trailStart', color: UNIT_TRAIL_COLOUR },
-    ];
+    if (!trail || !trailPath.length) {
+      return list;
+    }
+    list.push({
+      id: `start:${trailKey}`,
+      position: trailPath[0],
+      kind: 'trailStart',
+      color: UNIT_TRAIL_COLOUR,
+    });
     // Today the puck marks where it is now; a past day needs its own end.
     if (day !== today && trailPath.length > 1) {
       list.push({
@@ -202,15 +271,22 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       });
     });
     return list;
-  }, [trail, trailPath, trailKey, day, today]);
+  }, [trail, trailPath, trailKey, day, today, tripEnds, unitTripId]);
 
   /*
    * Frame the units on show; once one is picked and its day has loaded, frame
-   * that day's path instead — the thing the office picked it to look at.
+   * that day's path instead — the thing the office picked it to look at. A
+   * unit on a trip frames the day's path and the whole trip road together,
+   * as soon as the road is in (and again once the day's path joins it).
    */
+  const hasTrail = Boolean(trail) && trailPath.length > 1;
+  const onTripFrame = selected !== null && tripBounds.length === 2;
   const fitKey = useMemo(() => {
     if (selected) {
-      return trail && trailPath.length > 1 ? `units:trail:${trailKey}` : null;
+      if (onTripFrame) {
+        return `units:trip:${unitTripId}:${trailKey}:${hasTrail ? 'trail' : 'road'}`;
+      }
+      return hasTrail ? `units:trail:${trailKey}` : null;
     }
     if (!markers.length) {
       return null;
@@ -220,7 +296,16 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       .map(m => m.id)
       .sort()
       .join('|')}`;
-  }, [selected, trail, trailPath.length, trailKey, markers]);
+  }, [selected, onTripFrame, unitTripId, hasTrail, trailKey, markers]);
+  const fitCoordinates = useMemo<LatLng[] | undefined>(() => {
+    if (!selected) {
+      return undefined;
+    }
+    if (onTripFrame) {
+      return [...trailPath, ...tripBounds];
+    }
+    return trailPath.length > 1 ? trailPath : undefined;
+  }, [selected, onTripFrame, trailPath, tripBounds]);
 
   const select = useCallback(
     (device: TrackerDevice, fromList: boolean) => {
@@ -260,10 +345,11 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
     live: !data ? 'loading' : loadError ? 'offline' : 'live',
     markers,
     lines,
+    route: tripRoute,
     pins,
     fitKey,
-    fitCoordinates: selected && trailPath.length > 1 ? trailPath : undefined,
-    allCoordinates: [...markers.map(m => m.position), ...trailPath],
+    fitCoordinates,
+    allCoordinates: [...markers.map(m => m.position), ...trailPath, ...tripBounds],
     selectedId: selected?.registration ?? null,
     onSelectMarker: id => {
       const device = devices.find(d => d.registration === id);
@@ -272,7 +358,13 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       }
     },
 
-    topExtras: selected ? null : (
+    // A picked unit on a trip: the trip's covered / remaining / total legend
+    // floats under the bar, as on "On the road".
+    topExtras: selected ? (
+      tripRoute && unitTracking.distance ? (
+        <RouteLegend distance={unitTracking.distance} style={styles.routeLegend} />
+      ) : null
+    ) : (
       <>
         <SearchField
           value={query}
@@ -361,6 +453,12 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
         trailLoading={trailLoading}
         history={data?.history !== false}
         onStops={() => setSnap('half')}
+        trip={unitTrip}
+        onTrip={
+          unitTrip
+            ? () => navigation.navigate('TripDetails', { tripId: unitTrip.id })
+            : undefined
+        }
         onVehicle={
           selected.vehicleId
             ? () => navigation.navigate('VehicleDetails', { vehicleId: selected.vehicleId as string })
@@ -422,7 +520,8 @@ const UnitCard: React.FC<{ device: TrackerDevice; selected: boolean; onPress: ()
       device.motion !== 'moving' && device.stoppedForSec != null
         ? `stood ${describeDuration(device.stoppedForSec)}`
         : null,
-      `${device.todayKm} km today`,
+      // The unit's own odometer for the day — not a trip's distance.
+      `${formatKm(device.todayKm)} today`,
       device.stale
         ? `silent ${describeDuration(device.ageSec)}`
         : `${describeDuration(device.ageSec)} ago`,
@@ -466,10 +565,27 @@ const SelectedUnitCard: React.FC<{
   trailLoading: boolean;
   history: boolean;
   onStops: () => void;
+  /** The trip on this lorry now — a chip that opens it. */
+  trip?: TrackerDevice['trip'];
+  onTrip?: () => void;
   onVehicle?: () => void;
   onClose: () => void;
 }> = memo(
-  ({ device, area, day, today, onDay, trail, trailLoading, history, onStops, onVehicle, onClose }) => {
+  ({
+    device,
+    area,
+    day,
+    today,
+    onDay,
+    trail,
+    trailLoading,
+    history,
+    onStops,
+    trip,
+    onTrip,
+    onVehicle,
+    onClose,
+  }) => {
     const [picking, setPicking] = useState(false);
     const speed = unitSpeed(device);
     const yesterday = shiftDay(today, -1);
@@ -495,6 +611,21 @@ const SelectedUnitCard: React.FC<{
             <Icon name="x" size={14} color={palette.slate500} />
           </Pressable>
         </View>
+
+        {trip && onTrip ? (
+          <Pressable
+            onPress={onTrip}
+            hitSlop={s(6)}
+            accessibilityRole="button"
+            accessibilityLabel={`On trip ${trip.reference}. Open the trip`}
+            style={({ pressed }) => [styles.tripChip, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.tripChipText} numberOfLines={1}>
+              {`On trip ${trip.reference}`}
+            </Text>
+            <Icon name="chevron-right" size={11} color={GREEN_TEXT} />
+          </Pressable>
+        ) : null}
 
         <View style={styles.selArea}>
           <Icon name="map-pin" size={11} color={palette.gold} />
@@ -577,7 +708,7 @@ const SelectedUnitCard: React.FC<{
         ) : trail && points.length > 0 ? (
           <>
             <View style={styles.stats}>
-              <Stat label="DISTANCE" value={`${trail.distanceKm} km`} />
+              <Stat label="DISTANCE" value={formatKm(trail.distanceKm)} />
               <Stat label="MOVING" value={describeDuration(trail.movingMinutes * 60)} />
               <Stat label="TOP SPEED" value={`${trail.maxSpeedKmph} km/h`} />
             </View>
@@ -667,6 +798,23 @@ const StopsSection: React.FC<{
 
 const styles = StyleSheet.create({
   chipRow: { marginTop: s(8) },
+  routeLegend: { marginHorizontal: s(12) },
+  pressed: { opacity: 0.8 },
+  tripChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: s(6),
+    paddingVertical: s(3),
+    paddingLeft: s(8),
+    paddingRight: s(5),
+    borderRadius: radius.full,
+    backgroundColor: palette.greenTint,
+  },
+  tripChipText: {
+    ...font(9, '800', { color: GREEN_TEXT, letterSpacing: 0.2 }),
+    marginRight: s(2),
+  },
 
   summary: {
     flexDirection: 'row',

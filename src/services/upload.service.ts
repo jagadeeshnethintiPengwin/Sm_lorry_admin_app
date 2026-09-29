@@ -29,6 +29,15 @@ export type Uploadable = {
   type: string;
 };
 
+export type UploadOptions = {
+  /**
+   * How much of the file has gone up, 0–1. React Native's XHR reports upload
+   * progress, so a 4 MB scan on a slow connection shows a bar that moves
+   * rather than a spinner that might have stalled.
+   */
+  onProgress?: (fraction: number) => void;
+};
+
 export const uploadService = {
   /**
    * `POST /uploads` — stores one file and answers with its URL.
@@ -45,7 +54,8 @@ export const uploadService = {
    * would arrive as a body the server cannot parse and a "no file received"
    * that names nothing.
    */
-  async upload(file: Uploadable): Promise<UploadedFile> {
+  async upload(file: Uploadable, options?: UploadOptions): Promise<UploadedFile> {
+    const onProgress = options?.onProgress;
     /*
      * Built fresh for every send. A `FormData`'s file parts are consumed once
      * it has been posted, so a retry needs its own — and a retry is exactly
@@ -74,6 +84,16 @@ export const uploadService = {
         headers: { 'Content-Type': undefined },
         // A scan over a patchy office connection needs longer than a JSON call.
         timeout: 60_000,
+        onUploadProgress: onProgress
+          ? event => {
+              const fraction =
+                event.progress ??
+                (event.total ? event.loaded / event.total : undefined);
+              if (fraction !== undefined && Number.isFinite(fraction)) {
+                onProgress(Math.min(1, Math.max(0, fraction)));
+              }
+            }
+          : undefined,
       });
     };
 

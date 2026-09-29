@@ -10,7 +10,11 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import {
+  useIsFocused,
+  useNavigation,
+  useRoute,
+} from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -24,6 +28,7 @@ import {
   Content,
   CustomerCard,
   DriverGeoMap,
+  FleetPapers,
   Footer,
   HaltUpdates,
   Icon,
@@ -52,7 +57,9 @@ import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import type { RootStackParamList } from '@navigation/types';
 import {
   documentService,
+  driverService,
   tripService,
+  vehicleService,
   type AdminDocument,
   type Halt,
   type TrackingSource,
@@ -67,7 +74,12 @@ import {
 } from '@services/tripReport.service';
 import { directionsService, type RoadRoute } from '@services/directions.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
+import { arrivalLabel, distanceOf, kmProgress } from '@utils/distance';
 import { useApi } from '@hooks/useApi';
+import { useRouteSplit } from '@hooks/useTripRoute';
+
+/** How often a trip on the road is re-read while this screen is on show. */
+const IN_TRANSIT_REFRESH_MS = 30_000;
 
 /**
  * Screen 19 — Trip Details.
@@ -76,6 +88,8 @@ import { useApi } from '@hooks/useApi';
  *   DRIVER & VEHICLE card with a dashed divider and GPS freshness, and the
  *   LIVE TRACKING row (Edit while the trip is on the road) ·
  *   CUSTOMER card (the full record, call / WhatsApp, Full details) ·
+ *   DRIVER & VEHICLE PAPERS — the licence and RC / INS / FIT / PUC with
+ *   Issued · Valid till, each half opening its record ·
  *   DOCUMENTS · 5 as a 2-up grid · Timeline / Track Live footer
  */
 /** A pending decision or outcome shown by the dialog at the foot of the screen. */
@@ -245,6 +259,26 @@ export const TripDetailsScreen: React.FC = () => {
   const vehicleType: string = trip?.vehicle?.type ?? '';
 
   /*
+   * The pair's papers, read from their own records.
+   *
+   * The trip joins the vehicle's columns and the driver's name and number —
+   * no documents — so the licence and the truck's RC / INS / FIT / PUC, with
+   * their dates, come from `/drivers/:id` and `/vehicles/:id`.
+   */
+  const tripDriverId = String(trip?.driverId ?? trip?.driver?.id ?? '');
+  const tripVehicleId = String(trip?.vehicleId ?? trip?.vehicle?.id ?? '');
+  const driverRecord = useApi(
+    () =>
+      tripDriverId ? driverService.get(tripDriverId) : Promise.resolve(null),
+    [tripDriverId],
+  );
+  const vehicleRecord = useApi(
+    () =>
+      tripVehicleId ? vehicleService.get(tripVehicleId) : Promise.resolve(null),
+    [tripVehicleId],
+  );
+
+  /*
    * The lorry and its driver on one map.
    *
    * The live fix comes from the fleet board; while the trip runs both sit at
@@ -306,8 +340,36 @@ export const TripDetailsScreen: React.FC = () => {
     [booking?.dropLat, booking?.dropLng],
   );
   /*
+   * Where the lorry stopped for too long along the way — the same halt log the
+   * Live Track screen shows, so a delivered trip still carries its stops. The
+   * tracking endpoint rolls consecutive still fixes into halts; absent or empty
+   * means the section self-hides.
+   */
+  const trackingApi = useApi(() => tripService.tracking(tripId), [tripId]);
+  const halts: Halt[] = useMemo(
+    () =>
+      Array.isArray(trackingApi.data?.halts) ? trackingApi.data.halts : [],
+    [trackingApi.data],
+  );
+
+  /*
+   * The trip's planned road in two colours — dark blue where the lorry has been,
+   * navy where it still has to go. The road is read once per trip; the split
+   * comes from the tracking read (snapped to the lorry's fix), else the trip
+   * record's own marker (by distance covered). `null` = the trip has no stored
+   * road, and the map keeps the directions line below.
+   */
+  const { split: routeSplit } = useRouteSplit(
+    tripId,
+    trackingApi.data?.routeProgress,
+    trip?.routeProgress,
+  );
+  const needRoad = routeSplit === null;
+
+  /*
    * The real road between pickup and drop, so the line follows the carriageway
-   * rather than cutting across country as a straight pickup→drop segment.
+   * rather than cutting across country as a straight pickup→drop segment —
+   * for a trip with no stored planned road (looked up only then).
    *
    * Fetched once per leg — the route between two fixed addresses does not change
    * while the lorry drives it — by keying the effect on the two endpoints as
@@ -324,7 +386,7 @@ export const TripDetailsScreen: React.FC = () => {
     : '';
 
   useEffect(() => {
-    if (!pickupKey || !dropKey) {
+    if (!needRoad || !pickupKey || !dropKey) {
       setRoad(null);
       return;
     }
@@ -347,7 +409,7 @@ export const TripDetailsScreen: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [pickupKey, dropKey]);
+  }, [needRoad, pickupKey, dropKey]);
   // The whole Customer row plus its `user { name, mobile }` — the card reads it.
   const customer = booking?.customer;
   // The name as the customer is known, without the placeholder — for sentences.
@@ -392,19 +454,6 @@ export const TripDetailsScreen: React.FC = () => {
    * estimate — so a locked-down finance surface never blocks the download.
    */
   const finance = useApi<TripFinance>(() => tripService.finance(tripId), [tripId]);
-
-  /*
-   * Where the lorry stopped for too long along the way — the same halt log the
-   * Live Track screen shows, so a delivered trip still carries its stops. The
-   * tracking endpoint rolls consecutive still fixes into halts; absent or empty
-   * means the section self-hides.
-   */
-  const trackingApi = useApi(() => tripService.tracking(tripId), [tripId]);
-  const halts: Halt[] = useMemo(
-    () =>
-      Array.isArray(trackingApi.data?.halts) ? trackingApi.data.halts : [],
-    [trackingApi.data],
-  );
 
   /*
    * Papers asked for on this trip — of the customer by the office or the
@@ -505,10 +554,35 @@ export const TripDetailsScreen: React.FC = () => {
     }
   }, []);
 
-  const distanceKm = Number(trip?.distanceKm ?? 0);
-  const coveredKm = Number(trip?.coveredKm ?? 0);
-  const progress =
-    distanceKm > 0 ? Math.min(100, Math.round((coveredKm / distanceKm) * 100)) : 0;
+  /*
+   * Planned, covered, percent and ETA as the server worked them out, rather
+   * than a percent rounded here from two flat fields that could disagree with
+   * the Track Live screen for the same trip.
+   */
+  const dist = useMemo(() => distanceOf(trip), [trip]);
+  const arrival = arrivalLabel(dist);
+
+  /*
+   * A trip on the road keeps moving while this screen is open. `useApi` only
+   * re-reads on focus, so the kilometres, the halts and the map's fix stood
+   * still for as long as the office watched; re-read them every half minute
+   * while the trip is in transit and the screen is on show.
+   */
+  const isFocused = useIsFocused();
+  const inTransit = trip?.status === 'IN_TRANSIT';
+  const refetchTracking = trackingApi.refetch;
+  const refetchLive = live.refetch;
+  useEffect(() => {
+    if (!isFocused || !inTransit) {
+      return;
+    }
+    const timer = setInterval(() => {
+      refetch();
+      refetchTracking();
+      refetchLive();
+    }, IN_TRANSIT_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [isFocused, inTransit, refetch, refetchTracking, refetchLive]);
 
   /** `RK` from `Ramesh Kumar`, for the avatar. */
   const initialsOf = (name: string) =>
@@ -542,6 +616,18 @@ export const TripDetailsScreen: React.FC = () => {
     () => navigation.navigate('UpdateTripStatus', { tripId }),
     [navigation, tripId],
   );
+
+  const openDriverRecord = useCallback(() => {
+    if (tripDriverId) {
+      navigation.navigate('DriverDetails', { driverId: tripDriverId });
+    }
+  }, [navigation, tripDriverId]);
+
+  const openVehicleRecord = useCallback(() => {
+    if (tripVehicleId) {
+      navigation.navigate('VehicleDetails', { vehicleId: tripVehicleId });
+    }
+  }, [navigation, tripVehicleId]);
 
   const openRequestDocuments = useCallback(
     () =>
@@ -851,9 +937,11 @@ export const TripDetailsScreen: React.FC = () => {
           because nothing was ever requested — the invented trip rendered
           instantly and always.
         */}
+        {/* A failed background re-read keeps the last good one on screen; the
+            next half-minute read tries again. */}
         <ListState
           loading={loading}
-          error={error}
+          error={trip ? null : error}
           empty={!loading && !error && !trip}
           what="trip"
           emptyIcon="truck"
@@ -912,16 +1000,8 @@ export const TripDetailsScreen: React.FC = () => {
 
             <View style={styles.progressBlock}>
               <View style={styles.progressHead}>
-                <Text style={styles.progressText}>
-                  {Math.round(coveredKm)} / {Math.round(distanceKm)} KM
-                </Text>
-                {/*
-                  No ETA. It read `21% · ETA 2:45 PM` on every trip, and there
-                  is nothing behind it — the API reports distance covered, not
-                  a predicted arrival, so an invented time is the one number an
-                  operator would relay to a waiting customer.
-                */}
-                <Text style={styles.progressText}>{progress}%</Text>
+                <Text style={styles.progressText}>{kmProgress(dist)}</Text>
+                <Text style={styles.progressText}>{dist.percent}%</Text>
               </View>
               <View style={styles.track}>
                 <LinearGradient
@@ -929,9 +1009,15 @@ export const TripDetailsScreen: React.FC = () => {
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 0 }}
                   /* The rail was a fixed width, so every trip looked 21% run. */
-                  style={[styles.fill, { width: `${progress}%` }]}
+                  style={[styles.fill, { width: `${dist.percent}%` }]}
                 />
               </View>
+              {/*
+                The ETA once read `ETA 2:45 PM` on every trip with nothing
+                behind it. It is the server's now, from the lorry's recent
+                pace, and shown only while the load is still on its way.
+              */}
+              {arrival ? <Text style={styles.heroEta}>{arrival}</Text> : null}
             </View>
           </View>
         </LinearGradient>
@@ -1160,6 +1246,85 @@ export const TripDetailsScreen: React.FC = () => {
           bookedFor={bookedForOf(booking)}
         />
 
+        {/* Driver & vehicle papers — the licence, and the truck's RC / INS /
+            FIT / PUC, each with Issued · Valid till and how long it has left,
+            read today. Either half opens that record, where every paper is
+            reviewed in full. */}
+        {tripDriverId || tripVehicleId ? (
+          <>
+            <Text style={[styles.section, styles.sectionGap]}>
+              DRIVER &amp; VEHICLE PAPERS
+            </Text>
+            <Card padding={11} marginBottom={0}>
+              {tripDriverId ? (
+                <Pressable
+                  onPress={openDriverRecord}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${driverName}'s record`}
+                  style={({ pressed }) => [pressed && styles.pressed]}
+                >
+                  <View style={styles.papersHead}>
+                    <Icon name="id-card" size={13} color={palette.gold} />
+                    <Text style={styles.papersName} numberOfLines={1}>
+                      {driverName}
+                    </Text>
+                    <Icon name="chevron-right" size={14} color={palette.slate400} />
+                  </View>
+                  {driverRecord.data ? (
+                    <FleetPapers
+                      of="driver"
+                      record={driverRecord.data}
+                      alerts
+                      style={styles.papersBody}
+                    />
+                  ) : (
+                    <Text style={styles.papersState}>
+                      {driverRecord.error
+                        ? 'Could not load the licence — tap to open the driver.'
+                        : 'Loading the licence…'}
+                    </Text>
+                  )}
+                </Pressable>
+              ) : null}
+
+              {tripVehicleId ? (
+                <Pressable
+                  onPress={openVehicleRecord}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open vehicle ${registration}`}
+                  style={({ pressed }) => [
+                    tripDriverId ? styles.papersSplit : null,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.papersHead}>
+                    <Icon name="truck" size={13} color={palette.gold} />
+                    <Text style={styles.papersName} numberOfLines={1}>
+                      {registration}
+                    </Text>
+                    <Icon name="chevron-right" size={14} color={palette.slate400} />
+                  </View>
+                  {vehicleRecord.data ? (
+                    <FleetPapers
+                      of="vehicle"
+                      record={vehicleRecord.data}
+                      chip="issues"
+                      alerts
+                      style={styles.papersBody}
+                    />
+                  ) : (
+                    <Text style={styles.papersState}>
+                      {vehicleRecord.error
+                        ? 'Could not load the papers — tap to open the vehicle.'
+                        : 'Loading the papers…'}
+                    </Text>
+                  )}
+                </Pressable>
+              ) : null}
+            </Card>
+          </>
+        ) : null}
+
         {/* Geo location — the whole journey on one map: the pickup→drop line,
             a pin at each end, a pause pin at every halt, and the lorry with its
             driver where it last reported. When the booking has no pickup/drop
@@ -1172,6 +1337,8 @@ export const TripDetailsScreen: React.FC = () => {
           pickup={pickupCoord}
           drop={dropCoord}
           routeCoordinates={road?.path}
+          route={routeSplit}
+          distance={dist}
           halts={halts}
           height={s(200)}
           onPress={() => setFullMap(true)}
@@ -1741,6 +1908,8 @@ export const TripDetailsScreen: React.FC = () => {
             pickup={pickupCoord}
             drop={dropCoord}
             routeCoordinates={road?.path}
+            route={routeSplit}
+            distance={dist}
             halts={halts}
             style={styles.fullMap}
           />
@@ -1826,6 +1995,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   fill: { height: '100%', width: '21%', borderRadius: s(3) },
+  heroEta: { ...font(9.5, '800', { color: palette.gold }), marginTop: s(6) },
 
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
@@ -1924,6 +2094,28 @@ const styles = StyleSheet.create({
     marginLeft: s(6),
   },
   reassignBtn: { marginTop: s(10) },
+
+  /* DRIVER & VEHICLE PAPERS — a head per party, its papers under it. */
+  papersHead: { flexDirection: 'row', alignItems: 'center' },
+  papersName: {
+    ...font(11, '800', { color: palette.navy }),
+    flex: 1,
+    minWidth: 0,
+    marginHorizontal: s(6),
+  },
+  papersBody: { marginTop: s(7) },
+  papersState: {
+    ...font(9, '500', { color: palette.slate500, lineHeight: 1.4 }),
+    marginTop: s(6),
+  },
+  // The vehicle half, under the driver's, behind the card's dashed rule.
+  papersSplit: {
+    marginTop: s(10),
+    paddingTop: s(10),
+    borderTopWidth: s(1),
+    borderTopColor: palette.gray200,
+    borderStyle: 'dashed',
+  },
   /* The completion card's heading row — icon beside the state it reports. */
   approveHead: { flexDirection: 'row', alignItems: 'center' },
   // The customer's confirmation under an approved trip's heading.

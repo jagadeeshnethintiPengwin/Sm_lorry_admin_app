@@ -9,6 +9,7 @@ import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import { MOTION_TEXT, clockTime, motionTone, speedSuffix, type Motion, type PillKind } from '@utils/liveFleet';
+import { formatKm } from '@utils/distance';
 
 import {
   REPLAY_SPEEDS,
@@ -478,7 +479,7 @@ const ReplayRow: React.FC<{
           }`}
           kind={motionTone(motion) as PillKind}
         />
-        <Text style={styles.rowKm}>{`${vehicle.distanceKm} km`}</Text>
+        <Text style={styles.rowKm}>{formatKm(vehicle.distanceKm)}</Text>
       </View>
       {pos?.point.place ? (
         <Text style={styles.rowPlace} numberOfLines={1}>

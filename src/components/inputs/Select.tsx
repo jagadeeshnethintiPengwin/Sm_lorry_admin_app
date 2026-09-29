@@ -31,7 +31,16 @@ import { hp, s, wp } from '@theme/metrics';
  * RN has no native inline picker, so the control keeps the exact closed-state
  * appearance and opens an action-sheet styled to match the app.
  */
-export type SelectOption = { label: string; value: string };
+export type SelectOption = {
+  label: string;
+  value: string;
+  /**
+   * Drawn under the label inside the picker only — never in the closed field.
+   * The assign pickers put each driver's or truck's papers here, with their
+   * dates, so the choice is made with them in view.
+   */
+  detail?: React.ReactNode;
+};
 
 export type SelectProps = {
   label?: string;
@@ -192,6 +201,7 @@ const SelectComponent: React.FC<SelectProps> = ({
                   accessibilityState={{ selected: isActive }}
                   style={({ pressed }) => [
                     styles.option,
+                    option.detail ? styles.optionTall : null,
                     index > 0 ? styles.optionGap : null,
                     isActive ? styles.optionActive : null,
                     pressed ? styles.optionPressed : null,
@@ -211,12 +221,24 @@ const SelectComponent: React.FC<SelectProps> = ({
                     />
                   </View>
 
-                  <Text
-                    style={isActive ? styles.optionLabelOn : styles.optionLabel}
-                    numberOfLines={2}
-                  >
-                    {option.label}
-                  </Text>
+                  {option.detail ? (
+                    <View style={styles.optionBody}>
+                      <Text
+                        style={isActive ? styles.optionTextOn : styles.optionText}
+                        numberOfLines={2}
+                      >
+                        {option.label}
+                      </Text>
+                      <View style={styles.optionDetail}>{option.detail}</View>
+                    </View>
+                  ) : (
+                    <Text
+                      style={isActive ? styles.optionLabelOn : styles.optionLabel}
+                      numberOfLines={2}
+                    >
+                      {option.label}
+                    </Text>
+                  )}
                 </Pressable>
               );
             })}
@@ -346,6 +368,8 @@ const styles = StyleSheet.create({
     ...shadows.card,
   },
   optionGap: { marginTop: s(8) },
+  // A row with papers under its label is tall; the tile sits at its top.
+  optionTall: { alignItems: 'flex-start' },
   optionActive: {
     backgroundColor: palette.goldTint,
     borderColor: palette.gold,
@@ -372,6 +396,13 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
+  // A label with a detail under it: the column takes the row's spare width,
+  // and the label inside it is plain text — `flex: 1` on a child of a column
+  // sized by its content would collapse it.
+  optionBody: { flex: 1, minWidth: 0 },
+  optionText: font(11, '600', { color: palette.navy }),
+  optionTextOn: font(11, '800', { color: palette.navy }),
+  optionDetail: { marginTop: s(5) },
 
   /*
    * The action, set apart from the list rather than stacked onto it.

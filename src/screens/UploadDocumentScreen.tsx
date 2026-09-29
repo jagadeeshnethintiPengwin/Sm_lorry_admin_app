@@ -19,6 +19,7 @@ import {
   RadialGlow,
   Screen,
   Toggle,
+  ValidityChip,
 } from '@components/index';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -30,6 +31,12 @@ import type { IconName } from '@components/common/Icon';
 import { vehicleService } from '@services/fleet.service';
 import { uploadService } from '@services/upload.service';
 import { isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
+import {
+  checkDocumentDates,
+  dayAfter,
+  toDateInput,
+  validity,
+} from '@utils/documentDates';
 import { useDocumentPicker, useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
 
@@ -93,9 +100,6 @@ const existingFile = (url: string): StoredFile => ({
   type: isImageDoc(url) ? 'image/jpeg' : 'application/pdf',
 });
 
-/** The stored `expiresAt` as the `YYYY-MM-DD` the date field speaks. */
-const toIsoDate = (value: string): string => value.split('T')[0] ?? value;
-
 /** `904 KB`, `1.2 MB` — the caption under an attached file. */
 const readableSize = (bytes: number): string => {
   if (!bytes) {
@@ -112,7 +116,8 @@ const readableSize = (bytes: number): string => {
  *   navy hero (REGISTRATION CERTIFICATE / RC Book) · FRONT SIDE card with a
  *   green ✓ UPLOADED rail and the file preview + red remove · BACK SIDE
  *   dashed red PENDING card, tappable to open the source sheet ·
- *   DOCUMENT DETAILS · Expiry Reminder switch · Cancel / Save Document footer
+ *   DOCUMENT DETAILS (number, Issued On / Valid Till) · Expiry Reminder switch ·
+ *   Cancel / Save Document footer
  *
  * Both sides are captures of a physical card, so the sheet offers Camera and
  * Gallery only — attaching a PDF here would have no front/back to file. The
@@ -150,6 +155,12 @@ export const UploadDocumentScreen: React.FC = () => {
   const [target, setTarget] = useState<'front' | 'back' | null>(null);
 
   const [docNumber, setDocNumber] = useState('');
+  /*
+   * The "given date" printed on the paper. Optional — plenty of papers were
+   * filed before it was asked for, and the office may not have it to hand —
+   * but when given it is checked against the expiry, as the server checks it.
+   */
+  const [issuedOn, setIssuedOn] = useState('');
   const [validTill, setValidTill] = useState('');
   const [reminder, setReminder] = useState(true);
 
@@ -157,12 +168,15 @@ export const UploadDocumentScreen: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Per-field messages: nothing saves until the scan, the number and the expiry
-  // are all filled in.
+  // are all filled in, and the two dates agree with each other.
   const [errors, setErrors] = useState<{
     front?: string;
     number?: string;
+    issuedOn?: string;
     validTill?: string;
   }>({});
+  // "Today" for the issue date's picker — the day, not the moment, matters.
+  const [today] = useState(() => new Date());
 
   const { fromCamera, fromGallery } = useImagePicker();
   const { pickDocument } = useDocumentPicker();
@@ -170,8 +184,8 @@ export const UploadDocumentScreen: React.FC = () => {
   /*
    * Editing prefills the form from what is already on file.
    *
-   * Opened on a paper that has been filed before, the number, expiry and scan
-   * are read back so the operator corrects an existing record rather than
+   * Opened on a paper that has been filed before, the number, both dates and
+   * the scan are read back so the operator corrects an existing record rather than
    * retyping it from scratch. Best-effort: a failed read leaves a blank form to
    * fill by hand. Each field is only seeded while still untouched, so a fetch
    * that lands late never overwrites something the operator has begun typing.
@@ -188,6 +202,7 @@ export const UploadDocumentScreen: React.FC = () => {
           ? (vehicle.documents as Array<{
               kind: string;
               number?: string | null;
+              issuedAt?: string | null;
               expiresAt?: string | null;
               fileUrl?: string | null;
             }>)
@@ -200,8 +215,13 @@ export const UploadDocumentScreen: React.FC = () => {
         if (paper.number) {
           setDocNumber(prev => (prev ? prev : paper.number!.trim()));
         }
+        // Read as the IST day, so a date saved as IST midnight (`…T18:30Z` the
+        // day before) does not prefill one day early.
+        if (paper.issuedAt) {
+          setIssuedOn(prev => prev || toDateInput(paper.issuedAt));
+        }
         if (paper.expiresAt) {
-          setValidTill(prev => (prev ? prev : toIsoDate(String(paper.expiresAt))));
+          setValidTill(prev => prev || toDateInput(paper.expiresAt));
         }
         if (paper.fileUrl) {
           setFront(prev => prev ?? existingFile(paper.fileUrl!));
@@ -286,9 +306,19 @@ export const UploadDocumentScreen: React.FC = () => {
      * field rather than swallowed into a single line, so the operator sees at a
      * glance what is left to fill.
      */
+    /*
+     * The dates are held to the server's two rules — issued no later than
+     * today, expiring after the issue — in the server's own words, so the
+     * operator sees the same sentence here as the API would have sent back.
+     */
+    const dateErrors = checkDocumentDates({
+      issuedAt: issuedOn,
+      expiresAt: validTill,
+    });
     const nextErrors: {
       front?: string;
       number?: string;
+      issuedOn?: string;
       validTill?: string;
     } = {};
     if (!front) {
@@ -297,8 +327,13 @@ export const UploadDocumentScreen: React.FC = () => {
     if (!docNumber.trim()) {
       nextErrors.number = `Enter the ${form.numberLabel.toLowerCase()}.`;
     }
+    if (dateErrors.issuedAt) {
+      nextErrors.issuedOn = dateErrors.issuedAt;
+    }
     if (!validTill) {
       nextErrors.validTill = 'Choose the expiry date.';
+    } else if (dateErrors.expiresAt) {
+      nextErrors.validTill = dateErrors.expiresAt;
     }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
@@ -329,6 +364,8 @@ export const UploadDocumentScreen: React.FC = () => {
       await vehicleService.saveDocument(paper.id, {
         fileUrl: front!.url,
         number: docNumber.trim(),
+        // Only when given: an absent issue date leaves the one on file alone.
+        ...(issuedOn ? { issuedAt: issuedOn } : {}),
         expiresAt: validTill,
       });
       // The back of the card is a separate record: the papers table holds one
@@ -353,6 +390,7 @@ export const UploadDocumentScreen: React.FC = () => {
     docNumber,
     form.numberLabel,
     front,
+    issuedOn,
     kind,
     kindLabel,
     navigation,
@@ -601,19 +639,57 @@ export const UploadDocumentScreen: React.FC = () => {
             inputStyle={styles.numberInput}
           />
 
-          <DateField
-            label="Valid Till"
-            required
-            value={validTill}
-            onChange={iso => {
-              setValidTill(iso);
-              if (errors.validTill) {
-                setErrors(prev => ({ ...prev, validTill: undefined }));
-              }
-            }}
-            error={errors.validTill}
-            marginBottom={0}
-          />
+          {/*
+            Both dates printed on the paper, side by side as they sit on most
+            certificates. Issued On cannot be after today; Valid Till cannot
+            be on or before the issue — the picker's bounds say so first, and
+            save checks again in the server's words.
+          */}
+          <View style={styles.dateRow}>
+            <View style={[styles.dateCol, styles.dateColGap]}>
+              <DateField
+                label="Issued On"
+                value={issuedOn}
+                onChange={iso => {
+                  setIssuedOn(iso);
+                  if (errors.issuedOn || errors.validTill) {
+                    setErrors(prev => ({
+                      ...prev,
+                      issuedOn: undefined,
+                      validTill: undefined,
+                    }));
+                  }
+                }}
+                maximumDate={today}
+                error={errors.issuedOn}
+                marginBottom={0}
+              />
+            </View>
+            <View style={styles.dateCol}>
+              <DateField
+                label="Valid Till"
+                required
+                value={validTill}
+                onChange={iso => {
+                  setValidTill(iso);
+                  if (errors.validTill) {
+                    setErrors(prev => ({ ...prev, validTill: undefined }));
+                  }
+                }}
+                minimumDate={issuedOn ? new Date(dayAfter(issuedOn)) : undefined}
+                error={errors.validTill}
+                marginBottom={0}
+              />
+            </View>
+          </View>
+
+          {/* How the paper will read on the vehicle once saved. */}
+          {validTill ? (
+            <View style={styles.validityRow}>
+              <Text style={styles.validityLabel}>VALIDITY</Text>
+              <ValidityChip validity={validity(validTill, kind)} />
+            </View>
+          ) : null}
         </Card>
 
         {/* Reminder toggle */}
@@ -846,6 +922,19 @@ const styles = StyleSheet.create({
   numberInput: {
     letterSpacing: s(0.5),
     ...font(12, '800', { color: palette.navy }),
+  },
+
+  dateRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  dateCol: { flex: 1, minWidth: 0 },
+  dateColGap: { marginRight: s(10) },
+  validityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(10),
+  },
+  validityLabel: {
+    ...font(8, '800', { color: palette.slate400, letterSpacing: 0.8 }),
+    marginRight: s(8),
   },
 
   reminderRow: { flexDirection: 'row', alignItems: 'center' },

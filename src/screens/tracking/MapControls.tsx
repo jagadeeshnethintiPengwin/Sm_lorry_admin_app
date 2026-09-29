@@ -2,6 +2,7 @@ import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { IconName } from '@components/common/Icon';
+import { ROUTE_COLORS } from '@components/common/TwoToneRoute';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -116,6 +117,17 @@ const noSignal: LegendEntry = {
   shape: 'puck',
   color: FLEET_TONE.no_signal.color,
 };
+/* A picked trip's planned road: driven, then still to go. */
+const routeCovered: LegendEntry = {
+  label: 'Route · covered',
+  shape: 'line',
+  color: ROUTE_COLORS.completed,
+};
+const routeRemaining: LegendEntry = {
+  label: 'Route · remaining',
+  shape: 'line',
+  color: ROUTE_COLORS.remaining,
+};
 const lorryGps: LegendEntry = {
   label: 'Tracked · Lorry GPS',
   shape: 'badge',
@@ -134,7 +146,8 @@ export const LEGENDS: Record<TrackingView, LegendEntry[]> = {
     onRoute,
     atStop,
     inYard,
-    { label: 'Route Line', shape: 'line', color: palette.gold },
+    routeCovered,
+    routeRemaining,
     lorryGps,
     { label: 'Tracked · Driver mobile', shape: 'badge', color: SOURCE_META.app.color },
     noSignal,
@@ -156,6 +169,9 @@ export const LEGENDS: Record<TrackingView, LegendEntry[]> = {
       color: SOURCE_META['last-known'].color,
     },
     { label: "Day's trail", shape: 'line', color: UNIT_TRAIL_COLOUR },
+    // A unit whose lorry is on a trip also draws that trip's road.
+    routeCovered,
+    routeRemaining,
     { label: 'Stop', shape: 'pin', color: palette.gold },
     { label: 'Stop · still there', shape: 'pin', color: palette.red },
   ],

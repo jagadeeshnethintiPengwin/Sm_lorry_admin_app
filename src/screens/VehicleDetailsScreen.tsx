@@ -19,16 +19,23 @@ import {
   Card,
   ConfirmDialog,
   Content,
+  DocumentDates,
+  DocumentFileButton,
+  DocumentNotice,
+  DocumentUploadSheet,
   DriverGeoMap,
   Footer,
   Icon,
   IconWell,
   ImageViewerModal,
   ListState,
+  PaperList,
   RadialGlow,
   RouteView,
   Screen,
+  Toast,
 } from '@components/index';
+import type { DocumentUploadTarget } from '@components/index';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -36,11 +43,32 @@ import { s } from '@theme/metrics';
 import type { IconName } from '@components/common/Icon';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import type { RootStackParamList } from '@navigation/types';
-import { tripService, vehicleService } from '@services/fleet.service';
-import type { AdminVehicle } from '@services/fleet.service';
+import { driverPapers } from '@utils/fleetPapers';
+import {
+  driverService,
+  tripService,
+  vehicleService,
+} from '@services/fleet.service';
+import type { AdminVehicle, FleetDocument } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { isImageDoc } from '@utils/mediaUrl';
+import { distanceOf, kmProgress } from '@utils/distance';
+import {
+  approvalBlocker,
+  approveAllSummary,
+  carriesDates,
+  documentLabel,
+  liveHealth,
+  needsExpiry,
+} from '@utils/documentDates';
+import {
+  missingSlots,
+  slotOf,
+  slotOrder,
+  type DocumentSlot,
+  type UploadBody,
+} from '@utils/documentUpload';
 
 /**
  * Screen 7 — Vehicle Details.
@@ -49,8 +77,9 @@ import { isImageDoc } from '@utils/mediaUrl';
  *   ASSIGNED DRIVER card with gold presence dot and call button ·
  *   CURRENT TRIP card (route rail + 21% progress) · SPECIFICATIONS 2×3 grid ·
  *   DOCUMENTS list — icon colour is the health (green valid, gold
- *   expiring, red expired) with a key beneath, an edit button per row and an
- *   eye that opens the stored scan · gold Edit Details footer
+ *   expiring, red expired) with a key beneath, the issue / expiry dates and a
+ *   validity chip under each paper, an edit button per row and an eye that
+ *   opens the stored scan · gold Edit Details footer
  */
 /**
  * The spec grid, from the record rather than from the mock.
@@ -85,8 +114,6 @@ type DocRow = {
    *  edit button can open Upload Document for this paper directly. */
   kind: string;
   name: string;
-  meta: string;
-  metaTone: 'muted' | 'danger';
   icon: IconName;
   bg: string;
   color: string;
@@ -94,15 +121,24 @@ type DocRow = {
   hasFile: boolean;
   /** Whether that scan is an image (opens in-app) rather than a PDF (opens out). */
   isImage: boolean;
+  /** The number on file — what an upload prefills and compares against. */
+  number: string | null;
   /** The office's verdict on this paper — the approval gate. */
   reviewStatus: 'APPROVED' | 'REJECTED' | 'PENDING';
   /**
-   * The back of the card, filed as its own `${kind}_BACK` record. The list
-   * still shows one row per paper — the back rides along on the front's row and
-   * opens beside it — so these are only set when a back scan is on file.
+   * The back of the card, filed as its own `${kind}_BACK` record — its own row
+   * too, since it has its own review, but also opened beside the front from
+   * the front's eye. Only set when a back scan is on file.
    */
   backId?: string;
   backIsImage?: boolean;
+  /** The "given date" and "valid till" printed on the paper, as the API sent them. */
+  issuedAt: string | null;
+  expiresAt: string | null;
+  /** Why the server would refuse to approve it (it has expired), or null. */
+  blocker: string | null;
+  /** A paper that should carry an expiry and has none on file yet. */
+  missingExpiry: boolean;
 };
 
 /** A pending decision or outcome shown by the dialog at the foot of the screen. */
@@ -129,21 +165,10 @@ type Dialog = {
  * two: a paper that is still valid but runs out this month is exactly the one
  * an office wants to see before it becomes a lorry standing at a checkpoint.
  */
-const DOC_SKIN: Record<
-  string,
-  {
-    tone: string;
-    tint: string;
-    metaTone: 'muted' | 'danger';
-  }
-> = {
-  VALID: {
-    tone: palette.green,
-    tint: 'rgba(22,163,74,0.12)',
-    metaTone: 'muted',
-  },
-  EXPIRING: { tone: palette.gold, tint: palette.goldTint, metaTone: 'muted' },
-  EXPIRED: { tone: palette.red, tint: palette.redTint, metaTone: 'danger' },
+const DOC_SKIN: Record<string, { tone: string; tint: string }> = {
+  VALID: { tone: palette.green, tint: 'rgba(22,163,74,0.12)' },
+  EXPIRING: { tone: palette.gold, tint: palette.goldTint },
+  EXPIRED: { tone: palette.red, tint: palette.redTint },
 };
 
 /** The papers a truck carries, named as the upload tiles name them. */
@@ -154,54 +179,54 @@ const DOC_LABEL: Record<string, { name: string; icon: IconName }> = {
   PUC: { name: 'PUC Certificate', icon: 'leaf' },
 };
 
-function docsOf(vehicle: AdminVehicle | null): DocRow[] {
+function docsOf(vehicle: AdminVehicle | null, now: Date = new Date()): DocRow[] {
+  // `fileUrl` is null until the office (or the driver app) files the scan.
   const documents = Array.isArray(vehicle?.documents)
-    ? (vehicle.documents as Array<{
-        id?: string;
-        kind?: string;
-        health?: string;
-        expiresAt?: string | null;
-        /* Null until the office files the scan itself. */
-        fileUrl?: string | null;
-        reviewStatus?: string | null;
-      }>)
+    ? (vehicle.documents as Array<Partial<FleetDocument>>)
     : [];
+  const kindOf = (doc: Partial<FleetDocument>) => String(doc.kind ?? '').toUpperCase();
 
-  // One row per front paper. A back scan is its own `${kind}_BACK` record, not a
-  // row of its own — it is paired onto the front below, so the list still shows
-  // the four papers rather than eight halves.
+  /*
+   * One row per record — the back of a card included.
+   *
+   * A back scan (`RC_BACK`) used to ride along on its front's row and nowhere
+   * else, which left it with no review controls of its own: it is a separate
+   * record with its own PENDING status, and the dispatch gate counts it, so a
+   * back filed on its own could hold the truck off the road with nothing on
+   * this screen able to approve it. It now sits under its front as its own
+   * row — and the front's eye still opens both sides together.
+   */
   return documents
-    .filter(doc => !String(doc.kind ?? '').toUpperCase().endsWith('_BACK'))
     .map(doc => {
-      const kind = String(doc.kind ?? '').toUpperCase();
-      const health = String(doc.health ?? '').toUpperCase();
+      const kind = kindOf(doc);
+      const slot = slotOf(kind);
+      const back = slot.side === 'back';
+      const front = back ? documents.find(row => kindOf(row) === slot.base) : undefined;
+      const expiresAt = doc.expiresAt ?? null;
+      /*
+       * The health *today*, from the expiry, wherever one is on file. The API
+       * stores `health` when the paper is saved and never recomputes it, so a
+       * policy filed as VALID last year kept a green icon after it lapsed —
+       * beside a red "Expired" chip. The stored value is only the fallback. A
+       * back has no expiry of its own and reads as its front does.
+       */
+      const health =
+        liveHealth(back ? front?.expiresAt : expiresAt, now) ??
+        String((back ? front?.health : undefined) ?? doc.health ?? '').toUpperCase();
       const skin = DOC_SKIN[health] ?? DOC_SKIN.EXPIRING;
-      const named = DOC_LABEL[kind] ?? { name: kind || 'Document', icon: 'file-text' as IconName };
+      const icon = DOC_LABEL[slot.base]?.icon ?? ('file-text' as IconName);
 
-      const expires = doc.expiresAt ? new Date(doc.expiresAt) : null;
-      const readable =
-        expires && !Number.isNaN(expires.getTime())
-          ? expires.toLocaleDateString('en-IN', {
-              day: 'numeric',
-              month: 'short',
-              year: 'numeric',
-            })
-          : null;
-
-      // The matching back scan, when one has been filed — so the eye can open
-      // front and back together.
-      const backDoc = documents.find(
-        row => String(row.kind ?? '').toUpperCase() === `${kind}_BACK` && row.fileUrl,
-      );
+      // The matching back scan, when one has been filed — so the front's eye
+      // can open front and back together.
+      const backDoc = back
+        ? undefined
+        : documents.find(row => kindOf(row) === `${kind}_BACK` && row.fileUrl);
 
       return {
         id: String(doc.id ?? kind),
         kind,
-        name: named.name,
-        // A paper with no expiry on file says so, rather than showing a blank.
-        meta: readable ? `Valid till ${readable}` : 'Not uploaded yet',
-        metaTone: skin.metaTone,
-        icon: named.icon,
+        name: slot.fullTitle,
+        icon,
         // The colour *is* the health now — see the key under the list.
         bg: skin.tint,
         color: skin.tone,
@@ -209,6 +234,7 @@ function docsOf(vehicle: AdminVehicle | null): DocRow[] {
         // Decided off the stored path's extension, so the eye knows before it
         // even fetches the link whether to open a viewer or leave the app.
         isImage: isImageDoc(doc.fileUrl),
+        number: doc.number ?? null,
         // Missing reads as pending — an unreviewed paper is not yet approved.
         reviewStatus: (String(doc.reviewStatus ?? 'PENDING').toUpperCase() ===
         'APPROVED'
@@ -218,9 +244,22 @@ function docsOf(vehicle: AdminVehicle | null): DocRow[] {
             : 'PENDING') as DocRow['reviewStatus'],
         backId: backDoc ? String(backDoc.id) : undefined,
         backIsImage: backDoc ? isImageDoc(backDoc.fileUrl) : undefined,
+        issuedAt: doc.issuedAt ?? null,
+        expiresAt,
+        blocker: approvalBlocker({ kind, expiresAt }, now),
+        missingExpiry: needsExpiry(kind, expiresAt),
       };
-    });
+    })
+    .sort((a, b) => slotOrder('vehicle', a.kind) - slotOrder('vehicle', b.kind));
 }
+
+/**
+ * One line of the DOCUMENTS card: a paper on file, or an empty slot for one
+ * never filed (the back of the RC, usually) that the office can upload here.
+ */
+type DocEntry =
+  | { type: 'doc'; doc: DocRow; order: number }
+  | { type: 'slot'; slot: DocumentSlot; order: number };
 
 export const VehicleDetailsScreen: React.FC = () => {
   const navigation =
@@ -245,19 +284,72 @@ export const VehicleDetailsScreen: React.FC = () => {
     () => (live.data ?? []).find(t => t.vehicleId === vehicleId) ?? null,
     [live.data, vehicleId],
   );
+  // The board row's distance summary — the figures every other screen shows.
+  const tripDist = useMemo(() => distanceOf(trip), [trip]);
 
   const specs = useMemo(() => specsOf(data), [data]);
   const docs = useMemo(() => docsOf(data), [data]);
+  /*
+   * The list as drawn: the papers on file, plus an "Upload" slot for any of
+   * RC (front and back), insurance, fitness and PUC that has no record at all.
+   * Only once the record has loaded, so a slow read shows no false gaps.
+   */
+  const docEntries = useMemo<DocEntry[]>(() => {
+    if (!data) {
+      return [];
+    }
+    const entries: DocEntry[] = [
+      ...docs.map(doc => ({
+        type: 'doc' as const,
+        doc,
+        order: slotOrder('vehicle', doc.kind),
+      })),
+      ...missingSlots(
+        'vehicle',
+        (data.documents ?? []) as Array<Partial<FleetDocument>>,
+      ).map(slot => ({
+        type: 'slot' as const,
+        slot,
+        order: slotOrder('vehicle', slot.kind),
+      })),
+    ];
+    return entries.sort((a, b) => a.order - b.order);
+  }, [data, docs]);
   // Papers that have a scan on file but the office has not yet approved — the
   // ones the review controls and "Approve all" act on.
   const pendingDocs = useMemo(
     () => docs.filter(d => d.hasFile && d.reviewStatus !== 'APPROVED'),
     [docs],
   );
+  // What "Approve all" can actually clear: the server leaves an expired paper
+  // pending, and its row already says why and what to ask for instead.
+  const approvableDocs = useMemo(
+    () => pendingDocs.filter(d => !d.blocker),
+    [pendingDocs],
+  );
 
   const driver = (data?.driver ?? null) as {
+    id?: string;
     user?: { name?: string; mobile?: string };
   } | null;
+
+  /*
+   * The assigned driver's licence, for the ASSIGNED DRIVER card. The vehicle
+   * record joins the driver's columns but not their documents, so the DL's
+   * Issued / Valid till come from the driver's own record.
+   */
+  const assignedDriverId = String(data?.driverId ?? driver?.id ?? '');
+  const driverRecord = useApi(
+    () =>
+      assignedDriverId
+        ? driverService.get(assignedDriverId)
+        : Promise.resolve(null),
+    [assignedDriverId],
+  );
+  const licence = useMemo(
+    () => (driverRecord.data ? driverPapers(driverRecord.data) : []),
+    [driverRecord.data],
+  );
   const registration = String(data?.registration ?? '');
   const driverName = driver?.user?.name ?? '';
   const driverInitials =
@@ -312,11 +404,18 @@ export const VehicleDetailsScreen: React.FC = () => {
      * `docsOf` projects them into display shape and drops `kind` and `health`
      * on the way, which are exactly the two fields a chip needs.
      */
-    const rows = (data?.documents ?? []) as Array<Record<string, any>>;
-    const row = rows.find(d =>
-      String(d.kind ?? '').toUpperCase().startsWith(kind),
-    );
-    return row ? String(row.health ?? '') || undefined : undefined;
+    const rows = (data?.documents ?? []) as Array<Partial<FleetDocument>>;
+    const kindOf = (d: Partial<FleetDocument>) =>
+      String(d.kind ?? '').toUpperCase();
+    // The front's own row first — never its `_BACK`, which carries no expiry.
+    const row =
+      rows.find(d => kindOf(d) === kind) ??
+      rows.find(d => kindOf(d).startsWith(kind));
+    if (!row) {
+      return undefined;
+    }
+    // Today's reading when an expiry is on file; the stored one otherwise.
+    return liveHealth(row.expiresAt) ?? (String(row.health ?? '') || undefined);
   };
 
   const callDriver = useCallback(() => {
@@ -357,23 +456,67 @@ export const VehicleDetailsScreen: React.FC = () => {
    */
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [approvingAll, setApprovingAll] = useState(false);
+  /*
+   * A refusal is shown as the server wrote it — approving an expired paper is
+   * answered with "This insurance expired on 12 Mar 2026 — ask for the renewed
+   * one instead of approving it." — rather than a spinner that stops and a
+   * paper that silently stays pending.
+   */
   const reviewDoc = useCallback(
     async (documentId: string, status: 'APPROVED' | 'REJECTED') => {
       setReviewingId(documentId);
       try {
         await vehicleService.reviewDocument(documentId, status);
         await refetch();
+      } catch (failure) {
+        setDialog({
+          tone: 'danger',
+          icon: 'alert-circle',
+          title: status === 'APPROVED' ? 'Could not approve' : 'Could not reject',
+          message:
+            failure instanceof Error
+              ? failure.message
+              : 'The review could not be saved. Try again.',
+          confirmLabel: 'Close',
+          onConfirm: () => setDialog(null),
+        });
       } finally {
         setReviewingId(null);
       }
     },
     [refetch],
   );
+  /*
+   * Approve all, then say what it did. Expired papers are left pending by the
+   * server and counted, so a partial result is reported as one — the truck
+   * stays off the road until a renewed paper is filed.
+   */
   const approveAllDocs = useCallback(async () => {
     setApprovingAll(true);
     try {
-      await vehicleService.approveAllDocuments(vehicleId);
+      const result = await vehicleService.approveAllDocuments(vehicleId);
+      const summary = approveAllSummary(result);
+      setDialog({
+        tone: summary.tone === 'warn' ? 'gold' : 'success',
+        icon: summary.tone === 'warn' ? 'alert-triangle' : 'check-circle-2',
+        title: summary.title,
+        message: summary.message,
+        confirmLabel: 'Got it',
+        onConfirm: () => setDialog(null),
+      });
       await refetch();
+    } catch (failure) {
+      setDialog({
+        tone: 'danger',
+        icon: 'alert-circle',
+        title: 'Could not approve',
+        message:
+          failure instanceof Error
+            ? failure.message
+            : 'The papers could not be approved. Try again.',
+        confirmLabel: 'Close',
+        onConfirm: () => setDialog(null),
+      });
     } finally {
       setApprovingAll(false);
     }
@@ -426,7 +569,7 @@ export const VehicleDetailsScreen: React.FC = () => {
    * pager of one.
    */
   const [viewer, setViewer] = useState<{
-    images: Array<{ uri: string; label: string }>;
+    images: Array<{ uri: string; label: string; isPdf?: boolean }>;
     title: string;
   } | null>(null);
   const closeViewer = useCallback(() => setViewer(null), []);
@@ -449,6 +592,57 @@ export const VehicleDetailsScreen: React.FC = () => {
       });
     },
     [navigation, registration, vehicleId],
+  );
+
+  /*
+   * Uploading or replacing one side of one paper, without leaving the truck.
+   *
+   * The pencil above still opens the full Upload Document form (both sides,
+   * number, dates, reminder); this is the quick path the row's Upload /
+   * Replace button takes. The sheet uploads the file and the paper is upserted
+   * by kind (`POST /vehicles/:id/documents`), which works whether or not a row
+   * was seeded — the back of an RC never is. A new scan comes back PENDING,
+   * cleared with the tick on its row.
+   */
+  const [uploadFor, setUploadFor] = useState<DocumentUploadTarget | null>(null);
+  const closeUpload = useCallback(() => setUploadFor(null), []);
+  const [toast, setToast] = useState<string | null>(null);
+  const hideToast = useCallback(() => setToast(null), []);
+
+  const uploadDocument = useCallback(
+    (doc: DocRow) =>
+      setUploadFor({
+        owner: 'vehicle',
+        kind: doc.kind,
+        ownerLabel: registration || undefined,
+        hasFile: doc.hasFile,
+        number: doc.number,
+        issuedAt: doc.issuedAt,
+        expiresAt: doc.expiresAt,
+      }),
+    [registration],
+  );
+  const uploadSlot = useCallback(
+    (slot: DocumentSlot) =>
+      setUploadFor({
+        owner: 'vehicle',
+        kind: slot.kind,
+        ownerLabel: registration || undefined,
+        hasFile: false,
+      }),
+    [registration],
+  );
+  const submitUpload = useCallback(
+    (body: UploadBody) => vehicleService.saveDocumentByKind(vehicleId, body),
+    [vehicleId],
+  );
+  const uploaded = useCallback(
+    (message: string) => {
+      setUploadFor(null);
+      setToast(message);
+      refetch();
+    },
+    [refetch],
   );
 
   /**
@@ -484,7 +678,7 @@ export const VehicleDetailsScreen: React.FC = () => {
           icon: 'file-text',
           title: doc.name,
           message:
-            'No scan has been filed against this document yet. Use the edit (pencil) button on this row to upload one.',
+            'No scan has been filed against this document yet. Use Upload under it to add one.',
           confirmLabel: 'Got it',
           onConfirm: () => setDialog(null),
         });
@@ -494,33 +688,39 @@ export const VehicleDetailsScreen: React.FC = () => {
       setOpeningDoc(doc.id);
       try {
         /*
-         * The image sides to read in-app: the front when it is an image, and
-         * the back when one is filed and it too is an image. A PDF has no in-app
-         * renderer, so a side that is one is left out of the pager.
+         * The sides to show: this one, and — from a front — its back when one
+         * is filed. A picture is read in the in-app viewer; a PDF, which an
+         * `<Image>` cannot draw, becomes a card there that opens it in the
+         * phone's own viewer. It used to be dropped from the pager instead, so
+         * a PDF front with a photographed back opened on the back alone.
          */
-        const sides: Array<{ id: string; label: string }> = [];
-        if (doc.isImage) {
-          sides.push({ id: doc.id, label: 'Front' });
-        }
-        if (doc.backId && doc.backIsImage) {
-          sides.push({ id: doc.backId, label: 'Back' });
+        const sides: Array<{ id: string; label: string; isPdf: boolean }> = [
+          {
+            id: doc.id,
+            label: doc.kind.endsWith('_BACK') ? 'Back' : 'Front',
+            isPdf: !doc.isImage,
+          },
+        ];
+        if (doc.backId) {
+          sides.push({ id: doc.backId, label: 'Back', isPdf: !doc.backIsImage });
         }
 
-        if (sides.length > 0) {
+        if (sides.length === 1 && sides[0].isPdf) {
+          // A lone PDF goes straight to the OS, which has the renderer the
+          // app does not — no card to tap through first.
+          const url = await vehicleService.documentUrl(doc.id);
+          await openExternalUrl(url);
+        } else {
           // One signed link per side, fetched together — the viewer re-roots
           // each onto the reachable host itself.
           const images = await Promise.all(
             sides.map(async side => ({
               uri: await vehicleService.documentUrl(side.id),
               label: side.label,
+              isPdf: side.isPdf,
             })),
           );
           setViewer({ images, title: doc.name });
-        } else {
-          // A PDF front with no image side — hand it to the OS, which has the
-          // renderer the app does not.
-          const url = await vehicleService.documentUrl(doc.id);
-          await openExternalUrl(url);
         }
       } catch (failure) {
         setDialog({
@@ -625,56 +825,60 @@ export const VehicleDetailsScreen: React.FC = () => {
 
         {/* Assigned driver */}
         <Text style={styles.section}>ASSIGNED DRIVER</Text>
-        <Card padding={11} style={styles.driverCard}>
-          <View>
-            <LinearGradient
-              colors={gradients.navyHero as unknown as string[]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.driverAvatar}
-            >
-              <Text style={styles.driverInitials}>{driverInitials}</Text>
-            </LinearGradient>
-            <View style={styles.presence} />
-          </View>
-
-          <View style={styles.driverBody}>
-            {/*
-              The driver actually assigned to this lorry — or a plain line
-              saying there isn't one. `Ramesh Kumar · 240 trips · 98% on-time`
-              appeared even on an unassigned truck, and nothing in the system
-              measures on-time performance per driver at all.
-            */}
-            <Text style={styles.driverName} numberOfLines={1}>
-              {driverName || 'No driver assigned'}
-            </Text>
-            <View style={styles.driverMeta}>
-              {driver?.user?.mobile ? (
-                <>
-                  <Icon name="check-circle-2" size={12} color={palette.gold} />
-                  <Text style={styles.driverTrips}>{driver.user.mobile}</Text>
-                </>
-              ) : (
-                <Text style={styles.driverStats}>
-                  Assign one from the fleet list
-                </Text>
-              )}
+        <Card padding={11}>
+          <View style={styles.driverCard}>
+            <View>
+              <LinearGradient
+                colors={gradients.navyHero as unknown as string[]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.driverAvatar}
+              >
+                <Text style={styles.driverInitials}>{driverInitials}</Text>
+              </LinearGradient>
+              <View style={styles.presence} />
             </View>
-          </View>
 
-          <Pressable
-            onPress={callDriver}
-            accessibilityRole="button"
-            accessibilityLabel={driverName ? `Call ${driverName}` : 'No driver assigned'}
-            disabled={!driver?.user?.mobile}
-            style={({ pressed }) => [
-              styles.callBtn,
-              pressed && styles.pressed,
-              !driver?.user?.mobile && styles.callDisabled,
-            ]}
-          >
-            <Icon name="phone" size={14} color={palette.navy} />
-          </Pressable>
+            <View style={styles.driverBody}>
+              {/*
+                The driver actually assigned to this lorry — or a plain line
+                saying there isn't one. `Ramesh Kumar · 240 trips · 98% on-time`
+                appeared even on an unassigned truck, and nothing in the system
+                measures on-time performance per driver at all.
+              */}
+              <Text style={styles.driverName} numberOfLines={1}>
+                {driverName || 'No driver assigned'}
+              </Text>
+              <View style={styles.driverMeta}>
+                {driver?.user?.mobile ? (
+                  <>
+                    <Icon name="check-circle-2" size={12} color={palette.gold} />
+                    <Text style={styles.driverTrips}>{driver.user.mobile}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.driverStats}>
+                    Assign one from the fleet list
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            <Pressable
+              onPress={callDriver}
+              accessibilityRole="button"
+              accessibilityLabel={driverName ? `Call ${driverName}` : 'No driver assigned'}
+              disabled={!driver?.user?.mobile}
+              style={({ pressed }) => [
+                styles.callBtn,
+                pressed && styles.pressed,
+                !driver?.user?.mobile && styles.callDisabled,
+              ]}
+            >
+              <Icon name="phone" size={14} color={palette.navy} />
+            </Pressable>
+          </View>
+          {/* Their licence's Issued · Valid till and how long it has left. */}
+          <PaperList papers={licence} style={styles.driverPapers} />
         </Card>
 
         {/* Geo location — the lorry and its driver on one map while a trip runs;
@@ -727,42 +931,18 @@ export const VehicleDetailsScreen: React.FC = () => {
                 style={styles.route}
               />
 
-              {Number(trip.distanceKm ?? 0) > 0 ? (
+              {tripDist.plannedKm !== null ? (
                 <>
                   <View style={styles.progressHead}>
-                    <Text style={styles.progressText}>
-                      {Number(trip.coveredKm ?? 0)} / {Number(trip.distanceKm)} KM
-                    </Text>
-                    <Text style={styles.progressPct}>
-                      {Math.min(
-                        100,
-                        Math.round(
-                          (Number(trip.coveredKm ?? 0) /
-                            Number(trip.distanceKm)) *
-                            100,
-                        ),
-                      )}
-                      %
-                    </Text>
+                    <Text style={styles.progressText}>{kmProgress(tripDist)}</Text>
+                    <Text style={styles.progressPct}>{tripDist.percent}%</Text>
                   </View>
                   <View style={styles.track}>
                     <LinearGradient
                       colors={[palette.gold, palette.red]}
                       start={{ x: 0, y: 0 }}
                       end={{ x: 1, y: 0 }}
-                      style={[
-                        styles.fill,
-                        {
-                          width: `${Math.min(
-                            100,
-                            Math.round(
-                              (Number(trip.coveredKm ?? 0) /
-                                Number(trip.distanceKm)) *
-                                100,
-                            ),
-                          )}%`,
-                        },
-                      ]}
+                      style={[styles.fill, { width: `${tripDist.percent}%` }]}
                     />
                   </View>
                 </>
@@ -794,7 +974,7 @@ export const VehicleDetailsScreen: React.FC = () => {
         {/* Documents */}
         <View style={[styles.docsHead, styles.sectionGap]}>
           <Text style={styles.section}>DOCUMENTS</Text>
-          {pendingDocs.length > 0 ? (
+          {approvableDocs.length > 0 ? (
             <Pressable
               onPress={approveAllDocs}
               disabled={approvingAll}
@@ -811,7 +991,7 @@ export const VehicleDetailsScreen: React.FC = () => {
                 <>
                   <Icon name="check-circle-2" size={12} color={palette.green} />
                   <Text style={styles.approveAllText}>
-                    Approve all ({pendingDocs.length})
+                    Approve all ({approvableDocs.length})
                   </Text>
                 </>
               )}
@@ -819,122 +999,215 @@ export const VehicleDetailsScreen: React.FC = () => {
           ) : null}
         </View>
         <Card padding={0} clip marginBottom={0}>
-          {docs.map((doc: DocRow, index: number) => (
-            <View
-              key={doc.id}
-              style={[styles.docRow, index < docs.length - 1 && styles.docDivider]}
-            >
-              <IconWell
-                icon={doc.icon}
-                size={26}
-                iconSize={14}
-                backgroundColor={doc.bg}
-                color={doc.color}
-                borderRadius={radius.md}
-              />
-              <View style={styles.docBody}>
-                <Text style={styles.docName}>{doc.name}</Text>
-                <Text
-                  style={
-                    doc.metaTone === 'danger' ? styles.docMetaRed : styles.docMeta
-                  }
-                >
-                  {doc.meta}
-                </Text>
-              </View>
+          {docEntries.map((entry, index) => {
+            const divided = index < docEntries.length - 1 && styles.docDivider;
 
-              {/*
-                Review controls — the office's verdict on this paper. A scan
-                that is still pending shows approve/reject; once approved it
-                reads as a small green tick, the assignment gate cleared. Absent
-                entirely when there is no scan to judge yet.
-              */}
-              {doc.hasFile ? (
-                reviewingId === doc.id ? (
-                  <ActivityIndicator
-                    size="small"
-                    color={palette.navy}
-                    style={styles.reviewSpinner}
-                  />
-                ) : doc.reviewStatus === 'APPROVED' ? (
-                  <View style={styles.docApproved}>
-                    <Icon name="check-circle-2" size={13} color={palette.green} />
+            /*
+             * A paper with no record at all (the back of the RC, usually):
+             * named, marked as not on file, and one tap from being uploaded.
+             */
+            if (entry.type === 'slot') {
+              const { slot } = entry;
+              return (
+                <View key={`slot-${slot.kind}`} style={[styles.docItem, divided]}>
+                  <View style={styles.docRow}>
+                    <IconWell
+                      icon={DOC_LABEL[slot.base]?.icon ?? 'file-text'}
+                      size={26}
+                      iconSize={14}
+                      backgroundColor={palette.surfaceAlt}
+                      color={palette.slate400}
+                      borderRadius={radius.md}
+                    />
+                    <View style={styles.docBody}>
+                      <Text style={styles.docName}>{slot.fullTitle}</Text>
+                      <Text style={styles.docMeta}>Not on file</Text>
+                    </View>
                   </View>
-                ) : (
-                  <>
-                    <Pressable
-                      onPress={() => reviewDoc(doc.id, 'APPROVED')}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Approve ${doc.name}`}
-                      style={({ pressed }) => [
-                        styles.reviewBtn,
-                        styles.reviewApprove,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Icon name="check" size={13} color={palette.green} />
-                    </Pressable>
-                    <Pressable
-                      onPress={() => reviewDoc(doc.id, 'REJECTED')}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Reject ${doc.name}`}
-                      style={({ pressed }) => [
-                        styles.reviewBtn,
-                        styles.reviewReject,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <Icon name="x" size={13} color={palette.red} />
-                    </Pressable>
-                  </>
-                )
-              ) : null}
+                  <View style={styles.docDetail}>
+                    <DocumentFileButton
+                      hasFile={false}
+                      paperName={slot.fullTitle}
+                      onPress={() => uploadSlot(slot)}
+                    />
+                  </View>
+                </View>
+              );
+            }
 
-              {/*
-                Edit, where the status pill used to be.
-
-                The pill only ever restated the icon's colour. This is the
-                action that was missing: replacing a paper that has expired, or
-                filing one for the first time, without leaving the vehicle.
-              */}
-              <Pressable
-                onPress={() => editDocument(doc.kind, doc.name)}
-                accessibilityRole="button"
-                accessibilityLabel={`Edit ${doc.name}`}
-                style={({ pressed }) => [styles.eye, pressed && styles.pressed]}
-              >
-                <Icon name="edit-3" size={14} color={palette.navy} />
-              </Pressable>
-
-              {/*
-                Always the eye — this is the button for reading the document,
-                and it stays the same control whether or not one has been
-                filed yet. Adding a scan is the edit button beside it.
-
-                It is never inert: with nothing stored, pressing says so and
-                offers to file one, rather than opening a request that can only
-                404 or — worse — doing nothing at all.
-              */}
-              <Pressable
-                onPress={() => viewDocument(doc)}
-                disabled={openingDoc !== null}
-                accessibilityRole="button"
-                accessibilityLabel={`View ${doc.name}`}
-                accessibilityState={{ busy: openingDoc === doc.id }}
-                style={({ pressed }) => [styles.eye, pressed && styles.pressed]}
-              >
-                {openingDoc === doc.id ? (
-                  <ActivityIndicator size="small" color={palette.navy} />
-                ) : (
-                  <Icon
-                    name="eye"
-                    size={14}
-                    color={doc.hasFile ? palette.navy : palette.slate400}
+            const { doc } = entry;
+            // A back's number and dates are its front's: the pencil edits those.
+            const editKind = slotOf(doc.kind).base;
+            const editName = slotOf(editKind).title;
+            /*
+             * The review state, explained under the paper. An expired one
+             * cannot be approved (the server refuses it), so its tick is greyed
+             * out and the reason is spelled out; one that should carry an expiry
+             * and has none can still be approved, but the office is asked to
+             * record the dates first — "Add dates" opens the same Upload
+             * Document form as the pencil, with the scan already on it.
+             */
+            const pending = doc.hasFile && doc.reviewStatus !== 'APPROVED';
+            const blocked = pending && doc.blocker !== null;
+            const askForDates = pending && !blocked && doc.missingExpiry;
+            const recorded = Boolean(doc.issuedAt || doc.expiresAt);
+            // A back or a photo has no dates of its own to show.
+            const datesShown = (doc.hasFile || recorded) && (carriesDates(doc.kind) || recorded);
+            return (
+              <View key={doc.id} style={[styles.docItem, divided]}>
+                <View style={styles.docRow}>
+                  <IconWell
+                    icon={doc.icon}
+                    size={26}
+                    iconSize={14}
+                    backgroundColor={doc.bg}
+                    color={doc.color}
+                    borderRadius={radius.md}
                   />
-                )}
-              </Pressable>
-            </View>
-          ))}
+                  <View style={styles.docBody}>
+                    <Text style={styles.docName}>{doc.name}</Text>
+                    {/* A paper with nothing on file says so, rather than a blank. */}
+                    {!doc.hasFile && !recorded ? (
+                      <Text style={styles.docMeta}>Not uploaded yet</Text>
+                    ) : null}
+                  </View>
+
+                  {/*
+                    Review controls — the office's verdict on this paper. A scan
+                    that is still pending shows approve/reject; once approved it
+                    reads as a small green tick, the assignment gate cleared. Absent
+                    entirely when there is no scan to judge yet.
+                  */}
+                  {doc.hasFile ? (
+                    reviewingId === doc.id ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={palette.navy}
+                        style={styles.reviewSpinner}
+                      />
+                    ) : doc.reviewStatus === 'APPROVED' ? (
+                      <View style={styles.docApproved}>
+                        <Icon name="check-circle-2" size={13} color={palette.green} />
+                      </View>
+                    ) : (
+                      <>
+                        <Pressable
+                          onPress={() => reviewDoc(doc.id, 'APPROVED')}
+                          disabled={blocked}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Approve ${doc.name}`}
+                          accessibilityHint={doc.blocker ?? undefined}
+                          accessibilityState={{ disabled: blocked }}
+                          style={({ pressed }) => [
+                            styles.reviewBtn,
+                            styles.reviewApprove,
+                            blocked && styles.reviewDisabled,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Icon name="check" size={13} color={palette.green} />
+                        </Pressable>
+                        <Pressable
+                          onPress={() => reviewDoc(doc.id, 'REJECTED')}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Reject ${doc.name}`}
+                          style={({ pressed }) => [
+                            styles.reviewBtn,
+                            styles.reviewReject,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Icon name="x" size={13} color={palette.red} />
+                        </Pressable>
+                      </>
+                    )
+                  ) : null}
+
+                  {/*
+                    Edit, where the status pill used to be.
+
+                    The pill only ever restated the icon's colour. This is the
+                    action that was missing: replacing a paper that has expired, or
+                    filing one for the first time, without leaving the vehicle.
+                  */}
+                  <Pressable
+                    onPress={() => editDocument(editKind, editName)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${editName}`}
+                    style={({ pressed }) => [styles.eye, pressed && styles.pressed]}
+                  >
+                    <Icon name="edit-3" size={14} color={palette.navy} />
+                  </Pressable>
+
+                  {/*
+                    Always the eye — this is the button for reading the document,
+                    and it stays the same control whether or not one has been
+                    filed yet. Adding a scan is the edit button beside it.
+
+                    It is never inert: with nothing stored, pressing says so and
+                    offers to file one, rather than opening a request that can only
+                    404 or — worse — doing nothing at all.
+                  */}
+                  <Pressable
+                    onPress={() => viewDocument(doc)}
+                    disabled={openingDoc !== null}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${doc.name}`}
+                    accessibilityState={{ busy: openingDoc === doc.id }}
+                    style={({ pressed }) => [styles.eye, pressed && styles.pressed]}
+                  >
+                    {openingDoc === doc.id ? (
+                      <ActivityIndicator size="small" color={palette.navy} />
+                    ) : (
+                      <Icon
+                        name="eye"
+                        size={14}
+                        color={doc.hasFile ? palette.navy : palette.slate400}
+                      />
+                    )}
+                  </Pressable>
+                </View>
+
+                {/* Issued · Valid till, the validity chip, and — while a verdict
+                    is still to be given — why it cannot or should not be yet.
+                    Then the file action: Upload with no scan, Replace with one. */}
+                <View style={styles.docDetail}>
+                  {datesShown ? (
+                    <DocumentDates
+                      kind={doc.kind}
+                      issuedAt={doc.issuedAt}
+                      expiresAt={doc.expiresAt}
+                    />
+                  ) : null}
+                  {blocked ? (
+                    <DocumentNotice
+                      tone="bad"
+                      message={doc.blocker ?? ''}
+                      style={styles.docNotice}
+                    />
+                  ) : askForDates ? (
+                    <DocumentNotice
+                      tone="warn"
+                      message={`No expiry date on file — record the dates from the ${documentLabel(
+                        doc.kind,
+                      )} before approving it.`}
+                      actionLabel="Add dates"
+                      onAction={() => editDocument(editKind, editName)}
+                      style={styles.docNotice}
+                    />
+                  ) : null}
+                  <DocumentFileButton
+                    hasFile={doc.hasFile}
+                    paperName={doc.name}
+                    onPress={() => uploadDocument(doc)}
+                    style={
+                      datesShown || blocked || askForDates ? styles.fileBtnGap : null
+                    }
+                  />
+                </View>
+              </View>
+            );
+          })}
         </Card>
 
         {/*
@@ -962,6 +1235,10 @@ export const VehicleDetailsScreen: React.FC = () => {
           </>
         ) : null}
       </Content>
+
+      {/* "RC Book (back) uploaded — pending your review." Above the footer,
+          never over it. */}
+      <Toast message={toast} onHide={hideToast} />
 
       <Footer>
         <View style={styles.footerRow}>
@@ -1011,6 +1288,18 @@ export const VehicleDetailsScreen: React.FC = () => {
         title={viewer?.title}
         onClose={closeViewer}
       />
+
+      {/* Upload or replace one side of one paper. Mounted per paper, so it
+          always opens on that paper's own number and dates. */}
+      {uploadFor ? (
+        <DocumentUploadSheet
+          key={`${uploadFor.kind}-${uploadFor.hasFile}`}
+          target={uploadFor}
+          onClose={closeUpload}
+          onSubmit={submitUpload}
+          onUploaded={uploaded}
+        />
+      ) : null}
     </Screen>
   );
 };
@@ -1085,6 +1374,7 @@ const styles = StyleSheet.create({
   sectionGap: { marginTop: s(14) },
 
   driverCard: { flexDirection: 'row', alignItems: 'center' },
+  driverPapers: { marginTop: s(9) },
   driverAvatar: {
     width: s(38),
     height: s(38),
@@ -1173,12 +1463,19 @@ const styles = StyleSheet.create({
     marginTop: s(2),
   },
 
-  docRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  docItem: {
     paddingVertical: s(11),
     paddingHorizontal: s(12),
   },
+  docRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  // Under the name column: the 26 icon well plus its 10 gap.
+  docDetail: { marginLeft: s(36), marginTop: s(5) },
+  docNotice: { marginTop: s(7) },
+  // Upload / Replace under the dates and any notice.
+  fileBtnGap: { marginTop: s(8) },
   docDivider: {
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: palette.divider,
@@ -1187,7 +1484,6 @@ const styles = StyleSheet.create({
   docBody: { flex: 1, marginLeft: s(10) },
   docName: font(11, '800', { color: palette.navy }),
   docMeta: font(9, '400', { color: palette.slate500 }),
-  docMetaRed: font(9, '800', { color: palette.red }),
   legend: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1259,6 +1555,8 @@ const styles = StyleSheet.create({
     backgroundColor: palette.redTint,
     borderColor: palette.redSoft,
   },
+  // An expired paper: the server refuses it, so the tick says so by look.
+  reviewDisabled: { opacity: 0.35 },
   docApproved: {
     width: s(28),
     height: s(28),

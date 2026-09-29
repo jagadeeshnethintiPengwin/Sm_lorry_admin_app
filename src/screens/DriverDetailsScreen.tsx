@@ -12,7 +12,15 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { driverService, tripService } from '@services/fleet.service';
+import {
+  driverService,
+  tripService,
+  vehicleService,
+} from '@services/fleet.service';
+import type {
+  DocumentDateFields,
+  FleetDocument,
+} from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 
 import {
@@ -21,14 +29,22 @@ import {
   Card,
   ConfirmDialog,
   Content,
+  DocumentDates,
+  DocumentDatesSheet,
+  DocumentFileButton,
+  DocumentNotice,
+  DocumentUploadSheet,
   DriverGeoMap,
   Icon,
   IconWell,
   ImageViewerModal,
+  PaperList,
   RadialGlow,
   Screen,
   Select,
+  Toast,
 } from '@components/index';
+import type { DocumentUploadTarget } from '@components/index';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -38,18 +54,40 @@ import type { IconName } from '@components/common/Icon';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { isImageDoc } from '@utils/mediaUrl';
+import { distanceOf, kmProgress } from '@utils/distance';
+import {
+  approvalBlocker,
+  approveAllSummary,
+  canonicalKind,
+  carriesDates,
+  documentLabel,
+  needsExpiry,
+  toDateInput,
+} from '@utils/documentDates';
 import type { RootStackParamList } from '@navigation/types';
+import { vehiclePapers } from '@utils/fleetPapers';
+import {
+  canUploadKind,
+  missingSlots,
+  slotOf,
+  slotOrder,
+  type DocumentSlot,
+  type UploadBody,
+} from '@utils/documentUpload';
 
 /**
  * Screen 11 — Driver Profile.
  *
  *   navy hero (gold-ringed 60px avatar, VERIFIED · ONLINE chip, call button) ·
  *   stats card overlapping by -24px (TRIPS / EXPERIENCE / ON TIME) ·
- *   CURRENT TRIP navy card · ASSIGNED VEHICLE row · PERSONAL DETAILS
- *   (DL / Aadhar / PAN, each VERIFIED) · outline Edit Driver Profile
+ *   CURRENT TRIP navy card · ASSIGNED VEHICLE row · DOCUMENTS (DL / Aadhaar /
+ *   PAN, each with its issue and expiry dates, a validity chip and the
+ *   office's approve / reject) · outline Edit Driver Profile
  */
 type KycRow = {
   id: string;
+  /** The kind as filed (`DL`, `AADHAAR`, a legacy `LICENCE`…) — dates are saved back under it. */
+  kind: string;
   title: string;
   meta: string;
   icon: IconName;
@@ -58,6 +96,24 @@ type KycRow = {
   reviewStatus: 'APPROVED' | 'PENDING' | 'REJECTED' | string;
   /** Whether the scan is an image (opens in-app) rather than a PDF (opens out). */
   isImage: boolean;
+  /** Whether a scan is on file at all — Upload when not, Replace when so. */
+  hasFile: boolean;
+  /** The number on the document row itself — what an upload compares against. */
+  number: string | null;
+  /** The "given date" and "valid till" printed on the paper, as the API sent them. */
+  issuedAt: string | null;
+  expiresAt: string | null;
+  /** Whether the paper has dates of its own (not a photo, not a card's back). */
+  hasDates: boolean;
+  /**
+   * The expiry the dates sheet opens with. The document's own, or — for a
+   * licence filed before documents carried dates — the one on the driver.
+   */
+  prefillExpiry: string | null;
+  /** Why the server would refuse to approve it (it has expired), or null. */
+  blocker: string | null;
+  /** A licence with no expiry on file — worth fixing before approving. */
+  missingExpiry: boolean;
 };
 
 /** A pending decision or outcome shown by the dialog at the foot of the screen. */
@@ -76,6 +132,22 @@ const AVAILABILITY_OPTIONS = [
   { label: 'Offline', value: 'OFFLINE' },
   { label: 'In Trip', value: 'ON_TRIP' },
 ];
+
+/** Each personal paper's icon and tint — both sides of a card share them. */
+const KYC_LOOK: Record<string, { icon: IconName; bg: string; color: string }> = {
+  DL: { icon: 'id-card', bg: palette.goldTint, color: palette.gold },
+  AADHAAR: { icon: 'fingerprint', bg: palette.navyTint, color: palette.navy },
+  PAN: { icon: 'credit-card', bg: palette.redTint, color: palette.red },
+};
+
+/**
+ * One line of the DOCUMENTS card: a paper on file, or an empty slot for one
+ * that has never been filed — so the office can add a missing licence back or
+ * PAN from here rather than only review what the driver sent.
+ */
+type KycEntry =
+  | { type: 'doc'; row: KycRow; order: number }
+  | { type: 'slot'; slot: DocumentSlot; order: number };
 
 
 
@@ -99,6 +171,21 @@ export const DriverDetailsScreen: React.FC = () => {
     id?: string;
     registration?: string;
   } | null;
+
+  /*
+   * The assigned lorry's papers, for the ASSIGNED VEHICLE card. The driver
+   * record joins only the truck's columns, so its RC / INS / FIT / PUC and
+   * their dates come from the vehicle's own record.
+   */
+  const vehicleId = vehicle?.id ?? '';
+  const vehicleRecord = useApi(
+    () => (vehicleId ? vehicleService.get(vehicleId) : Promise.resolve(null)),
+    [vehicleId],
+  );
+  const vehicleDocs = useMemo(
+    () => (vehicleRecord.data ? vehiclePapers(vehicleRecord.data) : []),
+    [vehicleRecord.data],
+  );
   const mobile = (data?.user as { mobile?: string } | undefined)?.mobile;
   const name = (data?.user as { name?: string } | undefined)?.name ?? '—';
   const initials =
@@ -117,60 +204,92 @@ export const DriverDetailsScreen: React.FC = () => {
    * including one who had uploaded nothing. The API returns the real rows,
    * each with the health the backend computed from its expiry.
    */
-  /** The licence, which hangs off the driver rather than the document rows. */
-  const licence = data?.licenceNumber
-    ? [
-        String(data.licenceNumber),
-        data.licenceValid
-          ? `Till ${new Date(String(data.licenceValid)).getFullYear()}`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : null;
+  /*
+   * The licence number, which hangs off the driver rather than the document
+   * rows. It used to carry `Till 2029` too — the year alone, off the driver's
+   * column — which is not enough to review a licence against its scan. The
+   * dates now come from the DL document itself, in full, on their own line.
+   */
+  const licence = data?.licenceNumber ? String(data.licenceNumber) : null;
+  const licenceValid = data?.licenceValid ? String(data.licenceValid) : null;
 
   const kyc = useMemo<KycRow[]>(() => {
-    const look: Record<string, { title: string; icon: IconName; bg: string; color: string }> = {
-      DL: { title: 'Driving License', icon: 'id-card', bg: palette.goldTint, color: palette.gold },
-      LICENCE: { title: 'Driving License', icon: 'id-card', bg: palette.goldTint, color: palette.gold },
-      AADHAAR: { title: 'Aadhaar', icon: 'fingerprint', bg: palette.navyTint, color: palette.navy },
-      AADHAAR_BACK: { title: 'Aadhaar (back)', icon: 'fingerprint', bg: palette.navyTint, color: palette.navy },
-      PAN: { title: 'PAN Card', icon: 'credit-card', bg: palette.redTint, color: palette.red },
-    };
-    const rows = (data?.documents ?? []) as Array<Record<string, any>>;
+    const rows = (data?.documents ?? []) as FleetDocument[];
+    const now = new Date();
     return rows.map(row => {
       const kind = String(row.kind ?? '');
-      const style = look[kind] ?? {
-        title: kind.replace(/_/g, ' '),
-        icon: 'file-text' as IconName,
-        bg: palette.navyTint,
-        color: palette.navy,
+      // Named by side — `Driving License (back)` rather than `DL BACK` — with
+      // the legacy `LICENCE` read as the licence it is.
+      const slot = slotOf(kind);
+      const style = {
+        title: slot.fullTitle,
+        ...(KYC_LOOK[slot.base] ?? {
+          icon: 'file-text' as IconName,
+          bg: palette.navyTint,
+          color: palette.navy,
+        }),
       };
-      const till = row.expiresAt
-        ? `Till ${new Date(row.expiresAt).getFullYear()}`
-        : null;
+      const hasFile = Boolean(row.fileUrl);
       /*
        * The licence number lives on the driver, not on the document row.
        * `Document.number` is null for scans filed by the Add Driver screen,
        * so the DL row would read a bare "On file" while the number the office
        * typed in sat one field away.
        */
-      const isLicence = kind === 'DL' || kind === 'LICENCE';
+      const isLicence = canonicalKind(kind) === 'DL';
+      const expiresAt = row.expiresAt ?? null;
       return {
         id: String(row.id),
+        kind,
         title: style.title,
         meta:
           (isLicence ? licence : null) ??
-          ([row.number, till].filter(Boolean).join(' · ') || 'On file'),
+          (row.number || (hasFile ? 'On file' : 'No scan on file')),
         icon: style.icon,
         bg: style.bg,
         color: style.color,
         reviewStatus: String(row.reviewStatus ?? 'PENDING'),
         // An image is read in-app; a PDF still opens outside.
         isImage: isImageDoc(row.fileUrl),
+        hasFile,
+        number: row.number ?? null,
+        issuedAt: row.issuedAt ?? null,
+        expiresAt,
+        hasDates: carriesDates(kind),
+        prefillExpiry: expiresAt ?? (isLicence ? licenceValid : null),
+        blocker: approvalBlocker({ kind, expiresAt }, now),
+        missingExpiry: needsExpiry(kind, expiresAt),
       };
     });
-  }, [data?.documents, licence]);
+  }, [data?.documents, licence, licenceValid]);
+
+  /*
+   * The list as drawn: every paper on file, plus an empty "Upload" slot for
+   * each of the driver's own papers that was never filed — licence and Aadhaar
+   * front and back, PAN — each side beside its partner. Slots only once the
+   * record has loaded, so a slow read never flashes five "missing" rows.
+   */
+  const kycEntries = useMemo<KycEntry[]>(() => {
+    if (!data) {
+      return [];
+    }
+    const entries: KycEntry[] = [
+      ...kyc.map(row => ({
+        type: 'doc' as const,
+        row,
+        order: slotOrder('driver', row.kind),
+      })),
+      ...missingSlots('driver', (data.documents ?? []) as FleetDocument[]).map(
+        slot => ({
+          type: 'slot' as const,
+          slot,
+          order: slotOrder('driver', slot.kind),
+        }),
+      ),
+    ];
+    // Stable, so papers the list does not know keep the server's order.
+    return entries.sort((a, b) => a.order - b.order);
+  }, [data, kyc]);
 
   /*
    * The onboarding gate. A driver cannot be assigned a trip until every paper is
@@ -183,12 +302,26 @@ export const DriverDetailsScreen: React.FC = () => {
     () => kyc.filter(row => row.reviewStatus !== 'APPROVED').length,
     [kyc],
   );
+  /*
+   * What "Approve all" can actually clear. An expired paper is left pending by
+   * the server, so it is not counted in the button — the row itself says why
+   * it cannot be approved and what to ask the driver for instead.
+   */
+  const approvableCount = useMemo(
+    () =>
+      kyc.filter(row => row.reviewStatus !== 'APPROVED' && !row.blocker).length,
+    [kyc],
+  );
 
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [approvingAll, setApprovingAll] = useState(false);
   const [openingDoc, setOpeningDoc] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
+
+  /** The paper whose dates are open in the dates sheet, if any. */
+  const [datesFor, setDatesFor] = useState<KycRow | null>(null);
+  const closeDates = useCallback(() => setDatesFor(null), []);
 
   /** The scan currently open in the in-app image viewer, if any. */
   const [viewer, setViewer] = useState<{ uri: string; title: string } | null>(
@@ -233,12 +366,31 @@ export const DriverDetailsScreen: React.FC = () => {
     [driverId],
   );
 
+  /*
+   * A refusal is shown as the server wrote it. Approving an expired paper is
+   * the one the office will meet — "This driving licence expired on 12 Mar
+   * 2026 — ask for the renewed one instead of approving it." — and it was
+   * swallowed: the button spun, stopped, and the paper stayed pending with no
+   * word as to why.
+   */
   const reviewDoc = useCallback(
     async (documentId: string, status: 'APPROVED' | 'REJECTED') => {
       setReviewingId(documentId);
       try {
         await driverService.reviewDocument(driverId, documentId, status);
         await refetch();
+      } catch (failure) {
+        setDialog({
+          tone: 'danger',
+          icon: 'alert-circle',
+          title: status === 'APPROVED' ? 'Could not approve' : 'Could not reject',
+          message:
+            failure instanceof Error
+              ? failure.message
+              : 'The review could not be saved. Try again.',
+          confirmLabel: 'Close',
+          onConfirm: () => setDialog(null),
+        });
       } finally {
         setReviewingId(null);
       }
@@ -246,15 +398,162 @@ export const DriverDetailsScreen: React.FC = () => {
     [driverId, refetch],
   );
 
+  /*
+   * Approve all, then say what happened. The server approves what is in date
+   * and leaves an expired paper pending, so "approved 2, 1 left pending" is a
+   * real outcome the office needs told rather than inferred from the list.
+   */
   const approveAll = useCallback(async () => {
     setApprovingAll(true);
     try {
-      await driverService.approveAllDocuments(driverId);
+      const result = await driverService.approveAllDocuments(driverId);
+      const summary = approveAllSummary(result);
+      setDialog({
+        tone: summary.tone === 'warn' ? 'gold' : 'success',
+        icon: summary.tone === 'warn' ? 'alert-triangle' : 'check-circle-2',
+        title: summary.title,
+        message: summary.message,
+        confirmLabel: 'Got it',
+        onConfirm: () => setDialog(null),
+      });
       await refetch();
+    } catch (failure) {
+      setDialog({
+        tone: 'danger',
+        icon: 'alert-circle',
+        title: 'Could not approve',
+        message:
+          failure instanceof Error
+            ? failure.message
+            : 'The documents could not be approved. Try again.',
+        confirmLabel: 'Close',
+        onConfirm: () => setDialog(null),
+      });
     } finally {
       setApprovingAll(false);
     }
   }, [driverId, refetch]);
+
+  /*
+   * Saving a paper's dates from the sheet. Dates alone never reset the review
+   * — only a new number or scan does — so an approved licence stays approved
+   * while its expiry is corrected. Throws on refusal; the sheet shows the
+   * server's sentence.
+   *
+   * A licence's expiry is also kept on the driver (`licenceValid`, which the
+   * roster and the edit form read), so it follows the document's. Best-effort:
+   * that column refuses a date that has already passed, and the document —
+   * which is what the review gate reads — is already saved.
+   */
+  const saveDates = useCallback(
+    async (row: KycRow, dates: DocumentDateFields) => {
+      await driverService.saveDocument(driverId, { kind: row.kind, ...dates });
+      if (
+        canonicalKind(row.kind) === 'DL' &&
+        dates.expiresAt &&
+        dates.expiresAt > toDateInput(new Date())
+      ) {
+        await driverService
+          .update(driverId, { licenceValid: dates.expiresAt })
+          .catch(() => undefined);
+      }
+      await refetch();
+    },
+    [driverId, refetch],
+  );
+
+  /*
+   * Uploading or replacing a scan, from the office.
+   *
+   * The sheet uploads the file and hands back the body; it is filed with the
+   * same upsert-by-kind the driver app uses (`POST /drivers/:id/documents`), so
+   * a replacement never leaves two rows for one paper. A new scan sends the
+   * paper back to PENDING — the Approve button below is how it is cleared.
+   */
+  const [uploadFor, setUploadFor] = useState<DocumentUploadTarget | null>(null);
+  const closeUpload = useCallback(() => setUploadFor(null), []);
+  const [toast, setToast] = useState<string | null>(null);
+  const hideToast = useCallback(() => setToast(null), []);
+
+  const ownerLabel = name !== '—' ? name : undefined;
+  const uploadDoc = useCallback(
+    (row: KycRow) =>
+      setUploadFor({
+        owner: 'driver',
+        kind: row.kind,
+        ownerLabel,
+        hasFile: row.hasFile,
+        number: row.number,
+        issuedAt: row.issuedAt,
+        expiresAt: row.expiresAt,
+        // A licence filed before documents carried them: start from the number
+        // and expiry kept on the driver, and file them onto the paper.
+        suggested:
+          canonicalKind(row.kind) === 'DL'
+            ? { number: licence, expiresAt: licenceValid }
+            : undefined,
+      }),
+    [licence, licenceValid, ownerLabel],
+  );
+  const uploadSlot = useCallback(
+    (slot: DocumentSlot) =>
+      setUploadFor({
+        owner: 'driver',
+        kind: slot.kind,
+        ownerLabel,
+        hasFile: false,
+        suggested:
+          slot.kind === 'DL'
+            ? { number: licence, expiresAt: licenceValid }
+            : undefined,
+      }),
+    [licence, licenceValid, ownerLabel],
+  );
+
+  /*
+   * A licence's number and expiry are also kept on the driver (the roster and
+   * the edit form read them, and this list shows that number), so they follow
+   * the paper — best-effort, as with the dates: the column refuses a lapsed
+   * expiry or a number another driver holds, and the paper is already filed.
+   */
+  const submitUpload = useCallback(
+    async (body: UploadBody) => {
+      await driverService.saveDocument(driverId, body);
+      if (body.kind === 'DL') {
+        const mirror = {
+          ...(body.number ? { licenceNumber: body.number } : {}),
+          ...(body.expiresAt && body.expiresAt > toDateInput(new Date())
+            ? { licenceValid: body.expiresAt }
+            : {}),
+        };
+        if (Object.keys(mirror).length > 0) {
+          await driverService.update(driverId, mirror).catch(() => undefined);
+        }
+      }
+    },
+    [driverId],
+  );
+  const uploaded = useCallback(
+    (message: string) => {
+      setUploadFor(null);
+      setToast(message);
+      refetch();
+    },
+    [refetch],
+  );
+
+  /* The eye on a paper with nothing filed says so, and where to add one. */
+  const explainNoScan = useCallback((title: string) => {
+    setDialog({
+      tone: 'gold',
+      icon: 'file-text',
+      title,
+      message:
+        'No scan has been filed for this document yet. Use Upload under it to add one.',
+      confirmLabel: 'Got it',
+      onConfirm: () => setDialog(null),
+    });
+  }, []);
 
   /*
    * Removing a driver — the same delete the web panel has. The API refuses it
@@ -580,10 +879,7 @@ export const DriverDetailsScreen: React.FC = () => {
                 <>
                   <View style={styles.tripHead}>
                     <Text style={styles.tripRef}>{trip.reference}</Text>
-                    <Text style={styles.tripKm}>
-                      {Math.round(Number(trip.coveredKm ?? 0))}/
-                      {Math.round(Number(trip.distanceKm ?? 0))} KM
-                    </Text>
+                    <Text style={styles.tripKm}>{kmProgress(distanceOf(trip))}</Text>
                   </View>
                   {/*
                     The live board sends the leg as one `A → B` string rather
@@ -639,30 +935,38 @@ export const DriverDetailsScreen: React.FC = () => {
                 ? `Open vehicle ${vehicle.registration}`
                 : 'No vehicle assigned'
             }
-            style={styles.vehicleRow}
           >
-            <IconWell
-              icon="truck"
-              size={38}
-              iconSize={20}
-              backgroundColor={palette.goldTint}
-              color={palette.gold}
-              borderRadius={radius.lg}
-            />
-            <View style={styles.vehicleBody}>
-              <Text style={styles.vehicleReg}>
-                {vehicle?.registration ?? 'No vehicle assigned'}
-              </Text>
-              <Text style={styles.vehicleModel}>
-                {[
-                  (vehicle as Record<string, any> | null)?.type,
-                  (vehicle as Record<string, any> | null)?.model,
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || '—'}
-              </Text>
+            <View style={styles.vehicleRow}>
+              <IconWell
+                icon="truck"
+                size={38}
+                iconSize={20}
+                backgroundColor={palette.goldTint}
+                color={palette.gold}
+                borderRadius={radius.lg}
+              />
+              <View style={styles.vehicleBody}>
+                <Text style={styles.vehicleReg}>
+                  {vehicle?.registration ?? 'No vehicle assigned'}
+                </Text>
+                <Text style={styles.vehicleModel}>
+                  {[
+                    (vehicle as Record<string, any> | null)?.type,
+                    (vehicle as Record<string, any> | null)?.model,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || '—'}
+                </Text>
+              </View>
+              <Icon name="chevron-right" size={16} color={palette.slate400} />
             </View>
-            <Icon name="chevron-right" size={16} color={palette.slate400} />
+            {/* The lorry's RC / INS / FIT / PUC with their dates; the chip
+                only on a paper that needs attention. */}
+            <PaperList
+              papers={vehicleDocs}
+              chip="issues"
+              style={styles.vehiclePapers}
+            />
           </Card>
         </View>
 
@@ -689,15 +993,17 @@ export const DriverDetailsScreen: React.FC = () => {
         <View style={styles.block}>
           <View style={styles.sectionRow}>
             <Text style={[styles.section, styles.sectionNoMargin]}>DOCUMENTS</Text>
-            {pendingCount > 0 ? (
+            {approvableCount > 0 ? (
               <Pressable
                 style={styles.approveAllBtn}
                 disabled={approvingAll}
                 onPress={approveAll}
+                accessibilityRole="button"
+                accessibilityLabel="Approve all pending documents"
               >
                 <Icon name="check-circle-2" size={12} color={palette.navy} />
                 <Text style={styles.approveAllText}>
-                  {approvingAll ? 'Approving…' : `Approve all (${pendingCount})`}
+                  {approvingAll ? 'Approving…' : `Approve all (${approvableCount})`}
                 </Text>
               </Pressable>
             ) : null}
@@ -715,30 +1021,83 @@ export const DriverDetailsScreen: React.FC = () => {
           ) : null}
 
           <View style={styles.kycCard}>
-            {!kyc.length ? (
-              <View style={styles.kycRow}>
+            {data && !kyc.length ? (
+              <View style={[styles.kycRow, styles.kycDivider]}>
                 <Text style={styles.noKyc}>
-                  No documents have been filed for this driver.
+                  No documents have been filed for this driver yet — upload them below.
                 </Text>
               </View>
             ) : null}
-            {kyc.map((row, index) => {
+            {kycEntries.map((entry, index) => {
+              const divided =
+                index < kycEntries.length - 1 ? styles.kycDivider : undefined;
+
+              /*
+               * A paper that was never filed: named, marked as missing, and
+               * one tap from being uploaded.
+               */
+              if (entry.type === 'slot') {
+                const { slot } = entry;
+                return (
+                  <View key={`slot-${slot.kind}`} style={divided}>
+                    <View style={[styles.kycRow, styles.kycRowTight]}>
+                      <IconWell
+                        icon={KYC_LOOK[slot.base]?.icon ?? 'file-text'}
+                        size={26}
+                        iconSize={14}
+                        backgroundColor={palette.surfaceAlt}
+                        color={palette.slate400}
+                        borderRadius={radius.md}
+                      />
+                      <View style={styles.kycBody}>
+                        <Text style={styles.kycTitle}>{slot.fullTitle}</Text>
+                        <Text style={styles.kycMeta}>
+                          {slot.optional ? 'Optional · not on file' : 'Not on file'}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.reviewRow}>
+                      <DocumentFileButton
+                        hasFile={false}
+                        paperName={slot.fullTitle}
+                        onPress={() => uploadSlot(slot)}
+                      />
+                    </View>
+                  </View>
+                );
+              }
+
+              const { row } = entry;
+              // The driver's own papers only — a truck's would land on the truck.
+              const uploadable = canUploadKind('driver', row.kind);
               const approved = row.reviewStatus === 'APPROVED';
               const rejected = row.reviewStatus === 'REJECTED';
               const busy = reviewingId === row.id;
+              /*
+               * The review state, explained. An expired paper cannot be
+               * approved — the server refuses it — so Approve is greyed out and
+               * the reason sits right above it. A licence with no expiry on
+               * file can still be approved, but the office is asked to copy
+               * the dates off the scan first, one tap away.
+               */
+              const blocked = !approved && row.blocker !== null;
+              const askForDates = !approved && !blocked && row.missingExpiry;
+              const hasDetail = row.hasDates || blocked || askForDates;
               return (
-                <View
-                  key={row.id}
-                  style={index < kyc.length - 1 ? styles.kycDivider : undefined}
-                >
+                <View key={row.id} style={divided}>
                   <Pressable
-                    onPress={() => viewDoc(row.id, row.title, row.isImage)}
+                    onPress={() =>
+                      row.hasFile
+                        ? viewDoc(row.id, row.title, row.isImage)
+                        : explainNoScan(row.title)
+                    }
                     disabled={openingDoc !== null}
                     accessibilityRole="button"
                     accessibilityLabel={`Open ${row.title}`}
                     accessibilityState={{ busy: openingDoc === row.id }}
                     style={({ pressed }) => [
                       styles.kycRow,
+                      hasDetail && styles.kycRowTight,
                       pressed && styles.pressed,
                     ]}
                   >
@@ -784,27 +1143,91 @@ export const DriverDetailsScreen: React.FC = () => {
                     )}
                   </Pressable>
 
-                  {!approved ? (
+                  {hasDetail ? (
+                    <View
+                      style={[
+                        styles.kycDetail,
+                        approved && !uploadable ? styles.kycDetailLast : null,
+                      ]}
+                    >
+                      {/* Issued · Valid till, and the chip saying how long is left.
+                          "Edit dates" corrects either without re-filing the scan. */}
+                      <DocumentDates
+                        kind={row.kind}
+                        issuedAt={row.issuedAt}
+                        expiresAt={row.expiresAt}
+                        actionLabel="Edit dates"
+                        onAction={
+                          row.hasDates && !askForDates
+                            ? () => setDatesFor(row)
+                            : undefined
+                        }
+                      />
+                      {blocked ? (
+                        <DocumentNotice
+                          tone="bad"
+                          message={row.blocker ?? ''}
+                          style={styles.kycNotice}
+                        />
+                      ) : askForDates ? (
+                        <DocumentNotice
+                          tone="warn"
+                          message={`No expiry date on file — copy the dates from the ${documentLabel(
+                            row.kind,
+                          )} before approving it.`}
+                          actionLabel="Add dates"
+                          onAction={() => setDatesFor(row)}
+                          style={styles.kycNotice}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {/* The verdict, and the file action beside it: Upload when no
+                      scan is on file, Replace when one is. */}
+                  {!approved || uploadable ? (
                     <View style={styles.reviewRow}>
-                      <Pressable
-                        style={[styles.reviewBtn, styles.reviewApprove]}
-                        disabled={busy}
-                        onPress={() => reviewDoc(row.id, 'APPROVED')}
-                      >
-                        <Icon name="check-circle-2" size={12} color={palette.navy} />
-                        <Text style={styles.reviewApproveText}>
-                          {busy ? 'Saving…' : 'Approve'}
-                        </Text>
-                      </Pressable>
-                      {!rejected ? (
-                        <Pressable
-                          style={[styles.reviewBtn, styles.reviewReject]}
-                          disabled={busy}
-                          onPress={() => reviewDoc(row.id, 'REJECTED')}
-                        >
-                          <Icon name="x" size={12} color={palette.red} />
-                          <Text style={styles.reviewRejectText}>Reject</Text>
-                        </Pressable>
+                      {!approved ? (
+                        <>
+                          <Pressable
+                            style={[
+                              styles.reviewBtn,
+                              styles.reviewApprove,
+                              blocked && styles.reviewDisabled,
+                            ]}
+                            disabled={busy || blocked}
+                            onPress={() => reviewDoc(row.id, 'APPROVED')}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Approve ${row.title}`}
+                            accessibilityHint={row.blocker ?? undefined}
+                            accessibilityState={{ disabled: busy || blocked, busy }}
+                          >
+                            <Icon name="check-circle-2" size={12} color={palette.navy} />
+                            <Text style={styles.reviewApproveText}>
+                              {busy ? 'Saving…' : 'Approve'}
+                            </Text>
+                          </Pressable>
+                          {!rejected ? (
+                            <Pressable
+                              style={[styles.reviewBtn, styles.reviewReject]}
+                              disabled={busy}
+                              onPress={() => reviewDoc(row.id, 'REJECTED')}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Reject ${row.title}`}
+                            >
+                              <Icon name="x" size={12} color={palette.red} />
+                              <Text style={styles.reviewRejectText}>Reject</Text>
+                            </Pressable>
+                          ) : null}
+                        </>
+                      ) : null}
+                      {uploadable ? (
+                        <DocumentFileButton
+                          hasFile={row.hasFile}
+                          paperName={row.title}
+                          onPress={() => uploadDoc(row)}
+                          style={!approved ? styles.fileBtnGap : null}
+                        />
                       ) : null}
                     </View>
                   ) : null}
@@ -835,6 +1258,9 @@ export const DriverDetailsScreen: React.FC = () => {
         </View>
       </Content>
 
+      {/* "Driving License uploaded — pending your review." */}
+      <Toast message={toast} onHide={hideToast} safeBottom />
+
       <ConfirmDialog
         visible={dialog !== null}
         tone={dialog?.tone}
@@ -846,6 +1272,20 @@ export const DriverDetailsScreen: React.FC = () => {
         onCancel={closeDialog}
       />
 
+      {/* One paper's Issued On / Valid Till, recorded or corrected. Mounted
+          per paper so it always opens on that paper's own dates. */}
+      {datesFor ? (
+        <DocumentDatesSheet
+          key={datesFor.id}
+          title={datesFor.title}
+          kind={datesFor.kind}
+          issuedAt={datesFor.issuedAt}
+          expiresAt={datesFor.prefillExpiry}
+          onClose={closeDates}
+          onSave={dates => saveDates(datesFor, dates)}
+        />
+      ) : null}
+
       {/* An image scan, read inside the app. */}
       <ImageViewerModal
         visible={viewer !== null}
@@ -853,6 +1293,18 @@ export const DriverDetailsScreen: React.FC = () => {
         title={viewer?.title}
         onClose={closeViewer}
       />
+
+      {/* Upload or replace one side of one paper. Mounted per paper, so it
+          always opens on that paper's own number and dates. */}
+      {uploadFor ? (
+        <DocumentUploadSheet
+          key={`${uploadFor.kind}-${uploadFor.hasFile}`}
+          target={uploadFor}
+          onClose={closeUpload}
+          onSubmit={submitUpload}
+          onUploaded={uploaded}
+        />
+      ) : null}
     </Screen>
   );
 };
@@ -970,6 +1422,7 @@ const styles = StyleSheet.create({
 
   vehicleRow: { flexDirection: 'row', alignItems: 'center' },
   vehicleBody: { flex: 1, marginHorizontal: s(10) },
+  vehiclePapers: { marginTop: s(9) },
   callDisabled: { opacity: 0.4 },
   noTrip: font(11, '700', { color: 'rgba(255,255,255,0.7)' }),
   noKyc: font(11, '600', { color: palette.slate500 }),
@@ -991,7 +1444,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: palette.divider,
   },
+  // With dates beneath, the row gives up most of its bottom padding to them.
+  kycRowTight: { paddingBottom: s(5) },
   kycBody: { flex: 1, marginHorizontal: s(11) },
+  /*
+   * Dates, chip and notice, set under the title column (12 row padding + 26
+   * icon well + 11 gap) so they read as part of the paper above them.
+   */
+  kycDetail: {
+    paddingLeft: s(49),
+    paddingRight: s(12),
+    paddingBottom: s(9),
+  },
+  kycDetailLast: { paddingBottom: s(11) },
+  kycNotice: { marginTop: s(7) },
   kycTitle: font(11, '800', { color: palette.navy }),
   kycMeta: font(9, '400', { color: palette.slate500 }),
   pillGold: {
@@ -1047,9 +1513,11 @@ const styles = StyleSheet.create({
   statusPendingText: { color: '#8a5a00' },
   statusRejected: { backgroundColor: '#fff1f2' },
   statusRejectedText: { color: palette.red },
+  // Under the title column too, so the actions line up with what they judge.
   reviewRow: {
     flexDirection: 'row',
-    paddingHorizontal: s(12),
+    paddingLeft: s(49),
+    paddingRight: s(12),
     paddingBottom: s(11),
   },
   reviewBtn: {
@@ -1060,12 +1528,16 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
   },
   reviewApprove: { backgroundColor: palette.goldSoft },
+  // An expired paper: the server refuses it, so the button says so by look.
+  reviewDisabled: { opacity: 0.4 },
   reviewApproveText: {
     ...font(10, '800', { color: palette.navy }),
     marginLeft: s(5),
   },
   // Reject is optional and always second, so it carries the row's gap.
   reviewReject: { backgroundColor: '#fff1f2', marginLeft: s(8) },
+  // Upload / Replace after the verdict buttons; first in line once approved.
+  fileBtnGap: { marginLeft: s(8) },
   reviewRejectText: {
     ...font(10, '800', { color: palette.red }),
     marginLeft: s(5),

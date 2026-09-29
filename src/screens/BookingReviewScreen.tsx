@@ -22,9 +22,11 @@ import {
   ContactPersonRow,
   Content,
   CustomerCard,
+  FleetPapers,
   Footer,
   Icon,
   IconWell,
+  PaperList,
   RadialGlow,
   Screen,
   Select,
@@ -57,6 +59,8 @@ import {
 } from '@services/fleet.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
+import { distanceOf, formatPlanned, type DistanceSource } from '@utils/distance';
+import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
 import { useApi } from '@hooks/useApi';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import type { IconName } from '@components/common/Icon';
@@ -78,7 +82,9 @@ type Dialog = {
  *   navy hero (#ST-2026-8842, blinking PENDING chip, route, meta strip) ·
  *   CUSTOMER card (the full record, call / WhatsApp, Full details) · LOCATIONS (loading / unloading + receiver) · PACKAGE 2×2 ·
  *   attached documents pair · ASSIGN VEHICLE and ASSIGN DRIVER selects, each
- *   with the confirmed best-match card · Reject / Approve & Dispatch footer
+ *   with the confirmed best-match card and its papers (Issued · Valid till,
+ *   expired / expiring / not approved called out) · Reject / Approve &
+ *   Dispatch footer
  */
 /*
  * The assign lists were three hardcoded lorries and three hardcoded people,
@@ -296,30 +302,35 @@ export const BookingReviewScreen: React.FC = () => {
     }
   }, []);
 
-  const vehicleOptions = useMemo(
-    () =>
-      (fleet.data ?? []).map(row => ({
+  /*
+   * Each candidate carries its papers into the picker — the truck's RC / INS /
+   * FIT / PUC, the driver's licence — with their Issued · Valid till dates, so
+   * a lapsed policy is seen before the lorry is chosen, not after.
+   */
+  const vehicleOptions = useMemo(() => {
+    const now = new Date();
+    return (fleet.data ?? []).map(row => ({
+      value: String(row.id),
+      label: [row.registration, row.type && `(${row.type})`, row.status === 'IN_TRIP' ? '— In Trip' : '— Available']
+        .filter(Boolean)
+        .join(' '),
+      detail: <PaperList papers={vehiclePapers(row, now)} chip="issues" />,
+    }));
+  }, [fleet.data]);
+
+  const driverOptions = useMemo(() => {
+    const now = new Date();
+    return (roster.data ?? []).map(row => {
+      const user = (row.user ?? {}) as { name?: string };
+      return {
         value: String(row.id),
-        label: [row.registration, row.type && `(${row.type})`, row.status === 'IN_TRIP' ? '— In Trip' : '— Available']
+        label: [user.name ?? 'Driver', row.status === 'ON_TRIP' ? '— On Trip' : '— Online']
           .filter(Boolean)
           .join(' '),
-      })),
-    [fleet.data],
-  );
-
-  const driverOptions = useMemo(
-    () =>
-      (roster.data ?? []).map(row => {
-        const user = (row.user ?? {}) as { name?: string };
-        return {
-          value: String(row.id),
-          label: [user.name ?? 'Driver', row.status === 'ON_TRIP' ? '— On Trip' : '— Online']
-            .filter(Boolean)
-            .join(' '),
-        };
-      }),
-    [roster.data],
-  );
+        detail: <PaperList papers={driverPapers(row, now)} />,
+      };
+    });
+  }, [roster.data]);
 
   /*
    * What is actually selected above, for the confirmation card below it.
@@ -518,8 +529,20 @@ export const BookingReviewScreen: React.FC = () => {
   const chip = STATUS_CHIP[status] ?? STATUS_CHIP.PENDING;
   const pickupPlace: string = b.pickupPlace || '—';
   const dropPlace: string = b.dropPlace || '—';
+  /*
+   * The road distance is worked out when the booking is approved and kept on
+   * its trip; the booking's own `distanceKm` is never filled in, so it is not
+   * read. Until then the hero leaves it out and Locations says when it comes.
+   */
+  const planned = distanceOf(b.trip as DistanceSource | null | undefined);
+  const roadKm =
+    planned.plannedKm !== null
+      ? formatPlanned(planned)
+      : status === 'PENDING'
+        ? 'Measured when approved'
+        : '—';
   const heroMeta = [
-    b.distanceKm ? `${b.distanceKm} km` : null,
+    planned.plannedKm !== null ? roadKm : null,
     b.vehicleType || null,
     b.pickupAt
       ? `${formatDate(b.pickupAt)}${b.timeSlot ? `, ${b.timeSlot}` : ''}`
@@ -545,6 +568,31 @@ export const BookingReviewScreen: React.FC = () => {
   const trip = (b.trip ?? null) as Record<string, any> | null;
   const assignedVehicle = (trip?.vehicle ?? null) as Record<string, any> | null;
   const assignedDriver = (trip?.driver ?? null) as Record<string, any> | null;
+
+  /*
+   * The assigned pair's papers, read from their own records.
+   *
+   * The booking joins the vehicle's columns and only the driver's Aadhaar and
+   * PAN numbers — no dates — so the licence and the truck's papers come from
+   * `/drivers/:id` and `/vehicles/:id`. Nothing is asked while the booking is
+   * still pending: there is no pair yet.
+   */
+  const assignedVehicleId = assignedVehicle?.id ? String(assignedVehicle.id) : '';
+  const assignedDriverId = assignedDriver?.id ? String(assignedDriver.id) : '';
+  const assignedVehicleRecord = useApi(
+    () =>
+      assignedVehicleId
+        ? vehicleService.get(assignedVehicleId)
+        : Promise.resolve(null),
+    [assignedVehicleId],
+  );
+  const assignedDriverRecord = useApi(
+    () =>
+      assignedDriverId
+        ? driverService.get(assignedDriverId)
+        : Promise.resolve(null),
+    [assignedDriverId],
+  );
   /*
    * How the trip is followed; the column is never empty (it defaults to BOTH).
    *
@@ -750,6 +798,11 @@ export const BookingReviewScreen: React.FC = () => {
               />
             </View>
           </View>
+
+          <View style={styles.locDistance}>
+            <Text style={styles.locLabel}>ROAD DISTANCE</Text>
+            <Text style={styles.locDistanceValue}>{roadKm}</Text>
+          </View>
         </Card>
 
         {/* Package */}
@@ -908,6 +961,20 @@ export const BookingReviewScreen: React.FC = () => {
               <Icon name="check" size={16} color={palette.gold} />
             </View>
           ) : null}
+
+          {/* The chosen lorry's papers. Approval is refused while any is
+              unapproved (the server's rule, its sentence shown if it says
+              no); an expired or expiring one is called out here first. */}
+          {chosenVehicle ? (
+            <FleetPapers
+              of="vehicle"
+              record={chosenVehicle}
+              chip="issues"
+              alerts
+              reviewBlocks
+              style={styles.matchPapers}
+            />
+          ) : null}
         </Card>
 
         {/* Assign driver */}
@@ -962,6 +1029,16 @@ export const BookingReviewScreen: React.FC = () => {
 
               <Icon name="check" size={16} color={palette.gold} />
             </View>
+          ) : null}
+
+          {chosenDriver ? (
+            <FleetPapers
+              of="driver"
+              record={chosenDriver}
+              alerts
+              reviewBlocks
+              style={styles.matchPapers}
+            />
           ) : null}
         </Card>
 
@@ -1027,6 +1104,15 @@ export const BookingReviewScreen: React.FC = () => {
               <Icon name="check" size={16} color={palette.gold} />
             </View>
           ) : null}
+          {assignedVehicle && assignedVehicleRecord.data ? (
+            <FleetPapers
+              of="vehicle"
+              record={assignedVehicleRecord.data}
+              chip="issues"
+              alerts
+              style={styles.matchPapers}
+            />
+          ) : null}
 
           {assignedDriver ? (
             <View
@@ -1071,6 +1157,14 @@ export const BookingReviewScreen: React.FC = () => {
                 <Icon name="phone" size={14} color={palette.navy} />
               </Pressable>
             </View>
+          ) : null}
+          {assignedDriver && assignedDriverRecord.data ? (
+            <FleetPapers
+              of="driver"
+              record={assignedDriverRecord.data}
+              alerts
+              style={styles.matchPapers}
+            />
           ) : null}
 
           {!assignedVehicle && !assignedDriver ? (
@@ -1322,6 +1416,21 @@ const styles = StyleSheet.create({
     marginTop: s(1),
   },
   receiverGap: { marginTop: s(8) },
+  locDistance: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: s(10),
+    paddingTop: s(10),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.border,
+  },
+  locDistanceValue: {
+    ...font(10, '800', { color: palette.navy }),
+    flexShrink: 1,
+    marginLeft: s(10),
+    textAlign: 'right',
+  },
 
   /*
    * Two cells to a row: the left one carries the space between the pair, and
@@ -1406,6 +1515,8 @@ const styles = StyleSheet.create({
   matchBody: { flex: 1, minWidth: 0, marginHorizontal: s(10) },
   matchTitle: font(11, '800', { color: palette.navy }),
   matchMeta: font(9, '400', { color: palette.slate500 }),
+  // The papers under a chosen or assigned lorry / driver.
+  matchPapers: { marginTop: s(8), paddingHorizontal: s(2) },
   matchMetaGold: font(9, '700', { color: palette.goldText }),
 
   driverAvatar: {

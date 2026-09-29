@@ -27,6 +27,7 @@ import {
   type LiveTrip,
 } from '@services/fleet.service';
 import type { DashboardSummary, TripsPerDay } from '@services/report.service';
+import { distanceOf, kmProgress } from '@utils/distance';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -341,12 +342,13 @@ export const DashboardScreen: React.FC = () => {
     );
   }, [live]);
 
-  /** Clamped: a lorry that overshoots its routed distance is not 140% done. */
-  const tripPct = useMemo(() => {
-    const total = Number(activeTrip?.distanceKm ?? 0);
-    const done = Number(activeTrip?.coveredKm ?? 0);
-    return total ? Math.min(100, Math.max(0, Math.round((done / total) * 100))) : 0;
-  }, [activeTrip]);
+  /*
+   * The row's distance summary as the server worked it out. Its percent is
+   * already clamped — 99 until delivered — so a lorry that overshoots its
+   * routed distance is not 140% done.
+   */
+  const activeDist = useMemo(() => distanceOf(activeTrip), [activeTrip]);
+  const tripPct = activeDist.percent;
 
   const openTrip = useCallback(() => {
     if (activeTrip) {
@@ -680,9 +682,9 @@ export const DashboardScreen: React.FC = () => {
                 <View style={styles.tripProgressBlock}>
                   <View style={styles.tripProgressHead}>
                     <Text style={styles.tripProgressText}>
-                      {activeTrip.distanceKm
-                        ? `${Math.round(activeTrip.coveredKm ?? 0)} / ${Math.round(activeTrip.distanceKm)} KM`
-                        : 'Distance not recorded'}
+                      {activeDist.plannedKm === null && activeDist.coveredKm === 0
+                        ? 'Distance not recorded'
+                        : kmProgress(activeDist)}
                     </Text>
                     <Text style={styles.tripProgressPct}>{tripPct}%</Text>
                   </View>

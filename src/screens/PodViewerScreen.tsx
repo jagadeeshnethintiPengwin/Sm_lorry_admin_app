@@ -24,6 +24,7 @@ import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { documentService, tripService } from '@services/fleet.service';
 import { resolveMediaUrl } from '@utils/mediaUrl';
+import { distanceOf, formatPlanned } from '@utils/distance';
 import { useApi } from '@hooks/useApi';
 
 /**
@@ -87,7 +88,8 @@ export const PodViewerScreen: React.FC = () => {
   const metrics = [
     {
       label: 'DISTANCE',
-      value: record?.distanceKm ? `${Math.round(Number(record.distanceKm))} km` : '—',
+      // The trip's planned road distance, formatted as every screen formats it.
+      value: formatPlanned(distanceOf(record)),
       gold: false,
     },
     {

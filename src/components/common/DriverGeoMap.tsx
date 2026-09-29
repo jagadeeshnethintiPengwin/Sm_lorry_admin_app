@@ -17,6 +17,10 @@ import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import { font } from '@theme/fonts';
 import type { Halt } from '@services/fleet.service';
+import type { TripDistance } from '@utils/distance';
+import type { RouteSplit } from '@utils/routeSplit';
+
+import { RouteLegend, TwoToneRoute } from './TwoToneRoute';
 
 /**
  * Driver-and-lorry map for the detail screens — the phone twin of the web
@@ -42,7 +46,7 @@ export type DriverGeoMapProps = {
   vehicle?: { position: GeoPoint; reg: string } | null;
   /**
    * The consignment's endpoints. When both are given the map draws the journey
-   * over the live fix — a navy pin at the pickup, a red flag at the drop, and
+   * over the live fix — a green pin at the pickup, a red flag at the drop, and
    * the road between them — so a detail screen shows the whole trip, not just
    * where the lorry is right now. Omitted on the driver/vehicle detail screens,
    * which only care about the live position.
@@ -52,6 +56,14 @@ export type DriverGeoMapProps = {
   /** The real road pickup→drop, decoded from the directions polyline. Falls
    *  back to a straight line between the two ends when absent. */
   routeCoordinates?: GeoPoint[];
+  /**
+   * The trip's planned road cut at its progress — drawn in two colours (dark blue
+   * driven, yellow to go) in place of `routeCoordinates`. Null or absent keeps
+   * the single-colour line.
+   */
+  route?: RouteSplit | null;
+  /** With `route`: the covered / remaining / total legend over the map. */
+  distance?: TripDistance | null;
   /** Where the lorry sat still too long — an amber pause pin at each (red while
    *  it is still stopped), tagged with the place. */
   halts?: Halt[];
@@ -94,6 +106,8 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   pickup,
   drop,
   routeCoordinates,
+  route,
+  distance,
   halts,
   height,
   interactive = false,
@@ -107,14 +121,19 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   // The journey is drawn only when both ends are known; otherwise the map is
   // just the live driver/vehicle, exactly as before.
   const hasRoute = pickupPos != null && dropPos != null;
-  const path: GeoPoint[] | null = hasRoute
-    ? routeCoordinates && routeCoordinates.length > 1
-      ? routeCoordinates
-      : [pickupPos!, dropPos!]
-    : null;
+  // The stored planned road, two-tone, wins; otherwise the old single line.
+  const twoTone = route && route.path.length > 1 ? route : null;
+  const path: GeoPoint[] | null =
+    hasRoute && !twoTone
+      ? routeCoordinates && routeCoordinates.length > 1
+        ? routeCoordinates
+        : [pickupPos!, dropPos!]
+      : null;
 
   const mapRef = useRef<MapView | null>(null);
   const [mapType, setMapType] = useState<MapType>('standard');
+  // The split dot's bitmap is only worth taking once the map is up.
+  const [mapReady, setMapReady] = useState(false);
 
   // Everything the map should frame — the live fixes and the trip's endpoints.
   const framePoints = useMemo<GeoPoint[]>(
@@ -217,7 +236,7 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
         style={StyleSheet.absoluteFill}
         initialRegion={region}
         mapType={mapType}
-        showsTraffic={false}
+        onMapReady={() => setMapReady(true)}
         toolbarEnabled={false}
         loadingEnabled
         loadingBackgroundColor={palette.screenBg}
@@ -231,8 +250,12 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
         rotateEnabled={interactive}
         pitchEnabled={interactive}
       >
-        {/* The road pickup→drop — navy casing under a gold line — drawn under
-            everything else so the markers sit on top of it. */}
+        {/* The planned road in two colours — dark blue where the lorry has been,
+            navy where it still has to go — under everything else. */}
+        {twoTone ? <TwoToneRoute route={twoTone} mapReady={mapReady} /> : null}
+
+        {/* No stored road: pickup→drop as before — navy casing under a gold
+            line — drawn under everything else so the markers sit on top. */}
         {path ? (
           <>
             <Polyline
@@ -250,7 +273,7 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
           </>
         ) : null}
 
-        {/* Pickup — navy pin. */}
+        {/* Pickup — green pin. */}
         {pickupPos ? (
           <Marker coordinate={pickupPos} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
             <View style={[styles.endMarker, styles.endPickup]}>
@@ -347,19 +370,26 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
         ) : null}
       </MapView>
 
-      {/* Which symbol is which — the driver is the ringed avatar, the lorry the
-          truck puck, both on the one map. */}
-      <View style={styles.legend}>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { borderColor: driverRing }]} />
-          <Text style={styles.legendText}>Driver</Text>
-        </View>
-        {vehicle ? (
-          <View style={[styles.legendItem, styles.legendItemGap]}>
-            <Icon name="truck" size={11} color={palette.navy} />
-            <Text style={styles.legendText}>{vehicle.reg}</Text>
-          </View>
+      <View style={styles.legendStack} pointerEvents="none">
+        {/* Covered / remaining / total, over the two-colour road it keys. */}
+        {twoTone && distance ? (
+          <RouteLegend distance={distance} style={styles.routeLegend} />
         ) : null}
+
+        {/* Which symbol is which — the driver is the ringed avatar, the lorry
+            the truck puck, both on the one map. */}
+        <View style={styles.legend}>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendDot, { borderColor: driverRing }]} />
+            <Text style={styles.legendText}>Driver</Text>
+          </View>
+          {vehicle ? (
+            <View style={[styles.legendItem, styles.legendItemGap]}>
+              <Icon name="truck" size={11} color={palette.navy} />
+              <Text style={styles.legendText}>{vehicle.reg}</Text>
+            </View>
+          ) : null}
+        </View>
       </View>
 
       {/* Full-screen controls: satellite/road toggle and recentre, the map
@@ -470,7 +500,7 @@ const styles = StyleSheet.create({
   },
   tagText: font(8, '800', { color: palette.white }),
 
-  // Trip endpoints — navy pickup pin, red drop flag.
+  // Trip endpoints — green pickup pin, red drop flag (every SMT map).
   endMarker: {
     width: s(30),
     height: s(30),
@@ -481,7 +511,7 @@ const styles = StyleSheet.create({
     borderColor: palette.white,
     ...shadows.mapMarker,
   },
-  endPickup: { backgroundColor: palette.navy },
+  endPickup: { backgroundColor: palette.green },
   endDrop: { backgroundColor: palette.red },
 
   // Halt pins — the circle sits on the coordinate; the place tag hangs below,
@@ -511,10 +541,17 @@ const styles = StyleSheet.create({
   },
   haltTagText: font(8, '800', { color: palette.white }),
 
-  legend: {
+  // Bottom-left, clear of the expand hint and the full-screen controls (top
+  // right) and the full-screen close button (top left).
+  legendStack: {
     position: 'absolute',
     left: s(8),
+    right: s(8),
     bottom: s(8),
+    alignItems: 'flex-start',
+  },
+  routeLegend: { marginBottom: s(6) },
+  legend: {
     flexDirection: 'row',
     backgroundColor: 'rgba(255,255,255,0.92)',
     paddingHorizontal: s(8),

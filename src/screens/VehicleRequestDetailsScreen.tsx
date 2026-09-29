@@ -116,9 +116,14 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
               <Line label="Pickup address" value={booking?.pickupAddress} />
               <Line label="Drop" value={data.dropPlace} />
               <Line label="Drop address" value={booking?.dropAddress} />
+              {/*
+                The booking's own `distanceKm` is never filled in (it read
+                `0 km`); the road distance is measured on approval and kept on
+                the trip. Said while pending, left out after.
+              */}
               <Line
                 label="Distance"
-                value={booking?.distanceKm != null ? `${booking.distanceKm} km` : null}
+                value={booking?.status === 'PENDING' ? 'Measured when approved' : null}
               />
             </Block>
 

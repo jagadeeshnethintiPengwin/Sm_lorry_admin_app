@@ -4,6 +4,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Card, Icon, ListState } from '@components/index';
 import type { FleetVehicle, MapPin } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
+import { RouteLegend } from '@components/common/TwoToneRoute';
+import { useRouteSplit } from '@hooks/useTripRoute';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -24,8 +26,9 @@ import {
   toneOf,
   type FleetBucket,
 } from '@utils/liveFleet';
+import { distanceOf, kmProgress } from '@utils/distance';
 
-import { useAreaName, useRoadPath } from './hooks';
+import { useAreaName, useRoadPath, useTripTracking } from './hooks';
 import {
   CardAction,
   ChipRow,
@@ -58,8 +61,8 @@ export function toTripRow(trip: LiveTrip, now: number) {
   const driver = trip.driver && trip.driver !== '—' ? trip.driver : null;
   const reference =
     onTrip && trip.reference && trip.reference !== '—' ? trip.reference : null;
-  const distance = Number(trip.distanceKm ?? 0);
-  const covered = Number(trip.coveredKm ?? 0);
+  // The board's own summary — the same figures Track Live and Trip Details show.
+  const dist = distanceOf(trip);
   const toLatLng = (p?: { lat: number; lng: number } | null): LatLng | null =>
     isPlottable(p) ? { latitude: p.lat, longitude: p.lng } : null;
 
@@ -95,9 +98,14 @@ export function toTripRow(trip: LiveTrip, now: number) {
       : trip.pickupPlace && trip.dropPlace
         ? `${trip.pickupPlace} → ${trip.dropPlace}`
         : (trip.route ?? null),
-    distance,
-    covered,
-    progress: distance > 0 ? Math.min(1, Math.max(0, covered / distance)) : 0,
+    /** The board's distance summary — the picked trip's route legend reads it. */
+    dist,
+    /** A route length to count against — without one there is no rail to draw. */
+    hasPlan: dist.plannedKm !== null,
+    /** `128 / 620 km`, `12.5 / ≈ 45 km`. */
+    km: kmProgress(dist),
+    /** 0–1 for the rail; the server keeps it under 1 until delivered. */
+    progress: dist.percent / 100,
     position: toLatLng(trip.location),
     pickup: onTrip ? toLatLng(trip.pickup) : null,
     drop: onTrip ? toLatLng(trip.drop) : null,
@@ -106,9 +114,6 @@ export function toTripRow(trip: LiveTrip, now: number) {
     separation: onTrip ? (trip.separation ?? null) : null,
   };
 }
-
-const kmLine = (row: TripRow) =>
-  `${Math.round(row.covered)} / ${Math.round(row.distance)} km`;
 
 const FILTER_LABELS: Array<{ key: Filter; label: string }> = [
   { key: 'all', label: 'All' },
@@ -235,8 +240,23 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     [visible],
   );
 
-  /* The selected trip's planned leg, under its live puck. */
-  const road = useRoadPath(selected?.onTrip ? selected.id : null, selected?.pickup ?? null, selected?.drop ?? null);
+  /*
+   * The selected trip's planned leg, under its live puck — in two colours,
+   * driven and still to go, cut at the trip's own route marker (polled with
+   * the board while it is picked out). A trip with no stored road keeps the
+   * single-colour directions line, which is only looked up then.
+   */
+  const selectedTripId = selected?.onTrip ? selected.id : null;
+  const { progress: selectedProgress } = useTripTracking(
+    active ? selectedTripId : null,
+    POLL_MS,
+  );
+  const { split: routeSplit } = useRouteSplit(selectedTripId, selectedProgress);
+  const road = useRoadPath(
+    routeSplit === null ? selectedTripId : null,
+    selected?.pickup ?? null,
+    selected?.drop ?? null,
+  );
   const lines = useMemo(
     () =>
       road ? [{ id: `route:${selected?.id}`, coordinates: road, color: palette.gold, casing: true }] : [],
@@ -340,13 +360,18 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     live: !loaded ? 'loading' : offline ? 'offline' : 'live',
     markers,
     lines,
+    route: routeSplit ?? null,
     pins,
     fitKey: fitKey ? `trips:${fitKey}` : null,
     allCoordinates: markers.map(m => m.position),
     selectedId: selected?.id ?? null,
     onSelectMarker,
 
-    topExtras: selected ? null : (
+    // Picked out: the map is about that trip, so its covered / remaining /
+    // total legend floats under the bar in place of the search and filters.
+    topExtras: selected ? (
+      routeSplit ? <RouteLegend distance={selected.dist} style={styles.routeLegend} /> : null
+    ) : (
       <>
         <SearchField
           value={query}
@@ -579,9 +604,9 @@ const TripCard: React.FC<{ row: TripRow; onPress: () => void }> = memo(({ row, o
                 <Text style={styles.routeText} numberOfLines={1}>
                   {row.route}
                 </Text>
-                {row.distance > 0 ? <Text style={styles.routeKm}>{kmLine(row)}</Text> : null}
+                {row.hasPlan ? <Text style={styles.routeKm}>{row.km}</Text> : null}
               </View>
-              {row.distance > 0 ? (
+              {row.hasPlan ? (
                 <ProgressTrack progress={row.progress} done={row.tone === 'delivered'} />
               ) : null}
             </View>
@@ -672,9 +697,9 @@ const SelectedTripCard: React.FC<{
             <Text style={styles.routeText} numberOfLines={1}>
               {row.route}
             </Text>
-            {row.distance > 0 ? <Text style={styles.routeKm}>{kmLine(row)}</Text> : null}
+            {row.hasPlan ? <Text style={styles.routeKm}>{row.km}</Text> : null}
           </View>
-          {row.distance > 0 ? (
+          {row.hasPlan ? (
             <ProgressTrack progress={row.progress} done={row.tone === 'delivered'} />
           ) : null}
         </View>
@@ -716,6 +741,7 @@ const SelectedTripCard: React.FC<{
 const styles = StyleSheet.create({
   pressed: { opacity: 0.8 },
   chipRow: { marginTop: s(8) },
+  routeLegend: { marginHorizontal: s(12) },
 
   /* ---------------------------------------------------------- peek */
   summary: {

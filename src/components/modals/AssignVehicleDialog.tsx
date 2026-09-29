@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 
 import { CenterModal } from './CenterModal';
+import { PaperList } from '@components/common/DocumentDates';
 import { Icon } from '@components/common/Icon';
 import { Loader } from '@components/common/Loader';
 import { RadialGlow } from '@components/common/RadialGlow';
@@ -12,6 +13,7 @@ import { radius } from '@theme/radius';
 import { hp, s } from '@theme/metrics';
 import { vehicleService } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { vehiclePapers } from '@utils/fleetPapers';
 
 /**
  * Gives a driver a lorry.
@@ -22,6 +24,9 @@ import { useApi } from '@hooks/useApi';
  * Only lorries with nobody on them are offered. `Vehicle_driverId_key` is a
  * unique index, so a vehicle that already has a driver cannot take another;
  * listing one would be offering a choice the API is bound to refuse.
+ *
+ * Each lorry carries its RC / INS / FIT / PUC with their Issued · Valid till
+ * dates, so a truck whose insurance has lapsed is not handed out unnoticed.
  */
 export type AssignVehicleDialogProps = {
   visible: boolean;
@@ -56,10 +61,12 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
     [visible],
   );
 
-  const free = useMemo(
-    () => (data?.items ?? []).filter(vehicle => !vehicle.driverId),
-    [data],
-  );
+  const free = useMemo(() => {
+    const now = new Date();
+    return (data?.items ?? [])
+      .filter(vehicle => !vehicle.driverId)
+      .map(vehicle => ({ vehicle, papers: vehiclePapers(vehicle, now) }));
+  }, [data]);
 
   return (
     <CenterModal
@@ -109,7 +116,7 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
             showsVerticalScrollIndicator={false}
             bounces={false}
           >
-            {free.map((vehicle, index) => {
+            {free.map(({ vehicle, papers }, index) => {
               const id = String(vehicle.id);
               const isChosen = id === chosen;
               return (
@@ -144,6 +151,11 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
                         .filter(Boolean)
                         .join(' · ') || 'No details'}
                     </Text>
+                    <PaperList
+                      papers={papers}
+                      chip="issues"
+                      style={styles.papers}
+                    />
                   </View>
                 </Pressable>
               );
@@ -217,9 +229,10 @@ const styles = StyleSheet.create({
   list: { maxHeight: hp(38), flexShrink: 1, minHeight: 0 },
   listContent: { paddingVertical: s(3), paddingHorizontal: s(2) },
 
+  // Top-aligned: the papers make the row tall, and the tile belongs by the plate.
   option: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     padding: s(11),
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: palette.border,
@@ -241,6 +254,7 @@ const styles = StyleSheet.create({
   optionBody: { flex: 1, minWidth: 0, marginLeft: s(12) },
   reg: font(11, '800', { color: palette.navy }),
   meta: { ...font(9, '600', { color: palette.slate500 }), marginTop: s(1) },
+  papers: { marginTop: s(6) },
 
   state: { alignItems: 'center', paddingVertical: s(22) },
   stateTitle: font(12, '800', { color: palette.navy }),

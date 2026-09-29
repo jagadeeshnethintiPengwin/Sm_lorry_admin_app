@@ -9,6 +9,8 @@ import {
 } from 'react-native-image-picker';
 import { pick, types, errorCodes, isErrorWithCode } from '@react-native-documents/picker';
 
+import { mimeOf } from '@utils/documentUpload';
+
 /**
  * Wraps `react-native-image-picker` with the permission handling and error
  * reporting the screens should not have to repeat.
@@ -54,6 +56,26 @@ const toPicked = (asset: Asset): PickedImage | null =>
       }
     : null;
 
+/**
+ * "Access is off — here is where to turn it on."
+ *
+ * Once a permission has been refused for good (Android's "Don't ask again",
+ * any refusal on iOS) the system never asks again, so a plain "permission
+ * needed" left the operator with no way forward from inside the app. Settings
+ * is one tap away instead, and a file from the phone is always the fallback.
+ */
+const offerSettings = (title: string, message: string) => {
+  Alert.alert(title, message, [
+    { text: 'Not now', style: 'cancel' },
+    {
+      text: 'Open Settings',
+      onPress: () => {
+        Linking.openSettings().catch(() => undefined);
+      },
+    },
+  ]);
+};
+
 /** Android needs an explicit runtime CAMERA grant; iOS uses Info.plist. */
 const ensureCameraPermission = async (): Promise<boolean> => {
   if (Platform.OS !== 'android') {
@@ -69,17 +91,21 @@ const ensureCameraPermission = async (): Promise<boolean> => {
     },
   );
   if (granted === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-    Alert.alert(
+    offerSettings(
       'Camera blocked',
-      'Enable camera access in Settings to take document photos.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Open Settings', onPress: () => Linking.openSettings() },
-      ],
+      'Enable camera access in Settings to take document photos — or choose a photo or file from the phone instead.',
     );
     return false;
   }
-  return granted === PermissionsAndroid.RESULTS.GRANTED;
+  if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+    // Refused this once: the prompt will come back next time, so no Settings.
+    Alert.alert(
+      'Camera not allowed',
+      'Allow camera access when asked to photograph a document, or choose a photo or file from the phone instead.',
+    );
+    return false;
+  }
+  return true;
 };
 
 /**
@@ -99,12 +125,22 @@ export const useDocumentPicker = () => {
       });
       return results
         .filter(r => !!r.uri)
-        .map(r => ({
-          uri: r.uri,
-          fileName: r.name ?? 'document.pdf',
-          fileSize: r.size ?? 0,
-          type: r.type ?? 'application/pdf',
-        }));
+        .map(r => {
+          /*
+           * The type as the file actually is. A missing type used to default
+           * to `application/pdf` — so an image some provider could not type
+           * went up declared as a PDF, and the server stored it as a `.pdf`
+           * that nothing could open. It is read off the name instead.
+           */
+          const type = mimeOf({ type: r.type, fileName: r.name });
+          return {
+            uri: r.uri,
+            fileName:
+              r.name ?? (type === 'application/pdf' ? 'document.pdf' : 'document'),
+            fileSize: r.size ?? 0,
+            type,
+          };
+        });
     } catch (err) {
       // Dismissing the picker is a normal outcome, not an error.
       if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) {
@@ -128,9 +164,10 @@ export const useImagePicker = () => {
         return [];
       }
       if (errorCode === 'permission') {
-        Alert.alert(
-          'Permission needed',
-          'Allow photo access to attach documents.',
+        // iOS never asks twice, so the way back is Settings.
+        offerSettings(
+          'Access needed',
+          'Allow SMT Admin to use the camera and photos in Settings to attach documents — or pick a file from the phone instead.',
         );
         return [];
       }

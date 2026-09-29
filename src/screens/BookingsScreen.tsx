@@ -36,6 +36,7 @@ import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import type { RootStackParamList, TabParamList } from '@navigation/types';
+import { distanceOf, formatPlanned, type DistanceSource } from '@utils/distance';
 
 /**
  * Screen 16 — Bookings List.
@@ -150,6 +151,12 @@ function toRow(
   const company = String(booking.customer?.company ?? 'Customer');
   const contact = booking.customer?.contactName;
   const forCompany = String(bookedForOf(booking)?.companyName ?? '').trim();
+  /*
+   * The road distance is measured when the booking is approved and kept on its
+   * trip; the booking's own `distanceKm` is never filled in. A pending booking
+   * leaves it out of the line rather than showing a figure it does not have.
+   */
+  const planned = distanceOf(booking.trip as DistanceSource | null | undefined);
 
   return {
     id: booking.id,
@@ -162,7 +169,7 @@ function toRow(
     drop: String(booking.dropPlace ?? '—'),
     meta: [
       booking.vehicleType,
-      booking.distanceKm ? `${booking.distanceKm} km` : null,
+      planned.plannedKm !== null ? formatPlanned(planned) : null,
       whenOf(booking.pickupAt as string | undefined),
     ]
       .filter(Boolean)

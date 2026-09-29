@@ -8,6 +8,7 @@ import { apiClient } from './api.client';
 import { documentService, tripService } from './fleet.service';
 import type { AdminDocument, Halt, TripFinance } from './fleet.service';
 import type { LatLng } from '@components/common/TripMap';
+import { distanceOf, formatKm, formatPlanned } from '@utils/distance';
 
 /**
  * The trip's endpoints and halts, passed alongside the trip so the report can
@@ -203,10 +204,13 @@ export function buildTripSections(
 ): ReportSection[] {
   const halts = extras.halts ?? [];
   const b: Record<string, any> = trip.booking ?? {};
-  const distance = Number(trip.distanceKm || b.distanceKm || 0);
-  const covered = Number(trip.coveredKm ?? 0);
-  const progress =
-    distance > 0 ? Math.min(100, Math.round((covered / distance) * 100)) : 0;
+  /*
+   * The trip's own figures only. This fell back to the booking's `distanceKm`,
+   * which is never filled in — a trip without a route read `0 km` rather than
+   * saying it had none. Formatted as every screen formats them, so the report
+   * says what the office saw.
+   */
+  const dist = distanceOf(trip);
   const weight = b.weightTons != null ? `${Number(b.weightTons)} t` : '—';
   const fmt = (iso: string | null | undefined) => (iso ? timeOf(iso) : '—');
   const row = (label: string, value: string): [string, string] => [
@@ -280,8 +284,8 @@ export function buildTripSections(
           ? [row('Pickup address', String(b.pickupAddress))]
           : []),
         ...(b.dropAddress ? [row('Drop address', String(b.dropAddress))] : []),
-        row('Distance', `${Math.round(distance)} km`),
-        row('Covered', `${Math.round(covered)} km (${progress}%)`),
+        row('Distance', formatPlanned(dist)),
+        row('Covered', `${formatKm(dist.coveredKm)} (${dist.percent}%)`),
       ],
     },
     {

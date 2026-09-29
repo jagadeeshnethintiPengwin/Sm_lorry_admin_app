@@ -57,6 +57,13 @@ export function unitCounts(
 
 /** A unit's day is drawn in the web panel's trail blue. */
 export const UNIT_TRAIL_COLOUR = '#2563eb';
+/**
+ * The same blue, thin and see-through, for a unit on a trip — the trip's
+ * two-colour road is then the line to read, and the day's trail sits under it.
+ */
+// Muted slate, not blue: under a trip's route it must not read as the
+// dark-blue "covered" line.
+export const UNIT_TRAIL_FAINT = 'rgba(71,85,105,0.45)';
 
 /** The speed to quote for a unit: the measured one, then the reported one. */
 export function unitSpeed(device: TrackerDevice): number | null {

@@ -3,6 +3,13 @@ import { PermissionsAndroid, Platform } from 'react-native';
 
 import type { LatLng } from '@components/common/TripMap';
 import { directionsService } from '@services/directions.service';
+import { tripService } from '@services/fleet.service';
+import { distanceOf, type TripDistance } from '@utils/distance';
+import {
+  readRouteProgress,
+  sameProgress,
+  type RouteProgress,
+} from '@utils/routeSplit';
 
 import { trackingApi } from './trackingApi';
 
@@ -108,6 +115,78 @@ export function useRoadPath(
     return null;
   }
   return roadCache.get(cacheKey) ?? [pickup, drop];
+}
+
+/** One trip's place along its planned road, and its distance summary. */
+export type TripTrackingSnapshot = {
+  progress: RouteProgress | null;
+  distance: TripDistance | null;
+};
+
+const NO_TRACKING: TripTrackingSnapshot = { progress: null, distance: null };
+
+const sameDistance = (a: TripDistance | null, b: TripDistance | null) =>
+  a === b || (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+
+/**
+ * Where one trip's lorry is along its planned road — and its covered /
+ * remaining / total — re-read on a timer.
+ *
+ * The live board and the GPS-unit list carry no route marker, so the fleet
+ * map reads the picked trip's own tracking for it: one small extra read, only
+ * for the one trip picked out, only while its view is on show (`tripId` null
+ * stops it). A failed read keeps the last answer — the view reports its own
+ * failures — and an unchanged one keeps the same object, so nothing redraws.
+ */
+export function useTripTracking(
+  tripId: string | null,
+  intervalMs: number,
+): TripTrackingSnapshot {
+  const [held, setHeld] = useState<(TripTrackingSnapshot & { id: string }) | null>(null);
+
+  useEffect(() => {
+    if (!tripId) {
+      return;
+    }
+    let alive = true;
+    let busy = false;
+    const read = () => {
+      // One read at a time — a slow one must not stack under the next tick.
+      if (busy) {
+        return;
+      }
+      busy = true;
+      tripService
+        .tracking(tripId)
+        .then(tracking => {
+          if (!alive) {
+            return;
+          }
+          const progress = readRouteProgress(tracking?.routeProgress);
+          const distance = tracking ? distanceOf(tracking) : null;
+          setHeld(prev =>
+            prev &&
+            prev.id === tripId &&
+            sameProgress(prev.progress, progress) &&
+            sameDistance(prev.distance, distance)
+              ? prev
+              : { id: tripId, progress, distance },
+          );
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          busy = false;
+        });
+    };
+    read();
+    const timer = setInterval(read, intervalMs);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [tripId, intervalMs]);
+
+  return held && held.id === tripId ? held : NO_TRACKING;
 }
 
 /**

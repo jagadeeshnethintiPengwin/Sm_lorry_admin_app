@@ -18,14 +18,19 @@ import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import { font } from '@theme/fonts';
 import type { Halt } from '@services/fleet.service';
+import type { TripDistance } from '@utils/distance';
+import type { RouteSplit } from '@utils/routeSplit';
+
+import { RouteLegend, TwoToneRoute } from './TwoToneRoute';
 
 /**
  * Real Google map for the Route Overview screen.
  *
  * The mock draws a fake grid with an SVG bezier; this renders the actual route
- * while keeping the design's map furniture — the navy pickup pin, red drop
- * flag and the white truck puck with its pulsing halo — so the screen still
- * matches `driver-app.html` visually.
+ * while keeping the design's map furniture — the green pickup pin, red drop
+ * flag and the white truck puck with its pulsing halo. With `route` the
+ * planned road is drawn in two colours (dark blue driven, yellow still to go) under a
+ * covered / remaining / total legend.
  *
  * Android uses PROVIDER_GOOGLE (key injected via AndroidManifest). iOS falls
  * back to the default provider (Apple Maps) so no extra SDK/pod is required.
@@ -39,6 +44,13 @@ export type TripMapProps = {
   current?: LatLng;
   /** Travelled + remaining path. Falls back to a straight pickup→drop line. */
   routeCoordinates?: LatLng[];
+  /**
+   * The trip's planned road cut at its progress — two colours in place of
+   * `routeCoordinates`. Null or absent keeps the single-colour line.
+   */
+  route?: RouteSplit | null;
+  /** With `route`: the covered / remaining / total legend over the map. */
+  distance?: TripDistance | null;
   /**
    * Places the lorry sat still too long — drawn as amber pause pins (red while
    * it is still stopped), each tagged with the place (its reason leading it
@@ -77,6 +89,8 @@ const TripMapComponent: React.FC<TripMapProps> = ({
   drop,
   current,
   routeCoordinates,
+  route,
+  distance,
   halts,
   height,
   driver,
@@ -86,6 +100,9 @@ const TripMapComponent: React.FC<TripMapProps> = ({
 }) => {
   const mapRef = useRef<MapView | null>(null);
   const [mapType, setMapType] = useState<MapType>('standard');
+  // The split dot's bitmap is only worth taking once the map is up.
+  const [mapReady, setMapReady] = useState(false);
+  const twoTone = route && route.path.length > 1 ? route : null;
   // Frame both endpoints with padding so neither pin sits on the edge.
   const region = useMemo<Region>(() => {
     const midLat = (pickup.latitude + drop.latitude) / 2;
@@ -128,26 +145,33 @@ const TripMapComponent: React.FC<TripMapProps> = ({
         style={StyleSheet.absoluteFill}
         initialRegion={region}
         mapType={mapType}
-        showsTraffic={false}
+        onMapReady={() => setMapReady(true)}
         toolbarEnabled={false}
         loadingEnabled
         loadingBackgroundColor={palette.screenBg}
         loadingIndicatorColor={palette.gold}
         showsCompass={interactive}
       >
-        {/* Route — navy casing under a gold line, as in the mock's two paths */}
-        <Polyline
-          coordinates={path}
-          strokeColor="rgba(13,38,71,0.35)"
-          strokeWidth={s(6)}
-          lineCap="round"
-        />
-        <Polyline
-          coordinates={path}
-          strokeColor={palette.gold}
-          strokeWidth={s(3)}
-          lineCap="round"
-        />
+        {/* Route — the planned road in two colours when it is known; else
+            navy casing under a gold line, as in the mock's two paths. */}
+        {twoTone ? (
+          <TwoToneRoute route={twoTone} mapReady={mapReady} />
+        ) : (
+          <>
+            <Polyline
+              coordinates={path}
+              strokeColor="rgba(13,38,71,0.35)"
+              strokeWidth={s(6)}
+              lineCap="round"
+            />
+            <Polyline
+              coordinates={path}
+              strokeColor={palette.gold}
+              strokeWidth={s(3)}
+              lineCap="round"
+            />
+          </>
+        )}
 
         {/* Pickup */}
         <Marker coordinate={pickup} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
@@ -248,6 +272,11 @@ const TripMapComponent: React.FC<TripMapProps> = ({
         ) : null}
       </MapView>
 
+      {/* Covered / remaining / total, over the two-colour road it keys. */}
+      {twoTone && distance ? (
+        <RouteLegend distance={distance} style={styles.routeLegend} />
+      ) : null}
+
       {/* Full-screen controls: satellite/road toggle and recentre. */}
       {interactive ? (
         <View style={styles.controls}>
@@ -305,7 +334,7 @@ const styles = StyleSheet.create({
     borderColor: palette.white,
     ...shadows.mapMarker,
   },
-  markerPickup: { backgroundColor: palette.navy },
+  markerPickup: { backgroundColor: palette.green },
   markerDrop: { backgroundColor: palette.red },
   // Halt pins: amber for a stop already left, red while still parked. The
   // circle sits on the coordinate; the "N min" tag hangs below, out of flow,
@@ -369,6 +398,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: s(12),
     right: s(12),
+  },
+  routeLegend: {
+    position: 'absolute',
+    left: s(8),
+    bottom: s(8),
+    maxWidth: '85%',
   },
   ctrlBtn: {
     width: s(38),

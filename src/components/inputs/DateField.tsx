@@ -35,7 +35,24 @@ export type DateFieldProps = {
   error?: string;
 };
 
-const toIso = (d: Date): string => d.toISOString().split('T')[0];
+/*
+ * The calendar date the person picked, from the phone's own clock.
+ *
+ * This was `toISOString()`, which converts to UTC first: in India a date
+ * picked between midnight and 05:30 — the picker hands back that local
+ * midnight — came out as the day before, so a licence "issued today" saved as
+ * yesterday.
+ */
+const toIso = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')}`;
+
+/** `2026-09-29` → that day at local midnight; anything else as the Date parser reads it. */
+const fromIso = (iso: string): Date => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
+};
 
 const DateFieldComponent: React.FC<DateFieldProps> = ({
   label,
@@ -101,7 +118,7 @@ const DateFieldComponent: React.FC<DateFieldProps> = ({
 
       {open ? (
         <DateTimePicker
-          value={value ? new Date(value) : new Date()}
+          value={value ? fromIso(value) : new Date()}
           mode="date"
           display={Platform.OS === 'ios' ? 'spinner' : 'default'}
           minimumDate={minimumDate}

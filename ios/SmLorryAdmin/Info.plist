@@ -33,8 +33,20 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Simhadri Transport Admin uses the camera to photograph driver and vehicle documents — driving licence, Aadhaar, PAN, RC, insurance, fitness and PUC certificates — so they can be filed and reviewed.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string/>
+	<string>Simhadri Transport Admin shows your position on the live fleet map, so you can see which lorries are nearest to you.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Simhadri Transport Admin needs access to your photos so you can attach a picture of a driver or vehicle document.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>PlusJakartaSans-Medium.ttf</string>
+		<string>PlusJakartaSans-SemiBold.ttf</string>
+		<string>PlusJakartaSans-Regular.ttf</string>
+		<string>PlusJakartaSans-Bold.ttf</string>
+		<string>PlusJakartaSans-ExtraBold.ttf</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIRequiredDeviceCapabilities</key>
@@ -54,13 +66,5 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<false/>
-	<key>UIAppFonts</key>
-	<array>
-		<string>PlusJakartaSans-Medium.ttf</string>
-		<string>PlusJakartaSans-SemiBold.ttf</string>
-		<string>PlusJakartaSans-Regular.ttf</string>
-		<string>PlusJakartaSans-Bold.ttf</string>
-		<string>PlusJakartaSans-ExtraBold.ttf</string>
-	</array>
 </dict>
 </plist>

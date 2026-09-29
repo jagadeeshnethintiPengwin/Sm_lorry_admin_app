@@ -12,6 +12,7 @@ import type { LayoutChangeEvent } from 'react-native';
 
 import { Icon } from '@components/common/Icon';
 import { resolveMediaUrl } from '@utils/mediaUrl';
+import { openExternalUrl } from '@utils/openExternalUrl';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -29,8 +30,15 @@ import { s } from '@theme/metrics';
  * Built from the app's own Modal/Icon/theme, and dependency-free, so a Metro
  * reload is all it takes.
  */
-/** One side of a paper shown in the pager — the front, or the back. */
-export type ViewerImage = { uri: string; label?: string };
+/**
+ * One side of a paper shown in the pager — the front, or the back.
+ *
+ * `isPdf` marks a side filed as a PDF. An `<Image>` cannot draw one, so the
+ * page shows a PDF card that hands it to the phone's viewer instead of a
+ * broken picture — which is what lets a card with a PDF front and a
+ * photographed back open as one pager.
+ */
+export type ViewerImage = { uri: string; label?: string; isPdf?: boolean };
 
 export type ImageViewerModalProps = {
   visible: boolean;
@@ -45,6 +53,59 @@ export type ImageViewerModalProps = {
   /** The paper's name, shown in the bar. */
   title?: string;
   onClose: () => void;
+};
+
+/**
+ * A PDF side: named, with the one thing that can be done with it here —
+ * opening it in the phone's own viewer (the link is signed, so it needs no
+ * token). A failure to open is said on the card rather than swallowed.
+ */
+const PdfCard: React.FC<{ uri: string; label: string }> = ({ uri, label }) => {
+  const [opening, setOpening] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const open = async () => {
+    setOpening(true);
+    setFailure(null);
+    try {
+      await openExternalUrl(uri);
+    } catch (error) {
+      setFailure(
+        error instanceof Error ? error.message : 'That file could not be opened.',
+      );
+    } finally {
+      setOpening(false);
+    }
+  };
+  return (
+    // Claims its own taps, so reading the card does not close the viewer —
+    // only the space around it does, as around a picture.
+    <View style={styles.pdfCard} onStartShouldSetResponder={() => true}>
+      <View style={styles.pdfTile}>
+        <Icon name="file-text" size={26} color={palette.gold} />
+      </View>
+      <Text style={styles.pdfTitle} numberOfLines={2}>
+        {label}
+      </Text>
+      <Text style={styles.pdfMeta}>PDF document</Text>
+      <Pressable
+        onPress={open}
+        disabled={opening}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${label} PDF`}
+        style={({ pressed }) => [styles.pdfOpen, pressed && styles.pressed]}
+      >
+        {opening ? (
+          <ActivityIndicator size="small" color={palette.navy} />
+        ) : (
+          <>
+            <Icon name="external-link" size={14} color={palette.navy} />
+            <Text style={styles.pdfOpenText}>Open PDF</Text>
+          </>
+        )}
+      </Pressable>
+      {failure ? <Text style={styles.pdfFailure}>{failure}</Text> : null}
+    </View>
+  );
 };
 
 /**
@@ -72,6 +133,19 @@ const PagerPage: React.FC<{
 
   const source = resolveMediaUrl(image.uri) ?? image.uri ?? undefined;
   const label = image.label ? `${title ?? 'Document'} · ${image.label}` : title ?? 'Document preview';
+
+  if (image.isPdf) {
+    return (
+      <Pressable
+        onPress={onPress}
+        style={[styles.page, { width, height }]}
+        accessibilityRole="button"
+        accessibilityLabel="Close preview"
+      >
+        <PdfCard uri={image.uri} label={label} />
+      </Pressable>
+    );
+  }
 
   return (
     // Tap anywhere on the page to dismiss — the pager sits over the backdrop
@@ -354,6 +428,54 @@ const styles = StyleSheet.create({
   tabActive: { backgroundColor: palette.gold },
   tabText: font(11, '800', { color: palette.white }),
   tabTextActive: { color: palette.navy },
+
+  // A PDF side — a card in place of the picture an `<Image>` cannot draw.
+  pdfCard: {
+    alignItems: 'center',
+    paddingVertical: s(22),
+    paddingHorizontal: s(20),
+    marginHorizontal: s(28),
+    borderRadius: radius.xl,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  pdfTile: {
+    width: s(56),
+    height: s(56),
+    borderRadius: radius.lg,
+    backgroundColor: palette.white,
+    borderWidth: s(2),
+    borderColor: palette.gold,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pdfTitle: {
+    ...font(12, '800', { color: palette.white }),
+    textAlign: 'center',
+    marginTop: s(10),
+  },
+  pdfMeta: {
+    ...font(9, '600', { color: palette.white }),
+    opacity: 0.7,
+    marginTop: s(2),
+  },
+  pdfOpen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(14),
+    paddingVertical: s(9),
+    paddingHorizontal: s(18),
+    borderRadius: radius.full,
+    backgroundColor: palette.gold,
+  },
+  pdfOpenText: {
+    ...font(11, '800', { color: palette.navy }),
+    marginLeft: s(6),
+  },
+  pdfFailure: {
+    ...font(10, '600', { color: palette.white }),
+    textAlign: 'center',
+    marginTop: s(10),
+  },
 
   pressed: { opacity: 0.7 },
 });

@@ -30,6 +30,7 @@ import {
 } from '@components/index';
 import type { FleetMapHandle, FleetVehicle, MapPin } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
+import { RouteLegend } from '@components/common/TwoToneRoute';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -37,6 +38,7 @@ import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { tripService, type Halt, type LiveTrip } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { useRouteSplit } from '@hooks/useTripRoute';
 import {
   GREEN_TEXT,
   PILL_STYLE,
@@ -47,6 +49,15 @@ import {
   pillOf,
   toneOf,
 } from '@utils/liveFleet';
+import {
+  arrivalLabel,
+  distanceOf,
+  formatEta,
+  formatKm,
+  formatPlanned,
+  formatRemaining,
+  kmProgress,
+} from '@utils/distance';
 
 import { BottomSheet, SHEET_HANDLE, type SheetSnap } from './tracking/BottomSheet';
 import { trackingLayout } from './tracking/helpers';
@@ -59,10 +70,12 @@ import { CardAction, ProgressTrack, SeparationBanner, StatusPill } from './track
  * Screen 21 — Live Trip Track, full screen.
  *
  *   the trip's map edge to edge — the lorry, its driver beside it, the
- *   planned road from pickup to drop and a pin at every halt · a floating top
- *   bar (back, "Track Live", the trip's state, reference and plate) · round
+ *   planned road from pickup to drop (dark blue where it has been, yellow still to
+ *   go) and a pin at every halt · a floating top bar (back, "Track Live", the
+ *   trip's state, reference and plate) with the covered / remaining / total
+ *   legend under it · round
  *   map controls · a draggable sheet whose peek is the live strip (state, last
- *   fix, km done / total / left) and whose body is the trip: location,
+ *   fix, km done / total / left, the ETA) and whose body is the trip: location,
  *   progress, driver and vehicle, halts, share and timeline
  *
  * The same shell as Live Tracking, so the two read as one tool.
@@ -161,10 +174,17 @@ export const LiveTripTrackScreen: React.FC = () => {
     setTimeout(() => setRefreshing(false), 700);
   }, [refetchTrip, refetchLive, refetchBoard]);
 
-  const distanceKm = Number(tracking?.distanceKm ?? record?.distanceKm ?? 0);
-  const coveredKm = Number(tracking?.coveredKm ?? record?.coveredKm ?? 0);
-  const remainingKm = Math.max(0, Math.round(distanceKm - coveredKm));
-  const progress = Number(tracking?.progress ?? 0);
+  /*
+   * Kilometres, percent and ETA from one summary the server worked out — the
+   * tracking read first (re-read every few seconds, its ETA at the lorry's
+   * recent pace), then the trip record, then the board's row. They used to be
+   * mixed: the percent from the server, the kilometres from whichever read had
+   * them, each rounded separately, so "KM LEFT" could disagree with "% done".
+   */
+  const dist = useMemo(
+    () => distanceOf(tracking, record, boardRow),
+    [tracking, record, boardRow],
+  );
 
   /*
    * Where the lorry is, if it has reported — from the tracking read (the newer
@@ -207,7 +227,23 @@ export const LiveTripTrackScreen: React.FC = () => {
         : null,
     [dropLat, dropLng],
   );
-  const road = useRoadPath(record?.id ?? tripId, pickup, drop);
+  /*
+   * The planned road, read once per trip, cut where the lorry is along it —
+   * `routeProgress` rides on every 3-second tracking read (the trip record's
+   * is the fallback until the first one lands). A trip with no stored road
+   * (`null`) keeps the old single-colour line from the directions lookup,
+   * which is only asked for then.
+   */
+  const { split: routeSplit } = useRouteSplit(
+    tripId,
+    tracking?.routeProgress,
+    record?.routeProgress,
+  );
+  const road = useRoadPath(
+    routeSplit === null ? (record?.id ?? tripId) : null,
+    pickup,
+    drop,
+  );
 
   const rawHalts = tracking?.halts;
   const halts = useMemo<Halt[]>(
@@ -437,12 +473,13 @@ export const LiveTripTrackScreen: React.FC = () => {
         `SMT trip ${reference}`,
         registration !== '—' ? `— ${registration}` : '',
         where ? `· ${where}` : '',
-        distanceKm > 0 ? `· ${Math.round(coveredKm)}/${Math.round(distanceKm)} km` : '',
+        dist.plannedKm !== null ? `· ${kmProgress(dist)}` : '',
+        dist.etaAt ? `· ${formatEta(dist.etaAt)}` : '',
       ]
         .filter(Boolean)
         .join(' '),
     }).catch(() => undefined);
-  }, [booking, coveredKm, distanceKm, reference, registration]);
+  }, [booking, dist, reference, registration]);
 
   const openTimeline = useCallback(
     () => navigation.navigate('TripTimeline', { tripId }),
@@ -459,6 +496,9 @@ export const LiveTripTrackScreen: React.FC = () => {
     .filter(Boolean)
     .join(' · ');
 
+  /* When it should reach the drop — only while it is still on the way there. */
+  const arrival = running ? arrivalLabel(dist) : null;
+
   /* The strip's right-hand line: how fresh the fix is, or why there is none. */
   const freshness = deliveredAt
     ? `Tracking stopped · delivered ${clockTime(deliveredAt)}`
@@ -474,6 +514,7 @@ export const LiveTripTrackScreen: React.FC = () => {
         ref={mapRef}
         vehicles={markers}
         lines={lines}
+        route={routeSplit ?? null}
         pins={pins}
         insets={mapInsets}
         mapType={mapType}
@@ -519,9 +560,9 @@ export const LiveTripTrackScreen: React.FC = () => {
             </View>
             <View style={styles.stats}>
               {[
-                { label: 'KM DONE', value: Math.round(coveredKm) },
-                { label: 'KM TOTAL', value: Math.round(distanceKm) },
-                { label: 'KM LEFT', value: remainingKm },
+                { label: 'KM DONE', value: formatKm(dist.coveredKm, { unit: false }) },
+                { label: 'KM TOTAL', value: formatPlanned(dist, false) },
+                { label: 'KM LEFT', value: formatRemaining(dist, false) },
               ].map((stat, index) => (
                 <View
                   key={stat.label}
@@ -534,6 +575,14 @@ export const LiveTripTrackScreen: React.FC = () => {
                 </View>
               ))}
             </View>
+            {arrival ? (
+              <View style={styles.etaRow}>
+                <Icon name="clock" size={11} color={palette.goldText} />
+                <Text style={styles.etaText} numberOfLines={1}>
+                  {arrival}
+                </Text>
+              </View>
+            ) : null}
           </View>
         }
       >
@@ -592,7 +641,7 @@ export const LiveTripTrackScreen: React.FC = () => {
               <SeparationBanner separation={separation} detailed style={styles.block} />
             ) : null}
 
-            {!pickup || !drop ? (
+            {!routeSplit && (!pickup || !drop) ? (
               <View style={[styles.note, styles.block]}>
                 <Icon name="map-pin" size={14} color={palette.slate400} />
                 <Text style={styles.noteText}>
@@ -658,14 +707,24 @@ export const LiveTripTrackScreen: React.FC = () => {
                     {(booking?.dropPlace ?? '—').toUpperCase()}
                   </Text>
                   <Text style={styles.progValue} numberOfLines={1}>
-                    {deliveredAt ? `${clockTime(deliveredAt)} · Delivered` : `${remainingKm} km to go`}
+                    {deliveredAt
+                      ? `${clockTime(deliveredAt)} · Delivered`
+                      : dist.stage === 'arriving'
+                        ? 'Arriving'
+                        : dist.remainingKm === null
+                          ? '—'
+                          : `${formatRemaining(dist)} to go`}
                   </Text>
                 </View>
               </View>
-              <ProgressTrack progress={progress / 100} done={Boolean(deliveredAt)} />
+              <ProgressTrack progress={dist.percent / 100} done={Boolean(deliveredAt)} />
               <View style={styles.progFoot}>
-                <Text style={styles.progCovered}>{`${Math.round(coveredKm)} km covered`}</Text>
-                <Text style={styles.progLeft}>{`${remainingKm} km left · ${progress}% done`}</Text>
+                <Text style={styles.progCovered}>{`${formatKm(dist.coveredKm)} covered`}</Text>
+                <Text style={styles.progLeft}>
+                  {dist.plannedKm === null
+                    ? 'No planned distance'
+                    : `${formatRemaining(dist)} left · ${dist.percent}% done`}
+                </Text>
               </View>
             </Card>
 
@@ -732,13 +791,17 @@ export const LiveTripTrackScreen: React.FC = () => {
         live={liveState}
         onBack={navigation.goBack}
         onBottom={bottom => setTopBottom(Math.round(bottom))}
-      />
+      >
+        {/* Floated with the bar, so the map and controls keep clear of it. */}
+        {routeSplit ? <RouteLegend distance={dist} style={styles.routeLegend} /> : null}
+      </TopBar>
     </Screen>
   );
 };
 
 const styles = StyleSheet.create({
   pressed: { opacity: 0.8 },
+  routeLegend: { marginHorizontal: s(12) },
 
   /* ---------------------------------------------------------- peek strip */
   strip: { paddingHorizontal: s(14), paddingBottom: s(12) },
@@ -763,6 +826,12 @@ const styles = StyleSheet.create({
   statLabel: {
     ...font(7.5, '800', { color: palette.slate500, letterSpacing: 0.5 }),
     marginTop: s(3),
+  },
+  etaRow: { flexDirection: 'row', alignItems: 'center', marginTop: s(8) },
+  etaText: {
+    ...font(10, '800', { color: palette.goldText }),
+    flexShrink: 1,
+    marginLeft: s(6),
   },
 
   /* ---------------------------------------------------------- body */

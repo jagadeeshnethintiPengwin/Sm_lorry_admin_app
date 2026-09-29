@@ -26,6 +26,7 @@ import type { RootStackParamList } from '@navigation/types';
 import { tripService } from '@services/fleet.service';
 import type { AdminTrip } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { distanceOf, kmProgress } from '@utils/distance';
 
 /**
  * Screen 18 — Trips List.
@@ -105,8 +106,14 @@ function toRow(trip: AdminTrip): TripRow {
   const driver = trip.driver as { user?: { name?: string } } | null;
   const vehicle = trip.vehicle as { registration?: string } | null;
 
-  const distanceKm = Number(trip.distanceKm ?? 0);
-  const coveredKm = Number(trip.coveredKm ?? 0);
+  /*
+   * The list endpoint sends the flat figures, not the `distance` summary, so
+   * this builds the same shape from them — the same rounding and the same
+   * 99%-until-delivered cap as every other screen. It printed the raw floats
+   * (`127.64 / 620 KM`).
+   */
+  const dist = distanceOf(trip);
+  const hasPlan = dist.plannedKm !== null;
   const meta =
     status === 'IN_TRANSIT' && trip.deliveredAt
       ? AWAITING_META
@@ -123,14 +130,10 @@ function toRow(trip: AdminTrip): TripRow {
     driverLine: [driver?.user?.name, vehicle?.registration]
       .filter(Boolean)
       .join(' · ') || undefined,
-    distance: distanceKm
-      ? `${coveredKm} / ${distanceKm} KM`
-      : undefined,
-    // Guarded: a trip whose distance was never recorded would divide by zero
-    // and hand the bar a NaN, which renders as a full bar rather than none.
-    progress: distanceKm > 0
-      ? Math.min(100, Math.round((coveredKm / distanceKm) * 100))
-      : undefined,
+    distance: hasPlan ? kmProgress(dist) : undefined,
+    // No bar without a planned distance to measure against — the row shows
+    // the load instead of an empty rail.
+    progress: hasPlan ? dist.percent : undefined,
     loadingNote: booking.material ? String(booking.material) : undefined,
     customerConfirmed: Boolean(trip.customerConfirmedAt),
     tab: meta.tab,

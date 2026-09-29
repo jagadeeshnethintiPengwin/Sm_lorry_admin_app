@@ -9,6 +9,7 @@ import type {
 } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import type { RootStackParamList } from '@navigation/types';
+import type { RouteSplit } from '@utils/routeSplit';
 
 import type { SheetSnap } from './BottomSheet';
 import type { LiveState } from './TopBar';
@@ -35,6 +36,8 @@ export type TrackingViewModel = {
 
   markers: FleetVehicle[];
   lines: MapLine[];
+  /** A trip's planned road in two colours — the picked trip's, if any. */
+  route?: RouteSplit | null;
   pins: MapPin[];
   /** Re-frames the map when it changes; null leaves the camera alone. */
   fitKey: string | null;

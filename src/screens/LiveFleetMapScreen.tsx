@@ -234,6 +234,7 @@ export const LiveFleetMapScreen: React.FC = () => {
         ref={mapRef}
         vehicles={vm.markers}
         lines={vm.lines}
+        route={vm.route ?? null}
         pins={vm.pins}
         selectedId={vm.selectedId}
         onSelect={vm.onSelectMarker}

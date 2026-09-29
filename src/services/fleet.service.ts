@@ -120,13 +120,64 @@ export type AdminBooking = Record<string, unknown> & {
 export type AdminDriver = Record<string, unknown> & {
   id: string;
   status?: string;
+  /**
+   * The licence's expiry as kept on the driver (ISO). The DL document's own
+   * `expiresAt` wins where it has one; this is the fallback for a driver whose
+   * licence row predates the dates.
+   */
+  licenceValid?: string | null;
+  /**
+   * Licence and KYC papers, by kind — on the roster, the profile and the
+   * available list the assign pickers read.
+   */
+  documents?: FleetDocument[];
 };
 
 export type AdminVehicle = Record<string, unknown> & {
   id: string;
   registrationNumber?: string;
   status?: string;
+  /** RC / INS / FIT / PUC (and any photos and card backs), by kind. */
+  documents?: FleetDocument[];
 };
+
+/**
+ * One of a driver's or a vehicle's papers, as the API sends it.
+ *
+ * `issuedAt` is the "given date" printed on the paper and `expiresAt` its
+ * "valid till" — both ISO strings, either of which may be missing on papers
+ * filed before the dates were asked for. `health` is what the server computed
+ * when the paper was *saved* and is not recomputed afterwards, so the review
+ * screens read validity from `expiresAt` (see `utils/documentDates`).
+ */
+export type FleetDocument = {
+  id: string;
+  kind: string;
+  number?: string | null;
+  fileUrl?: string | null;
+  issuedAt?: string | null;
+  expiresAt?: string | null;
+  health?: 'VALID' | 'EXPIRING' | 'EXPIRED' | string | null;
+  reviewStatus?: 'APPROVED' | 'PENDING' | 'REJECTED' | string | null;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
+};
+
+/**
+ * A paper's dates as a form sends them — `YYYY-MM-DD`, each only when set.
+ *
+ * The server checks them together (issued no later than today, expiring after
+ * the issue) and answers a bad pair with a sentence meant for the operator.
+ */
+export type DocumentDateFields = { issuedAt?: string; expiresAt?: string };
+
+/**
+ * What "Approve all" did: how many papers it approved, and how many it left
+ * pending because they have already expired — approving a lapsed licence or
+ * policy is never what the office means.
+ */
+export type ApproveAllResult = { approved: number; skippedExpired: number };
 
 export type AdminCustomer = Record<string, unknown> & {
   id: string;
@@ -280,7 +331,7 @@ export const driverService = {
    */
   saveDocument: async (
     driverId: string,
-    body: { kind: string; number?: string; expiresAt?: string; fileUrl?: string },
+    body: DocumentDateFields & { kind: string; number?: string; fileUrl?: string },
   ): Promise<void> => {
     await apiClient.post(`/drivers/${driverId}/documents`, body);
   },
@@ -304,6 +355,9 @@ export const driverService = {
    * Approve or reject one licence/KYC scan. Until every document is approved the
    * driver cannot be assigned a trip — the backend refuses it — so this is the
    * office's onboarding gate, the same one the web panel drives.
+   *
+   * Approving an expired paper is refused with a 400 whose message names the
+   * paper and the day it lapsed; callers show that sentence as written.
    */
   reviewDocument: async (
     driverId: string,
@@ -317,9 +371,16 @@ export const driverService = {
     );
   },
 
-  /** Approve every pending scan on this driver in one call. */
-  approveAllDocuments: async (driverId: string): Promise<void> => {
-    await apiClient.post(`/drivers/${driverId}/documents/approve-all`);
+  /**
+   * Approve every pending scan on this driver in one call. Expired papers are
+   * left pending and counted in `skippedExpired`, so the screen can say which
+   * still need a renewed document.
+   */
+  approveAllDocuments: async (driverId: string): Promise<ApproveAllResult> => {
+    const { data } = await apiClient.post<ApproveAllResult>(
+      `/drivers/${driverId}/documents/approve-all`,
+    );
+    return data;
   },
 
   remove: (id: string) => apiClient.delete(`/drivers/${id}`),
@@ -439,7 +500,7 @@ export const vehicleService = {
    */
   saveDocument: async (
     documentId: string,
-    body: { fileUrl?: string; number?: string; expiresAt?: string },
+    body: DocumentDateFields & { fileUrl?: string; number?: string },
   ): Promise<void> => {
     await apiClient.patch(`/vehicles/documents/${documentId}`, body);
   },
@@ -453,7 +514,7 @@ export const vehicleService = {
    */
   saveDocumentByKind: async (
     vehicleId: string,
-    body: { kind: string; fileUrl?: string; number?: string; expiresAt?: string },
+    body: DocumentDateFields & { kind: string; fileUrl?: string; number?: string },
   ): Promise<void> => {
     await apiClient.post(`/vehicles/${vehicleId}/documents`, body);
   },
@@ -462,7 +523,8 @@ export const vehicleService = {
    * Approve or reject one of a truck's papers (RC, insurance, fitness, PUC) —
    * the office's verdict, the same review gate the driver KYC scans have and the
    * web panel drives. The id is the *document's*; the route hangs off `/vehicles`
-   * rather than a vehicle id.
+   * rather than a vehicle id. An expired paper cannot be approved — the 400
+   * carries the sentence to show.
    */
   reviewDocument: async (
     documentId: string,
@@ -475,9 +537,15 @@ export const vehicleService = {
     });
   },
 
-  /** Approve every pending paper on this truck in one call. */
-  approveAllDocuments: async (vehicleId: string): Promise<void> => {
-    await apiClient.post(`/vehicles/${vehicleId}/documents/approve-all`);
+  /**
+   * Approve every pending paper on this truck in one call. Expired papers are
+   * left pending and counted in `skippedExpired`.
+   */
+  approveAllDocuments: async (vehicleId: string): Promise<ApproveAllResult> => {
+    const { data } = await apiClient.post<ApproveAllResult>(
+      `/vehicles/${vehicleId}/documents/approve-all`,
+    );
+    return data;
   },
 
   remove: (id: string) => apiClient.delete(`/vehicles/${id}`),
@@ -537,6 +605,13 @@ export const tripService = {
    * notice: a screen asking where the lorry is was told nothing, silently.
    */
   tracking: (id: string) => oneOf<TripTracking>(`/trips/${id}/tracking`),
+  /**
+   * The trip's planned road (pickup → drop), as an encoded polyline — fetched
+   * once per trip and cached by `useTripRoute`; each tracking read then carries
+   * only the small `routeProgress` marker saying where to split it. Null (an
+   * empty body) when the booking has no coordinates to route between.
+   */
+  route: (id: string) => oneOf<TripRoute | null | ''>(`/trips/${id}/route`),
   /**
    * Move a live trip to another driver, another vehicle, or both.
    *
@@ -823,14 +898,73 @@ export interface Halt {
   photos?: string[];
 }
 
+/**
+ * A trip's distance picture, worked out on the server — the one shape the
+ * trip detail, the tracking read and each row of the live board all carry.
+ *
+ * Screens read it through `distanceOf` (utils/distance), which also builds it
+ * from the older flat fields for a response that predates it.
+ */
+export type TripDistance = {
+  /** Pickup to drop by road. Null only when nothing could be worked out. */
+  plannedKm: number | null;
+  /** The planned figure is a straight-line estimate, not a route — show `≈`. */
+  plannedEstimated: boolean;
+  /** Measured since the load went on board (phone and vehicle GPS), 1 decimal. */
+  coveredKm: number;
+  /** Left to the drop; 0 once there. Null when there is no planned figure. */
+  remainingKm: number | null;
+  /** Whole percent, 0–100. At most 99 until delivered; 100 once delivered. */
+  percent: number;
+  /** When the lorry should reach the drop. Null when not moving or delivered. */
+  etaAt: string | null;
+  etaMinutes: number | null;
+  /** The moving pace the ETA used. */
+  paceKph: number | null;
+  stage: 'scheduled' | 'to-pickup' | 'on-the-way' | 'arriving' | 'delivered';
+};
+
+/**
+ * Where the lorry is along its planned road — the point the maps split the
+ * route line at: driven in green up to it, still to go in navy after it.
+ *
+ * The split lies on the segment `points[index]` → `points[index + 1]` of the
+ * route whose `version` it names; before pickup it sits at the start, once
+ * delivered at the end.
+ */
+export type RouteProgress = {
+  /** Which route this belongs to — refetch the route when it changes. */
+  version: string;
+  index: number;
+  lat: number;
+  lng: number;
+  /** How far along the planned road the split is. */
+  alongKm: number;
+  /** The planned road's whole length. */
+  lengthKm: number;
+};
+
+/** What `/trips/:id/route` answers: the planned road, fetched once per trip. */
+export type TripRoute = {
+  version: string;
+  /** Google encoded polyline, pickup → drop. */
+  polyline: string;
+  lengthKm: number;
+};
+
 /** What `/trips/:id/tracking` answers — the live board for one trip. */
 export interface TripTracking {
   reference: string;
   status: string;
+  /** Legacy flat figures, kept for older builds — read `distance` instead. */
   distanceKm: number;
   coveredKm: number;
-  /** Whole percent, already rounded by the API. */
+  /** Whole percent, already rounded by the API. Legacy — see `distance`. */
   progress: number;
+  /** Planned, covered, remaining, percent and an ETA at the lorry's recent pace. */
+  distance?: TripDistance;
+  /** Where to split the planned route line; null when the trip has no route. */
+  routeProgress?: RouteProgress | null;
   /** `null` until the lorry reports — an unstarted trip has no position. */
   location: {
     lat: number;
@@ -885,8 +1019,11 @@ export type LiveTrip = {
   dropPlace?: string;
   pickupAddress?: string | null;
   dropAddress?: string | null;
+  /** Legacy flat figures, kept for older builds — read `distance` instead. */
   distanceKm?: number;
   coveredKm?: number;
+  /** The trip's distance summary; its ETA assumes a typical 40 km/h. */
+  distance?: TripDistance;
   /**
    * Null until something has reported — and also once the newest fix is too
    * old to be a whereabouts (half an hour on a trip, a week for a parked

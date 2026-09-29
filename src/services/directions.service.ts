@@ -1,5 +1,6 @@
 import { API_ORIGIN, apiClient } from './api.client';
 import type { LatLng } from '@components/common/TripMap';
+import { decodePolyline } from '@utils/polyline';
 
 /**
  * The road between two points, for the map screens.
@@ -35,46 +36,6 @@ type RouteResponse = {
 /** `17.4401,78.3489` — what the directions API takes for a precise point. */
 const asParam = (point: LatLng): string =>
   `${point.latitude},${point.longitude}`;
-
-/**
- * Decodes Google's encoded polyline into `{ latitude, longitude }` points.
- *
- * This is the standard precision-5 algorithm (the same one `@mapbox/polyline`
- * implements), inlined so the admin app draws the real road without pulling in
- * a dependency for a twenty-line decode. Each coordinate is stored as a delta
- * from the last, in chunks of five bits with the low bit marking the sign.
- */
-function decodePolyline(encoded: string): LatLng[] {
-  const points: LatLng[] = [];
-  let index = 0;
-  let lat = 0;
-  let lng = 0;
-
-  while (index < encoded.length) {
-    let result = 1;
-    let shift = 0;
-    let byte: number;
-    do {
-      byte = encoded.charCodeAt(index++) - 63 - 1;
-      result += byte << shift;
-      shift += 5;
-    } while (byte >= 0x1f);
-    lat += result & 1 ? ~(result >> 1) : result >> 1;
-
-    result = 1;
-    shift = 0;
-    do {
-      byte = encoded.charCodeAt(index++) - 63 - 1;
-      result += byte << shift;
-      shift += 5;
-    } while (byte >= 0x1f);
-    lng += result & 1 ? ~(result >> 1) : result >> 1;
-
-    points.push({ latitude: lat * 1e-5, longitude: lng * 1e-5 });
-  }
-
-  return points;
-}
 
 export const directionsService = {
   /**

@@ -21,6 +21,12 @@ import type { RootStackParamList } from '@navigation/types';
 import { tripService } from '@services/fleet.service';
 import type { AdminTrip } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import {
+  distanceOf,
+  formatEta,
+  kmProgress,
+  type TripDistance,
+} from '@utils/distance';
 
 /**
  * Screen 20 — Trip Timeline.
@@ -68,6 +74,14 @@ function stampOf(iso: string): string {
     hour12: true,
   });
   return `${date} · ${time}`;
+}
+
+/** `128 / 620 km covered`, `12.5 km covered`, or null with nothing measured. */
+function coveredLine(dist: TripDistance): string | null {
+  if (dist.plannedKm !== null) {
+    return `${kmProgress(dist)} covered`;
+  }
+  return dist.coveredKm > 0 ? kmProgress(dist) : null;
 }
 
 /**
@@ -123,8 +137,7 @@ function buildSteps(trip: AdminTrip | null): TimelineStep[] {
     return steps;
   }
 
-  const covered = Number(trip.coveredKm ?? 0);
-  const distance = Number(trip.distanceKm ?? 0);
+  const dist = distanceOf(trip);
   const delivered = Boolean(trip.deliveredAt) || status === 'DELIVERED';
 
   if (delivered) {
@@ -152,9 +165,9 @@ function buildSteps(trip: AdminTrip | null): TimelineStep[] {
   if (status === 'IN_TRANSIT') {
     steps.push({
       title: 'In Transit',
-      detail: distance
-        ? `${covered} / ${distance} KM covered`
-        : 'On the road',
+      detail:
+        [coveredLine(dist), formatEta(dist.etaAt)].filter(Boolean).join(' · ') ||
+        'On the road',
       state: 'current',
       icon: 'truck',
       badge: 'LIVE',
@@ -189,8 +202,7 @@ export const TripTimelineScreen: React.FC = () => {
     dropPlace?: string;
   };
   const reference = data?.reference ? `#${data.reference}` : '';
-  const covered = Number(data?.coveredKm ?? 0);
-  const distance = Number(data?.distanceKm ?? 0);
+  const dist = useMemo(() => distanceOf(data), [data]);
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -218,9 +230,7 @@ export const TripTimelineScreen: React.FC = () => {
                 {booking.pickupPlace ?? '—'} → {booking.dropPlace ?? '—'}
               </Text>
               <Text style={styles.summaryMeta}>
-                {distance
-                  ? `${covered} / ${distance} KM covered`
-                  : 'Distance not recorded'}
+                {coveredLine(dist) ?? 'Distance not recorded'}
               </Text>
             </View>
 

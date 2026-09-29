@@ -44,6 +44,7 @@ import {
   validatePastDate,
   type Errors,
 } from '@utils/validation';
+import { checkDocumentDates, toDateInput } from '@utils/documentDates';
 
 /**
  * Screen 12 — Add New Driver.
@@ -158,6 +159,17 @@ export const AddDriverScreen: React.FC = () => {
   const seededAadhaar = useRef<string>('');
   const seededPan = useRef<string>('');
   const dlKind = useRef<string>('DL');
+  /*
+   * The DL document's own dates as loaded, so an edit re-files them only when
+   * the form's differ — a changed date, or a licence document that never had
+   * one while the form does. Dates alone never reset the document's review,
+   * but there is no reason to write what did not change. Only for a driver
+   * whose licence is actually on file as a document: an edit must not conjure
+   * an empty DL record out of two dates.
+   */
+  const seededIssue = useRef<string>('');
+  const seededValid = useRef<string>('');
+  const dlOnFile = useRef(false);
 
   /**
    * Fills the form from the driver being edited.
@@ -194,6 +206,8 @@ export const AddDriverScreen: React.FC = () => {
         const documents = (d.documents ?? []) as Array<{
           kind?: string;
           number?: string;
+          issuedAt?: string | null;
+          expiresAt?: string | null;
         }>;
         const kindOf = (row: { kind?: string }) =>
           String(row.kind ?? '').toUpperCase();
@@ -216,19 +230,33 @@ export const AddDriverScreen: React.FC = () => {
           dlKind.current = kindOf(dlDoc);
         }
         // `2029-03-11T00:00:00Z` → `2029-03-11`, which is what DateField shows.
-        const validAt = d.licenceValid ? new Date(String(d.licenceValid)) : null;
-        if (validAt && !Number.isNaN(validAt.getTime())) {
-          setValidTill(prev => prev || validAt.toISOString().split('T')[0]);
+        // The driver's own column first (it is what this form saves), then the
+        // DL document's expiry for a driver whose column predates it.
+        const validDay =
+          toDateInput(d.licenceValid as string | undefined) ||
+          toDateInput(dlDoc?.expiresAt);
+        if (validDay) {
+          setValidTill(prev => prev || validDay);
+        }
+        /*
+         * The licence's issue date lives on the DL document (`issuedAt`), the
+         * same record the office reviews — read back so an edit shows it and
+         * does not silently drop it.
+         */
+        const issueDay = toDateInput(dlDoc?.issuedAt);
+        if (issueDay) {
+          setIssueDate(prev => prev || issueDay);
         }
 
         setAadhar(prev => prev || String(aadhaarDoc?.number ?? ''));
         setPan(prev => prev || String(panDoc?.number ?? ''));
 
         /*
-         * DOB, experience, issue date and licence classes are collected by this
-         * form but not persisted on the driver yet, so there is nothing to read
-         * back — seeded defensively in case a column is added later, leaving the
-         * defaults otherwise.
+         * DOB, experience and licence classes are collected by this form but
+         * not persisted on the driver yet, so there is nothing to read back —
+         * seeded defensively in case a column is added later, leaving the
+         * defaults otherwise. (The issue date is persisted — on the DL
+         * document, read above.)
          */
         const extra = d as Record<string, unknown>;
         if (typeof extra.dob === 'string') {
@@ -236,9 +264,6 @@ export const AddDriverScreen: React.FC = () => {
         }
         if (extra.experience != null) {
           setExperience(prev => prev || String(extra.experience));
-        }
-        if (typeof extra.issueDate === 'string') {
-          setIssueDate(prev => prev || (extra.issueDate as string));
         }
         if (Array.isArray(extra.licenceClasses) && extra.licenceClasses.length) {
           const stored = extra.licenceClasses as string[];
@@ -264,8 +289,11 @@ export const AddDriverScreen: React.FC = () => {
           );
         }
 
-        // Remembered so save can tell which numbers the operator changed.
+        // Remembered so save can tell which numbers and dates the operator changed.
         seededDl.current = packLicence(licence);
+        seededIssue.current = issueDay;
+        seededValid.current = toDateInput(dlDoc?.expiresAt);
+        dlOnFile.current = Boolean(dlDoc);
         seededAadhaar.current = String(aadhaarDoc?.number ?? '');
         seededPan.current = String(panDoc?.number ?? '');
       })
@@ -354,13 +382,24 @@ export const AddDriverScreen: React.FC = () => {
    * the document tiles are hidden in edit mode.
    */
   const addDriver = useCallback(async () => {
+    /*
+     * The licence's two dates are held to the server's rules for a document's
+     * dates — issued no later than today, expiring after the issue — in its own
+     * words, since the issue date is now filed on the DL document and the API
+     * checks the pair there.
+     */
+    const licenceDates = checkDocumentDates({
+      issuedAt: issueDate,
+      expiresAt: validTill,
+    });
     const found: Errors<DriverForm> = {
       name: validateName(name),
       mobile: validateMobile(mobile),
       dob: validatePastDate('date of birth')(dob),
       dlNumber: validateLicence(dlNumber),
-      issueDate: validatePastDate('issue date')(issueDate),
-      validTill: validateFutureDate('expiry date')(validTill),
+      issueDate: licenceDates.issuedAt,
+      validTill:
+        validateFutureDate('expiry date')(validTill) ?? licenceDates.expiresAt,
     };
 
     setErrors(found);
@@ -434,11 +473,41 @@ export const AddDriverScreen: React.FC = () => {
         const nextAadhaar = aadhar.trim();
         const nextPan = pan.trim();
         const refiled: Array<Promise<unknown>> = [];
-        if (nextDl && nextDl !== seededDl.current) {
+        /*
+         * The licence's dates ride on the same DL re-file, sent only when one
+         * changed. Unlike a number, a refused date is reported rather than
+         * swallowed — the issue date is kept nowhere else, so dropping it
+         * quietly would lose what the operator just corrected. The details
+         * above are already saved, so the form stays open with the server's
+         * sentence and nothing else to redo.
+         */
+        const dlNumberChanged = Boolean(nextDl) && nextDl !== seededDl.current;
+        const dlDatesChanged =
+          dlOnFile.current &&
+          ((Boolean(issueDate) && issueDate !== seededIssue.current) ||
+            (Boolean(validTill) && validTill !== seededValid.current));
+        const datesFailures: string[] = [];
+        if (dlNumberChanged || dlDatesChanged) {
+          const filing = driverService.saveDocument(editingId, {
+            kind: dlKind.current,
+            ...(dlNumberChanged ? { number: nextDl } : {}),
+            ...(dlDatesChanged
+              ? {
+                  ...(issueDate ? { issuedAt: issueDate } : {}),
+                  ...(validTill ? { expiresAt: validTill } : {}),
+                }
+              : {}),
+          });
           refiled.push(
-            driverService
-              .saveDocument(editingId, { kind: dlKind.current, number: nextDl })
-              .catch(() => undefined),
+            dlDatesChanged
+              ? filing.catch(error => {
+                  datesFailures.push(
+                    error instanceof Error
+                      ? error.message
+                      : 'The licence dates could not be saved.',
+                  );
+                })
+              : filing.catch(() => undefined),
           );
         }
         if (nextAadhaar && nextAadhaar !== seededAadhaar.current) {
@@ -457,6 +526,12 @@ export const AddDriverScreen: React.FC = () => {
         }
         await Promise.all(refiled);
 
+        if (datesFailures.length) {
+          setSubmitError(
+            `The driver's details were saved, but not the licence dates: ${datesFailures[0]}`,
+          );
+          return;
+        }
         navigation.goBack();
         return;
       }
@@ -487,13 +562,17 @@ export const AddDriverScreen: React.FC = () => {
        * had failed and adding them a second time.
        *
        * The KYC tile carries the Aadhaar number typed above it, and the DL
-       * tile the licence number and its expiry, so the record is not just a
-       * picture with nothing to check it against.
+       * tile the licence number and both its dates — issued and valid till —
+       * so the record is not just a picture with nothing to check it against,
+       * and the office reviews it with the dates already beside the scan. The
+       * issue date used to be collected here and dropped: it had nowhere to go
+       * until documents carried one.
        */
       const papers: Array<{
         kind: string;
         fileUrl?: string;
         number?: string;
+        issuedAt?: string;
         expiresAt?: string;
       }> = [];
       if (docs.dl) {
@@ -501,6 +580,7 @@ export const AddDriverScreen: React.FC = () => {
           kind: SLOT_KIND.dl,
           fileUrl: docs.dl.url,
           number: packLicence(dlNumber),
+          ...(issueDate ? { issuedAt: issueDate } : {}),
           expiresAt: validTill,
         });
       }

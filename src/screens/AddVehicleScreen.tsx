@@ -16,11 +16,13 @@ import {
   Button,
   Card,
   Content,
+  FleetPapers,
   Footer,
   Icon,
   IconWell,
   ImageSourceSheet,
   Input,
+  PaperList,
   Screen,
   Select,
   Toggle,
@@ -36,6 +38,7 @@ import { uploadService } from '@services/upload.service';
 import { useDocumentPicker, useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
 import type { AdminDriver } from '@services/fleet.service';
+import { driverPapers } from '@utils/fleetPapers';
 import {
   isClean,
   packRegistration,
@@ -421,6 +424,9 @@ export const AddVehicleScreen: React.FC = () => {
     }
   }, [storedMake]);
 
+  // Each free driver shows their licence's Issued · Valid till in the picker,
+  // so a truck is not handed to a driver whose licence has lapsed unseen.
+  const now = new Date();
   const freeDriverOptions = freeDrivers.map(row => ({
     label:
       ((row.user as { name?: string } | undefined)?.name ?? 'Driver') +
@@ -428,7 +434,11 @@ export const AddVehicleScreen: React.FC = () => {
         ? ` · ${(row.user as { mobile?: string }).mobile}`
         : ''),
     value: row.id,
+    detail: <PaperList papers={driverPapers(row, now)} />,
   }));
+  const chosenFreeDriver = driverId
+    ? freeDrivers.find(row => row.id === driverId) ?? null
+    : null;
 
   // The current driver rides at the front of the list (and is de-duplicated in
   // case a stale roster still lists it as free), so the edit form's assign row
@@ -978,6 +988,14 @@ export const AddVehicleScreen: React.FC = () => {
               marginBottom={0}
               error={errors.driverId}
             />
+            {chosenFreeDriver ? (
+              <FleetPapers
+                of="driver"
+                record={chosenFreeDriver}
+                alerts
+                style={styles.driverPapers}
+              />
+            ) : null}
           </Card>
         ) : null}
 
@@ -1067,6 +1085,7 @@ const styles = StyleSheet.create({
 
   assignRow: { flexDirection: 'row', alignItems: 'center' },
   assignPicker: { marginTop: s(8) },
+  driverPapers: { marginTop: s(8) },
   slotThumbWrap: { width: s(26), height: s(26) },
   slotThumb: {
     width: s(26),

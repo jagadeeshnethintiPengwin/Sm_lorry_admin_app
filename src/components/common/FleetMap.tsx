@@ -31,6 +31,9 @@ import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import { FLEET_TONE, SOURCE_META, type FleetTone } from '@utils/liveFleet';
+import type { RouteSplit } from '@utils/routeSplit';
+
+import { TwoToneRoute } from './TwoToneRoute';
 
 /**
  * The tracking map — Live Fleet (22) and Live Trip Track (21).
@@ -38,9 +41,10 @@ import { FLEET_TONE, SOURCE_META, type FleetTone } from '@utils/liveFleet';
  * A real Google map (Apple's on iOS, so no extra SDK or pod is needed) with the
  * web panel's furniture: a rounded-square truck puck per vehicle, navy on the
  * road and red at a stop, a badge on its corner for the feed that placed it,
- * a chevron for the way the cab faces and the plate beneath. Lines (a trip's
- * planned road, a unit's day, a replay trail) and pins (pickup, drop, stops,
- * the ends of a trail, the driver) are drawn under the pucks.
+ * a chevron for the way the cab faces and the plate beneath. Lines (a unit's
+ * day, a replay trail), a trip's planned road in two colours (driven / to go)
+ * and pins (pickup, drop, stops, the ends of a trail, the driver) are drawn
+ * under the pucks.
  *
  * Built to sit full screen under floating chrome: `insets` says how much of
  * each edge the chrome covers, and every fit and every "centre on this lorry"
@@ -123,6 +127,11 @@ export type FleetMapHandle = {
 export type FleetMapProps = {
   vehicles: FleetVehicle[];
   lines?: MapLine[];
+  /**
+   * A trip's planned road cut at its progress — dark blue where the lorry has
+   * been, navy where it still has to go. Drawn over `lines`.
+   */
+  route?: RouteSplit | null;
   pins?: MapPin[];
   /** Fixed height; omit to fill the parent (full screen). */
   height?: number;
@@ -337,6 +346,7 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
     {
       vehicles,
       lines = NO_LINES,
+      route = null,
       pins = NO_PINS,
       height,
       insets = NO_INSETS,
@@ -605,6 +615,8 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
               </React.Fragment>
             ) : null,
           )}
+
+          {route ? <TwoToneRoute route={route} mapReady={mapReady} /> : null}
 
           {pins.map(pin => (
             <PinMarker
@@ -979,7 +991,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...shadows.mapMarker,
   },
-  pickupPin: { backgroundColor: palette.navy },
+  // Green where the load goes on, red where it comes off — every SMT map.
+  pickupPin: { backgroundColor: palette.green },
   dropPin: { backgroundColor: palette.red },
   trailDot: {
     width: s(12),
