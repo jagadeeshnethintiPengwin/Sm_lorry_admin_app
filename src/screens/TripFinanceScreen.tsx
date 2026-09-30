@@ -29,6 +29,7 @@ import {
   type TripPaymentRow,
 } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { expenseBreakdown } from '@utils/officeForms';
 import { rupee } from './reportDefs';
 
 const PAYMENT_MODES = ['CASH', 'UPI', 'BANK', 'CHEQUE', 'CARD', 'OTHER'];
@@ -136,8 +137,17 @@ export const TripFinanceScreen: React.FC = () => {
       setOverride(updated);
       setSheet(null);
       setPay({ mode: PAYMENT_MODES[0], amount: '', paidAt: today(), reference: '', note: '' });
-    } catch {
-      setFormError('Could not record the payment. Try again.');
+    } catch (failure) {
+      /*
+       * The server's own sentence — "Amount must be at least 1", a trip
+       * that was cancelled meanwhile — not a stock line that hides which
+       * field to fix.
+       */
+      setFormError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : 'Could not record the payment. Try again.',
+      );
     } finally {
       setBusy(false);
     }
@@ -161,8 +171,12 @@ export const TripFinanceScreen: React.FC = () => {
       setOverride(updated);
       setSheet(null);
       setExp({ category: EXPENSE_CATEGORIES[0], amount: '', spentAt: today(), note: '' });
-    } catch {
-      setFormError('Could not record the expense. Try again.');
+    } catch (failure) {
+      setFormError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : 'Could not record the expense. Try again.',
+      );
     } finally {
       setBusy(false);
     }
@@ -243,6 +257,20 @@ export const TripFinanceScreen: React.FC = () => {
                   <Text style={styles.tileLabel}>STATUS</Text>
                 </View>
               </View>
+              {/* What the revenue includes and how it is being paid — the
+                  web panel's revenue line. */}
+              {fin.gst > 0 || fin.paymentMethod ? (
+                <Text style={styles.revenueNote}>
+                  {[
+                    fin.gst > 0 ? `Revenue incl. GST ${rupee(fin.gst)}` : null,
+                    fin.paymentMethod
+                      ? `Payment method: ${nice(fin.paymentMethod)}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              ) : null}
             </Card>
 
             {/* Payments */}
@@ -291,6 +319,18 @@ export const TripFinanceScreen: React.FC = () => {
                 }}
               />
             </View>
+            {/* The running costs by category, largest first. */}
+            {expenseBreakdown(fin.costs.byCategory).length ? (
+              <View style={styles.breakdown}>
+                {expenseBreakdown(fin.costs.byCategory).map(row => (
+                  <View key={row.category} style={[styles.chip, styles.chipGold, styles.breakdownChip]}>
+                    <Text style={[styles.chipText, styles.chipTextGold]}>
+                      {row.label} {rupee(row.amount)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
             {fin.costs.items.length ? (
               fin.costs.items.map((e: TripExpenseRow) => (
                 <Card key={e.id} padding={10}>
@@ -463,6 +503,15 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   chipGold: { backgroundColor: palette.goldTint },
+  breakdown: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: s(4) },
+  breakdownChip: { marginRight: s(6), marginBottom: s(6) },
+  revenueNote: {
+    ...font(9.5, '700', { color: palette.slate500, lineHeight: 1.4 }),
+    marginTop: s(6),
+    paddingTop: s(6),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.border,
+  },
   chipText: font(8, '800', { color: palette.navy }),
   chipTextGold: { color: palette.goldText },
   body: { flex: 1, minWidth: 0, marginRight: s(9) },

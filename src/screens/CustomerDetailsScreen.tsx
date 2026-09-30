@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -23,8 +23,13 @@ import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
-import { bookingService, customerService } from '@services/fleet.service';
+import { customerService } from '@services/fleet.service';
+import { customerRecordService } from '@services/fleetRecords.service';
 import { useApi } from '@hooks/useApi';
+import { MetricGrid, RecordLink, type Metric } from '@components/fleet/RecordPanel';
+import { ShipmentRow } from '@components/fleet/ShipmentRow';
+import { statsOf } from '@utils/customerRecords';
+import { rupees, rupeesShort } from '@utils/money';
 
 /**
  * Screen 14 — Customer Profile.
@@ -32,7 +37,9 @@ import { useApi } from '@hooks/useApi';
  *   navy hero (gold-ringed square initials tile, GST VERIFIED · ACTIVE chip) ·
  *   stats card overlapping by -24px · CONTACT PERSON card with a dashed
  *   divider and MOBILE / EMAIL pair · BUSINESS card with GSTIN row ·
- *   RECENT TRIPS · Edit / New Booking footer
+ *   SHIPMENTS — total / completed / active / pending / billed, the latest five
+ *   with their fares, and ways into every shipment and the Bills & Photos ·
+ *   Edit / New Booking footer
  */
 
 export const CustomerDetailsScreen: React.FC = () => {
@@ -59,19 +66,22 @@ export const CustomerDetailsScreen: React.FC = () => {
   const customer = (data ?? null) as Record<string, any> | null;
 
   /*
-   * This customer's shipments.
+   * This customer's shipments — the web profile's Shipments tab and its
+   * analytics strip.
    *
-   * The list under RECENT TRIPS was two literals — `#TR-2026-8836 Vizag →
-   * Hyderabad` and `#TR-2026-8812 Uppal → Chennai` — shown against every
-   * customer in the roster, and tapping one navigated with the *reference*
-   * where a trip id was expected, so the trip screen it opened could only
-   * ever 404.
+   * `customers/:id/bookings` carries what each booking was billed and the
+   * trip it became, which the generic bookings list the card used before did
+   * not; `/stats` splits them into completed, active and pending the way the
+   * panel counts them; `/wallet` says how many bills and photos they hold.
    */
   const recent = useApi(
-    () => bookingService.list({ customerId, limit: 5 }),
+    () => customerRecordService.shipments(customerId),
     [customerId],
   );
-  const shipments = recent.data ?? [];
+  const stats = useApi(() => customerRecordService.stats(customerId), [customerId]);
+  const wallet = useApi(() => customerRecordService.wallet(customerId), [customerId]);
+  const shipments = recent.data?.items ?? [];
+  const totalBilled = recent.data?.totalBilled ?? 0;
   const company: string = customer?.company || customer?.user?.name || '—';
   const contactName: string =
     customer?.contactName || customer?.user?.name || '';
@@ -105,7 +115,37 @@ export const CustomerDetailsScreen: React.FC = () => {
     Linking.openURL(`tel:${mobile}`).catch(() => undefined);
   }, [mobile]);
 
-  const openTrips = useCallback(() => navigation.navigate('Trips'), [navigation]);
+  const openShipments = useCallback(
+    () =>
+      navigation.navigate('CustomerShipments', {
+        customerId,
+        company: String(customer?.company ?? 'Customer'),
+      }),
+    [customer?.company, customerId, navigation],
+  );
+  const openWallet = useCallback(
+    () =>
+      navigation.navigate('CustomerWallet', {
+        customerId,
+        company: String(customer?.company ?? 'Customer'),
+      }),
+    [customer?.company, customerId, navigation],
+  );
+
+  const figures = statsOf(stats.data, Number(customer?._count?.bookings ?? 0));
+  const walletCount =
+    Number(wallet.data?.totals?.bills ?? 0) + Number(wallet.data?.totals?.photos ?? 0);
+  const metrics = useMemo<Metric[]>(
+    () => [
+      { label: 'Total', value: String(figures.totalShipments), icon: 'package-search', onPress: openShipments },
+      { label: 'Completed', value: String(figures.completedShipments), icon: 'check-circle-2', color: palette.green, onPress: openShipments },
+      { label: 'Active', value: String(figures.activeShipments), icon: 'activity', color: palette.gold, onPress: openShipments },
+      { label: 'Pending', value: String(figures.pendingShipments), icon: 'clock', onPress: openShipments },
+      { label: 'Billed', value: rupeesShort(totalBilled), icon: 'credit-card', color: palette.green, onPress: openShipments },
+      { label: 'Bills & Photos', value: String(walletCount), icon: 'image', onPress: openWallet },
+    ],
+    [figures, openShipments, openWallet, totalBilled, walletCount],
+  );
 
   /** Editing reuses the Add Customer form in edit mode — prefilled from the id. */
   const editCustomer = useCallback(
@@ -351,6 +391,11 @@ export const CustomerDetailsScreen: React.FC = () => {
             </View>
 
             <View style={styles.gstRow}>
+              <Text style={styles.gstLabel}>TOTAL BILLED</Text>
+              <Text style={styles.gstValue}>{rupees(totalBilled)}</Text>
+            </View>
+
+            <View style={styles.gstRow}>
               <Text style={styles.gstLabel}>GSTIN</Text>
               {/* A GSTIN nobody supplied is not a GSTIN. */}
               <Text style={styles.gstValue}>{gstin || 'Not provided'}</Text>
@@ -363,19 +408,27 @@ export const CustomerDetailsScreen: React.FC = () => {
           </Card>
         </View>
 
-        {/* Recent trips */}
+        {/* Shipments — the tally, the latest five with their fares, and the
+            ways into all of them and into the bills and photos. */}
+        <View style={styles.block}>
+          <Text style={styles.section}>SHIPMENTS</Text>
+          <MetricGrid metrics={metrics} />
+        </View>
+
         <View style={styles.block}>
           <View style={styles.sectionRow}>
             <Text style={styles.sectionFlat}>
-              RECENT TRIPS{shipments.length ? ` · ${shipments.length}` : ''}
+              LATEST{shipments.length ? ` · ${Math.min(5, shipments.length)} of ${shipments.length}` : ''}
             </Text>
-            <Pressable
-              onPress={openTrips}
-              accessibilityRole="button"
-              accessibilityLabel="See all trips"
-            >
-              <Text style={styles.seeAll}>See all →</Text>
-            </Pressable>
+            {shipments.length > 0 ? (
+              <Pressable
+                onPress={openShipments}
+                accessibilityRole="button"
+                accessibilityLabel="See all shipments"
+              >
+                <Text style={styles.seeAll}>See all →</Text>
+              </Pressable>
+            ) : null}
           </View>
 
           {recent.loading ? (
@@ -389,49 +442,41 @@ export const CustomerDetailsScreen: React.FC = () => {
               </Text>
             </Card>
           ) : (
-            shipments.map(booking => (
-            <Card
-              key={String(booking.id)}
-              padding={10}
-              onPress={() =>
-                navigation.navigate('BookingReview', {
-                  bookingId: String(booking.id),
-                })
-              }
-              accessibilityLabel={`${booking.reference}, ${booking.pickupPlace} to ${booking.dropPlace}, ${booking.status}`}
-            >
-              <View style={styles.tripRow}>
-                <View style={styles.tripBody}>
-                  <Text style={styles.tripRef}>{booking.reference}</Text>
-                  <Text style={styles.tripRoute} numberOfLines={1}>
-                    {booking.pickupPlace} → {booking.dropPlace}
-                  </Text>
-                </View>
-                {/*
-                  Gold for a shipment that is finished, navy for one still
-                  running. The mock hardcoded one of each.
-                */}
-                <View
-                  style={
-                    booking.status === 'COMPLETED'
-                      ? styles.pillGold
-                      : styles.pillNavy
+            <Card padding={0} clip marginBottom={0}>
+              {shipments.slice(0, 5).map((shipment, index) => (
+                <ShipmentRow
+                  key={shipment.id}
+                  shipment={shipment}
+                  divider={index > 0}
+                  onPress={() =>
+                    shipment.trip
+                      ? navigation.navigate('TripDetails', { tripId: shipment.trip.id })
+                      : navigation.navigate('BookingReview', { bookingId: shipment.id })
                   }
-                >
-                  <Text
-                    style={
-                      booking.status === 'COMPLETED'
-                        ? styles.pillGoldText
-                        : styles.pillNavyText
-                    }
-                  >
-                    {String(booking.status ?? '').replace(/_/g, ' ')}
-                  </Text>
-                </View>
-              </View>
+                />
+              ))}
             </Card>
-            ))
           )}
+
+          <Card padding={0} clip marginBottom={0} style={styles.records}>
+            <RecordLink
+              icon="package-search"
+              title="All shipments"
+              subtitle="Every booking, its fare and the trip it became"
+              value={rupeesShort(totalBilled)}
+              onPress={openShipments}
+              divider
+            />
+            <RecordLink
+              icon="image"
+              title="Bills & Photos"
+              subtitle="Invoices they uploaded, and their delivery photos"
+              value={String(walletCount)}
+              tint={palette.goldTint}
+              color={palette.gold}
+              onPress={openWallet}
+            />
+          </Card>
         </View>
 
         {!verified ? (
@@ -678,32 +723,8 @@ const styles = StyleSheet.create({
   },
   gstPill: { marginLeft: s(8) },
 
-  tripRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  tripRef: font(10, '800', { color: palette.red }),
-  /*
-   * `flexShrink: 1`, because it defaults to 0 in React Native.
-   *
-   * Real place names are longer than "Vizag" — the mock's route fitted, a
-   * genuine `Gachibowli, Hyderabad → Warangal, Telangana` pushes the status
-   * pill off the card unless this side is allowed to give way.
-   */
-  tripBody: { flexShrink: 1, paddingRight: s(8) },
+  records: { marginTop: s(8) },
   emptyTrips: font(11, '600', { color: palette.slate500 }),
-  tripRoute: {
-    ...font(9, '700', { color: palette.navy }),
-    marginTop: s(1),
-  },
-  pillNavy: {
-    paddingVertical: s(2),
-    paddingHorizontal: s(7),
-    backgroundColor: palette.navyTint,
-    borderRadius: radius.sm,
-  },
-  pillNavyText: font(8, '800', { color: palette.navy }),
   pillGold: {
     paddingVertical: s(2),
     paddingHorizontal: s(7),

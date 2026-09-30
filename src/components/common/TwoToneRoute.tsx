@@ -41,6 +41,10 @@ export const ROUTE_COLORS = {
 const WIDTH = { casing: 9, remaining: 5, completed: 6 } as const;
 const Z = { casing: 1, remaining: 2, completed: 3 } as const;
 
+/** The same widths and stacking, for maps that draw the road their own way. */
+export const ROUTE_WIDTHS = WIDTH;
+export const ROUTE_Z = Z;
+
 export const TwoToneRoute: React.FC<{
   route: RouteSplit;
   /** From the map's `onMapReady` — the split dot's bitmap is taken after it. */
@@ -78,6 +82,50 @@ export const TwoToneRoute: React.FC<{
     {route.split ? <SplitDot position={route.split} mapReady={mapReady} /> : null}
   </>
 );
+
+/**
+ * A replay's driven line in the same two colours — dark blue up to the lorry,
+ * yellow for what it has still to drive, over the soft casing.
+ *
+ * Built for a line that changes a dozen times a second: each piece is its own
+ * memoised polyline, so a tick re-sends only the pieces whose arrays actually
+ * changed — in practice the short `head` from the last caught-up vertex to the
+ * lorry (see `utils/replay` → `headLine`). The casing and the two long pieces
+ * keep their arrays, and the native lines are left alone. The head is drawn
+ * over the yellow in the played colour, so the yellow it overlaps is hidden.
+ */
+export const ReplayRoute: React.FC<{
+  /** The whole driven line — the casing under both colours. */
+  path: LatLng[];
+  /** Played, up to the last caught-up vertex. */
+  played: LatLng[];
+  /** Played, from that vertex to the lorry. */
+  head: LatLng[];
+  /** Still to come, from that vertex on (the head hides the overlap). */
+  remaining: LatLng[];
+}> = ({ path, played, head, remaining }) => (
+  <>
+    {path.length > 1 ? <RouteLine coordinates={path} tone="casing" /> : null}
+    {remaining.length > 1 ? <RouteLine coordinates={remaining} tone="remaining" /> : null}
+    {played.length > 1 ? <RouteLine coordinates={played} tone="completed" /> : null}
+    {head.length > 1 ? <RouteLine coordinates={head} tone="completed" /> : null}
+  </>
+);
+
+/** One piece of the replay line; skipped on re-render while its array is the same. */
+const RouteLine: React.FC<{
+  coordinates: LatLng[];
+  tone: 'casing' | 'remaining' | 'completed';
+}> = memo(({ coordinates, tone }) => (
+  <Polyline
+    coordinates={coordinates}
+    strokeColor={ROUTE_COLORS[tone]}
+    strokeWidth={WIDTH[tone]}
+    lineCap="round"
+    lineJoin="round"
+    zIndex={Z[tone]}
+  />
+));
 
 /**
  * Where the colours meet: a small green dot, white-ringed.

@@ -786,6 +786,18 @@ const DocumentUploadSheetComponent: React.FC<DocumentUploadSheetProps> = ({
 export const DocumentUploadSheet = memo(DocumentUploadSheetComponent);
 DocumentUploadSheet.displayName = 'DocumentUploadSheet';
 
+/*
+ * The frame and the pieces, for the trip documents sheet — the same look and
+ * the same picker flow, so a scan is chosen, checked and sent one way
+ * everywhere in the app.
+ */
+export {
+  SheetFrame as UploadSheetFrame,
+  SourceOption as UploadSourceOption,
+  ErrorBox as UploadErrorBox,
+  FilePreview as UploadFilePreview,
+};
+
 const styles = StyleSheet.create({
   scrim: {
     flex: 1,

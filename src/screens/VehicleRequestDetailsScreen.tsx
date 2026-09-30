@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useRoute, type RouteProp } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   vehicleRequestService,
@@ -9,13 +10,25 @@ import {
 import { useApi } from '@hooks/useApi';
 import { openExternalUrl } from '@utils/openExternalUrl';
 
-import { AppHeader, Card, Content, Icon, ListState, Screen } from '@components/index';
+import {
+  AppHeader,
+  Button,
+  Card,
+  Content,
+  Footer,
+  Icon,
+  ListState,
+  Screen,
+  Toast,
+} from '@components/index';
+import { AnswerRequestSheet } from '@components/fleet/AnswerRequestSheet';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { IconName } from '@components/common/Icon';
 import type { RootStackParamList } from '@navigation/types';
+import { canAnswer, statusLabel, type RequestAnswer } from '@utils/vehicleRequests';
 
 /**
  * One vehicle request, read in full — the same record the web panel shows.
@@ -29,6 +42,10 @@ import type { RootStackParamList } from '@navigation/types';
  * has not been asked for consignee details or papers yet. On an unconfirmed one
  * the app says so rather than showing blanks, which read as data that failed to
  * load instead of data that does not exist.
+ *
+ * "Answer this request" at the foot is the web panel's dialog — quote,
+ * confirm, close or cancel, with the note the customer reads. A closed or
+ * cancelled request has had its answer and offers none.
  */
 
 type Rt = RouteProp<RootStackParamList, 'VehicleRequestDetails'>;
@@ -79,6 +96,7 @@ const Block: React.FC<{
 
 export const VehicleRequestDetailsScreen: React.FC = () => {
   const { params } = useRoute<Rt>();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { data, loading, error, refetch } = useApi<AdminVehicleRequestDetail>(
     () => vehicleRequestService.get(params.requestId),
     [params.requestId],
@@ -86,6 +104,17 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
 
   const booking = (data?.booking ?? null) as Record<string, unknown> | null;
   const papers = data?.documents ?? [];
+
+  const [answering, setAnswering] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const submitAnswer = useCallback(
+    async (body: { status: RequestAnswer; note?: string }) => {
+      await vehicleRequestService.setStatus(params.requestId, body.status, body.note);
+      setToast(`Marked ${statusLabel(body.status).toLowerCase()} — the customer is notified.`);
+      refetch();
+    },
+    [params.requestId, refetch],
+  );
 
   return (
     <Screen>
@@ -105,10 +134,22 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
               <Text style={styles.company}>
                 {data.company ?? data.contactName ?? 'Customer'}
               </Text>
-              <Text style={styles.raised}>
-                Raised {stamp(data.createdAt)}
-                {data.bookingReference ? ` · booked as #${data.bookingReference}` : ''}
-              </Text>
+              <Text style={styles.raised}>Raised {stamp(data.createdAt)}</Text>
+              {data.bookingReference && data.bookingId ? (
+                <Pressable
+                  onPress={() =>
+                    navigation.navigate('BookingReview', { bookingId: String(data.bookingId) })
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open booking ${data.bookingReference}`}
+                  style={styles.booked}
+                >
+                  <Icon name="check-circle-2" size={12} color="#166534" />
+                  <Text style={styles.bookedText}>
+                    Booked as #{data.bookingReference} — open the booking
+                  </Text>
+                </Pressable>
+              ) : null}
             </Card>
 
             <Block icon="map-pin" title="Route">
@@ -204,13 +245,39 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
             </Block>
 
             {data.note ? (
-              <Block icon="package-search" title="Customer's note">
+              <Block icon="package-search" title="Note — the customer's, or the office's latest reply">
                 <Text style={styles.noteBody}>{data.note}</Text>
               </Block>
             ) : null}
           </>
         ) : null}
       </Content>
+
+      <Toast message={toast} onHide={() => setToast(null)} />
+
+      {data && canAnswer(data.status) ? (
+        <Footer>
+          <Button
+            label="Answer this request"
+            variant="gold"
+            icon="send"
+            padding={12}
+            fontSize={12}
+            onPress={() => setAnswering(true)}
+          />
+        </Footer>
+      ) : null}
+
+      {answering && data ? (
+        <AnswerRequestSheet
+          status={data.status}
+          bookingId={data.bookingId}
+          note={data.note}
+          subject={data.company ?? data.contactName ?? data.vehicleType}
+          onClose={() => setAnswering(false)}
+          onSubmit={submitAnswer}
+        />
+      ) : null}
     </Screen>
   );
 };
@@ -224,6 +291,17 @@ const styles = StyleSheet.create({
   },
   company: font(15, '800', { color: palette.navy }),
   raised: font(10, '600', { color: palette.slate500 }),
+  booked: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: s(6),
+    paddingVertical: s(5),
+    paddingHorizontal: s(8),
+    borderRadius: radius.md,
+    backgroundColor: '#dcfce7',
+  },
+  bookedText: { marginLeft: s(5), ...font(9, '800', { color: '#166534' }) },
   line: {
     flexDirection: 'row',
     alignItems: 'flex-start',

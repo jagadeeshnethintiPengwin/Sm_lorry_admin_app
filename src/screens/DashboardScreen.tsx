@@ -21,6 +21,15 @@ import { useAppSelector } from '@store/index';
 import { authService } from '@services/auth.service';
 import { onLiveNotification } from '@services/realtime';
 import { reportService } from '@services/report.service';
+import { alertsService, type FeedNotification } from '@services/alerts.service';
+import {
+  dashboardService,
+  type PendingBooking,
+} from '@services/dashboard.service';
+import { useFocusedInterval } from '@hooks/useFocusedInterval';
+import { isPlottable } from '@utils/liveFleet';
+import { notificationTarget } from '@utils/notificationTarget';
+import { categoryOf } from '@utils/notificationFeed';
 import {
   notificationService,
   tripService,
@@ -129,7 +138,7 @@ const QUICK_ACTIONS: QuickAction[] = [
     icon: 'plus-circle',
     bg: palette.navyTint,
     color: palette.navy,
-    route: 'BookingReview',
+    route: 'NewBooking',
   },
   {
     lines: ['Add', 'Vehicle'],
@@ -183,6 +192,43 @@ function weekOf(series: TripsPerDay[]): Array<{
   });
 }
 
+/** Icon and colour per notification category — the web dashboard's. */
+const ALERT_TONE: Record<
+  ReturnType<typeof categoryOf>,
+  { icon: IconName; fg: string; bg: string }
+> = {
+  BOOKINGS: { icon: 'package-plus', fg: palette.gold, bg: palette.goldTint },
+  TRIPS: { icon: 'check-circle-2', fg: palette.navy, bg: palette.navyTint },
+  DRIVERS: { icon: 'wifi-off', fg: palette.red, bg: palette.redTint },
+  DELIVERY: { icon: 'package-check', fg: palette.gold, bg: palette.goldTint },
+  GPS: { icon: 'map-pin', fg: palette.red, bg: palette.redTint },
+  WALLET: { icon: 'credit-card', fg: palette.navy, bg: palette.navyTint },
+  SYSTEM: { icon: 'bell-ring', fg: palette.navy, bg: palette.navyTint },
+};
+
+/** `just now`, `12m`, `3h`, `21 Sep` — short enough for the row's end. */
+function agoShort(iso: string): string {
+  const when = new Date(iso).getTime();
+  if (Number.isNaN(when)) {
+    return '';
+  }
+  const minutes = Math.max(0, Math.round((Date.now() - when) / 60000));
+  if (minutes < 1) {
+    return 'now';
+  }
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) {
+    return `${hours}h`;
+  }
+  return new Date(iso).toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+  });
+}
+
 export const DashboardScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -193,6 +239,10 @@ export const DashboardScreen: React.FC = () => {
   const [live, setLive] = useState<LiveTrip[]>([]);
   const [unread, setUnread] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
+  /** The newest few bookings still waiting on a decision — the web's table. */
+  const [pending, setPending] = useState<PendingBooking[] | null>(null);
+  /** The newest notifications — the web dashboard's RECENT ALERTS. */
+  const [alerts, setAlerts] = useState<FeedNotification[] | null>(null);
 
   /*
    * Who is signed in, for the greeting — it read "Admin (Owner)" / "SMT
@@ -255,11 +305,46 @@ export const DashboardScreen: React.FC = () => {
     }
   }, []);
 
+  /*
+   * The two lists under the counters, read beside them but not with them.
+   *
+   * They are extra detail: a failure here costs its own card an empty state,
+   * never the counters above it their numbers — so neither joins the
+   * `Promise.all` whose failure blanks the dashboard.
+   */
+  const loadLists = useCallback(() => {
+    dashboardService
+      .pendingBookings(3)
+      .then(setPending)
+      .catch(() => setPending(current => current ?? []));
+    alertsService
+      .recent(4)
+      .then(setAlerts)
+      .catch(() => setAlerts(current => current ?? []));
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       load();
-    }, [load]),
+      loadLists();
+    }, [load, loadLists]),
   );
+
+  /*
+   * The ACTIVE TRIP card, kept moving while the dashboard is looked at.
+   *
+   * It was read on focus only, so a dashboard left open on a desk showed the
+   * kilometres from when it was opened, however far the lorry had gone. Every
+   * thirty seconds while this screen is focused and the app is in front —
+   * the tracking screens' pace is fifteen, but this card is a glance, not a
+   * map — and not at all with the phone in a pocket.
+   */
+  useFocusedInterval(() => {
+    tripService
+      .live()
+      .then(setLive)
+      .catch(() => undefined);
+  }, 30_000);
 
   /*
    * The badge moves the moment one arrives, not on the next visit.
@@ -269,10 +354,20 @@ export const DashboardScreen: React.FC = () => {
    * this badge is for. The socket already delivers the notification; counting
    * it here costs one request fewer than re-asking the server.
    */
-  useEffect(
-    () => onLiveNotification(() => setUnread(current => current + 1)),
-    [],
-  );
+  useEffect(() => {
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const off = onLiveNotification(() => {
+      setUnread(current => current + 1);
+      /* The alerts card agrees with the banner that just announced it — a
+         beat later, so a burst is one read. A new booking moves the list too. */
+      clearTimeout(soon);
+      soon = setTimeout(loadLists, 600);
+    });
+    return () => {
+      clearTimeout(soon);
+      off();
+    };
+  }, [loadLists]);
 
   const stats = useMemo(() => statsOf(summary), [summary]);
   const week = useMemo(() => weekOf(series), [series]);
@@ -307,6 +402,79 @@ export const DashboardScreen: React.FC = () => {
     [navigation],
   );
   const openTrips = useCallback(() => navigation.navigate('Trips'), [navigation]);
+  const openSearch = useCallback(
+    () => navigation.navigate('Search'),
+    [navigation],
+  );
+
+  /*
+   * Lorries on a live trip that have not reported a usable position — the
+   * web dashboard's "N not reporting". A GPS unit gone quiet mid-trip is the
+   * thing an owner wants to know before a customer asks where their load is.
+   */
+  const fleetSplit = useMemo(() => {
+    const fleet = summary?.fleet;
+    const total = fleet ? fleet.inTrip + fleet.available + fleet.maintenance : 0;
+    if (!fleet || total <= 0) {
+      return null;
+    }
+    const pct = (n: number) => Math.round((n / total) * 100);
+    return {
+      inTrip: pct(fleet.inTrip),
+      available: pct(fleet.available),
+      maintenance: pct(fleet.maintenance),
+    };
+  }, [summary]);
+
+  const silent = useMemo(
+    () => live.filter(trip => !isPlottable(trip.location)).length,
+    [live],
+  );
+
+  /** A recent alert opens what it is about, and is read on the way. */
+  const openAlert = useCallback(
+    (alert: FeedNotification) => {
+      const target = notificationTarget(alert.link ?? undefined);
+      if (!alert.readAt) {
+        alertsService.markReadQuietly(alert.id);
+        setAlerts(current =>
+          current?.map(row =>
+            row.id === alert.id
+              ? { ...row, readAt: new Date().toISOString() }
+              : row,
+          ) ?? current,
+        );
+        setUnread(current => Math.max(0, current - 1));
+      }
+      switch (target?.screen) {
+        case 'TripDetails':
+          navigation.navigate('TripDetails', target.params);
+          break;
+        case 'BookingReview':
+          navigation.navigate('BookingReview', target.params);
+          break;
+        case 'VehicleDetails':
+          navigation.navigate('VehicleDetails', target.params);
+          break;
+        case 'DriverDetails':
+          navigation.navigate('DriverDetails', target.params);
+          break;
+        case 'CustomerDetails':
+          navigation.navigate('CustomerDetails', target.params);
+          break;
+        case 'LiveTripTrack':
+          navigation.navigate('LiveTripTrack', target.params);
+          break;
+        case 'PodViewer':
+          navigation.navigate('PodViewer', target.params);
+          break;
+        default:
+          /* Nothing this app can show — the feed is the next best place. */
+          navigation.navigate('Notifications');
+      }
+    },
+    [navigation],
+  );
 
   // Each stat cell opens its own screen: Fleet → Vehicles, Drivers, Customers,
   // Delivered → Trips. Vehicles and Drivers are tabs; the rest are stack screens.
@@ -360,8 +528,13 @@ export const DashboardScreen: React.FC = () => {
   const runQuickAction = useCallback(
     (action: QuickAction) => {
       switch (action.route) {
-        case 'BookingReview':
-          navigation.navigate('Tabs', { screen: 'Bookings' });
+        /*
+         * Raising a booking for a customer — the web dashboard's "New
+         * Booking". This used to open the bookings list, which is where a
+         * booking is reviewed, not where one is made.
+         */
+        case 'NewBooking':
+          navigation.navigate('NewBooking');
           break;
         case 'AddVehicle':
           navigation.navigate('AddVehicle');
@@ -419,6 +592,20 @@ export const DashboardScreen: React.FC = () => {
               </Text>
             ) : null}
           </View>
+
+          {/* The web panel's top-bar search — every record from one box. */}
+          <Pressable
+            onPress={openSearch}
+            accessibilityRole="button"
+            accessibilityLabel="Search vehicles, drivers, customers, trips and bookings"
+            style={({ pressed }) => [
+              styles.bell,
+              styles.searchBtn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Icon name="search" size={16} color={palette.white} />
+          </Pressable>
 
           <Pressable
             onPress={openNotifications}
@@ -502,6 +689,16 @@ export const DashboardScreen: React.FC = () => {
               </View>
               <Text style={styles.fleetStatLabel}>AVAILABLE</Text>
             </View>
+            {/* Maintenance — the web's third fleet meter, missing here. */}
+            <View style={[styles.fleetStat, styles.fleetStatDivider]}>
+              <View style={styles.fleetValueRow}>
+                <Icon name="alert-triangle" size={12} color={palette.red} />
+                <Text style={styles.fleetValue}>
+                  {summary?.fleet.maintenance ?? '—'}
+                </Text>
+              </View>
+              <Text style={styles.fleetStatLabel}>MAINT.</Text>
+            </View>
             <View style={styles.fleetStat}>
               <View style={styles.fleetValueRow}>
                 <Icon name="truck" size={12} color={palette.gold} />
@@ -512,6 +709,39 @@ export const DashboardScreen: React.FC = () => {
               <Text style={styles.fleetStatLabel}>TOTAL</Text>
             </View>
           </View>
+
+          {/*
+            * The split as one bar — the web's three FLEET STATUS meters, which
+            * are shares of what is actually split between the three states
+            * (not of the total, which can hold lorries in none of them).
+            */}
+          {fleetSplit ? (
+            <View
+              style={styles.split}
+              accessible
+              accessibilityLabel={`Fleet split: ${fleetSplit.inTrip}% active, ${fleetSplit.available}% available, ${fleetSplit.maintenance}% in maintenance`}
+            >
+              <View style={[styles.splitPart, styles.splitActive, { flex: fleetSplit.inTrip }]} />
+              <View style={[styles.splitPart, styles.splitAvailable, { flex: fleetSplit.available }]} />
+              <View style={[styles.splitPart, styles.splitMaint, { flex: fleetSplit.maintenance }]} />
+            </View>
+          ) : null}
+
+          {silent > 0 ? (
+            <Pressable
+              onPress={() => navigation.navigate('LiveFleetMap')}
+              accessibilityRole="button"
+              accessibilityLabel={`${silent} on a trip and not reporting a position. Open the live map`}
+              style={({ pressed }) => [styles.silent, pressed && styles.pressed]}
+            >
+              <Icon name="wifi-off" size={11} color={palette.red} />
+              <Text style={styles.silentText}>
+                {silent} on a trip {silent === 1 ? 'is' : 'are'} not reporting a
+                position
+              </Text>
+              <Icon name="chevron-right" size={12} color={palette.red} />
+            </Pressable>
+          ) : null}
         </View>
 
         {/* Pending bookings CTA */}
@@ -571,6 +801,59 @@ export const DashboardScreen: React.FC = () => {
             </View>
           </LinearGradient>
         </Pressable>
+
+        {/*
+          * The bookings behind that count — the web dashboard's PENDING
+          * BOOKINGS table, as the three newest rows.
+          *
+          * Each opens Review & Assign rather than approving from here. The
+          * panel's inline Accept quietly takes the first free lorry and driver,
+          * which is a choice nobody made; on a phone the review screen is one
+          * tap away and shows who is actually free.
+          */}
+        {pending && pending.length > 0 ? (
+          <View style={styles.pendingCard}>
+            {pending.map((booking, index) => (
+              <Pressable
+                key={booking.id}
+                onPress={() =>
+                  navigation.navigate('BookingReview', { bookingId: booking.id })
+                }
+                accessibilityRole="button"
+                accessibilityLabel={`Review booking ${booking.reference} from ${booking.customer?.company ?? 'a customer'}`}
+                style={({ pressed }) => [
+                  styles.pendingRow,
+                  index < pending.length - 1 && styles.pendingDivide,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={styles.pendingBody}>
+                  <View style={styles.pendingHead}>
+                    <Text style={styles.pendingRef}>#{booking.reference}</Text>
+                    <Text style={styles.pendingDate}>
+                      {booking.pickupAt
+                        ? new Date(booking.pickupAt).toLocaleDateString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                          })
+                        : ''}
+                    </Text>
+                  </View>
+                  <Text style={styles.pendingCustomer} numberOfLines={1}>
+                    {booking.customer?.company ?? 'Customer'}
+                    {booking.vehicleType ? ` · ${booking.vehicleType}` : ''}
+                  </Text>
+                  <Text style={styles.pendingRoute} numberOfLines={1}>
+                    {booking.pickupPlace} → {booking.dropPlace}
+                  </Text>
+                </View>
+                <View style={styles.reviewChip}>
+                  <Text style={styles.reviewChipText}>Review</Text>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
 
         {/* 4-cell stats */}
         <View style={styles.grid}>
@@ -713,6 +996,76 @@ export const DashboardScreen: React.FC = () => {
             </Text>
           </View>
         )}
+
+        {/*
+          * RECENT ALERTS — the web dashboard's panel: the four newest
+          * notifications, refreshed the moment one is pushed. The bell above
+          * says how many; this says what, without leaving the dashboard.
+          */}
+        <View style={[styles.sectionRow, styles.alertsGap]}>
+          <Text style={[styles.sectionLabel, styles.sectionLabelFlush]}>
+            RECENT ALERTS
+          </Text>
+          <Pressable
+            onPress={openNotifications}
+            accessibilityRole="button"
+            accessibilityLabel="See all notifications"
+          >
+            <Text style={styles.seeAll}>View all →</Text>
+          </Pressable>
+        </View>
+        <View style={styles.alertsCard}>
+          {alerts === null ? (
+            <Text style={styles.alertsEmpty}>Loading…</Text>
+          ) : alerts.length === 0 ? (
+            <Text style={styles.alertsEmpty}>Nothing to report.</Text>
+          ) : (
+            alerts.map((alert, index) => {
+              const unreadRow = !alert.readAt;
+              const tone = ALERT_TONE[categoryOf(alert.category)];
+              return (
+                <Pressable
+                  key={alert.id}
+                  onPress={() => openAlert(alert)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${alert.title}. ${alert.detail}`}
+                  style={({ pressed }) => [
+                    styles.alertRow,
+                    index < alerts.length - 1 && styles.pendingDivide,
+                    unreadRow && { backgroundColor: tone.bg },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.alertRail,
+                      unreadRow ? { backgroundColor: tone.fg } : null,
+                    ]}
+                  />
+                  <View style={styles.alertIcon}>
+                    <Icon name={tone.icon} size={13} color={tone.fg} />
+                  </View>
+                  <View style={styles.alertBody}>
+                    <Text style={styles.alertTitle} numberOfLines={1}>
+                      {alert.title}
+                    </Text>
+                    <Text style={styles.alertDetail} numberOfLines={1}>
+                      {alert.detail}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[
+                      styles.alertTime,
+                      unreadRow && { color: tone.fg },
+                    ]}
+                  >
+                    {agoShort(alert.createdAt)}
+                  </Text>
+                </Pressable>
+              );
+            })
+          )}
+        </View>
 
         {/* Quick actions */}
         <Text style={[styles.sectionLabel, styles.sectionGap]}>
@@ -1121,6 +1474,114 @@ const styles = StyleSheet.create({
     marginLeft: s(9),
   },
   tripFill: { height: '100%', width: '21%', borderRadius: radius.xxs },
+
+  searchBtn: { marginRight: s(8) },
+
+  split: {
+    flexDirection: 'row',
+    height: s(5),
+    marginTop: s(8),
+    borderRadius: radius.full,
+    overflow: 'hidden',
+    backgroundColor: palette.divider,
+  },
+  splitPart: { height: '100%' },
+  splitActive: { backgroundColor: palette.gold },
+  splitAvailable: { backgroundColor: palette.navy },
+  splitMaint: { backgroundColor: palette.red },
+
+  silent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(8),
+    paddingTop: s(8),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.border,
+  },
+  silentText: {
+    ...font(9, '800', { color: palette.red }),
+    flex: 1,
+    marginLeft: s(6),
+  },
+
+  pendingCard: {
+    marginBottom: s(10),
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.goldSoft,
+    backgroundColor: palette.white,
+    overflow: 'hidden',
+  },
+  pendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(9),
+    paddingHorizontal: s(11),
+  },
+  pendingDivide: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.divider,
+  },
+  pendingBody: { flex: 1, minWidth: 0, marginRight: s(10) },
+  pendingHead: { flexDirection: 'row', justifyContent: 'space-between' },
+  pendingRef: font(10, '800', { color: palette.red }),
+  pendingDate: font(9, '700', { color: palette.slate500 }),
+  pendingCustomer: {
+    ...font(10, '800', { color: palette.navy }),
+    marginTop: s(1),
+  },
+  pendingRoute: {
+    ...font(9, '500', { color: palette.slate500 }),
+    marginTop: s(1),
+  },
+  reviewChip: {
+    paddingVertical: s(5),
+    paddingHorizontal: s(10),
+    borderRadius: radius.pill,
+    backgroundColor: palette.navy,
+  },
+  reviewChipText: font(9, '800', { color: palette.white }),
+
+  alertsGap: { marginTop: s(4) },
+  sectionLabelFlush: { marginBottom: 0 },
+  alertsCard: {
+    marginBottom: s(12),
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+    backgroundColor: palette.white,
+    overflow: 'hidden',
+  },
+  alertsEmpty: {
+    ...font(10, '600', { color: palette.slate500 }),
+    textAlign: 'center',
+    paddingVertical: s(16),
+  },
+  alertRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(9),
+    paddingRight: s(11),
+  },
+  alertRail: { width: s(3), alignSelf: 'stretch', marginRight: s(8) },
+  alertIcon: {
+    width: s(28),
+    height: s(28),
+    borderRadius: radius.full,
+    backgroundColor: palette.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: s(9),
+  },
+  alertBody: { flex: 1, minWidth: 0, marginRight: s(8) },
+  alertTitle: font(10, '800', { color: palette.navy }),
+  alertDetail: {
+    ...font(9, '500', { color: palette.slate500 }),
+    marginTop: s(1),
+  },
+  alertTime: font(9, '700', { color: palette.slate500 }),
 
   quickGrid: { flexDirection: 'row', marginBottom: s(12) },
   quickCell: {

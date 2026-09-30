@@ -1,4 +1,5 @@
 import { apiClient } from './api.client';
+import { threadOf, type ReportThread } from '@utils/reportReplies';
 
 /**
  * The list surfaces: bookings, drivers, vehicles, customers, trips, documents.
@@ -305,6 +306,8 @@ export type NewVehicle = {
   model: string;
   year: number;
   driverId?: string;
+  /** `AVAILABLE` / `MAINTENANCE` — the create DTO's optional `status`. */
+  status?: string;
 };
 
 export const driverService = {
@@ -661,6 +664,41 @@ export const tripService = {
   },
 
   /**
+   * Correct one of the trip's documents — rename it, file it under another
+   * kind, or swap the file (a URL `POST /uploads` gave back) — at any stage,
+   * completed trips included. Only the fields sent change. After the delivery
+   * the server logs each real change on the timeline (`DOCUMENTS_UPDATED`)
+   * with who made it. Refused (404) for a paper that is not the trip's own —
+   * the customer's booking scans are theirs.
+   */
+  updateDocument: async (
+    id: string,
+    documentId: string,
+    body: { name?: string; kind?: string; fileUrl?: string; sizeBytes?: number },
+  ): Promise<AdminDocument> => {
+    const { data } = await apiClient.patch<AdminDocument>(
+      `/trips/${id}/documents/${documentId}`,
+      body,
+    );
+    return data;
+  },
+
+  /** Remove one of the trip's documents, completed trips included (logged once delivered). */
+  removeDocument: async (id: string, documentId: string) => {
+    const { data } = await apiClient.delete<{ id: string; deleted: boolean }>(
+      `/trips/${id}/documents/${documentId}`,
+    );
+    return data;
+  },
+
+  /**
+   * The whole trip, to replay: the cleaned path from start to hand-over, the
+   * stoppages, halts, both ends, the planned road and a summary. Read through
+   * `readReplay` (utils/replay), which checks every field.
+   */
+  replay: (id: string) => oneOf<unknown>(`/trips/${id}/replay`),
+
+  /**
    * The office confirming the load is on the lorry — what the driver app's
    * "Confirm Pickup" does. Files the pickup milestone (with the weight, when
    * known) and then closes the loading; the API files the milestone once, so
@@ -735,6 +773,47 @@ export const tripService = {
       { note: note.trim() },
     );
     return data;
+  },
+
+  /**
+   * The conversation on the customer's delivery report, oldest first, and
+   * whether a reported problem is resolved. See `utils/reportReplies.ts`.
+   */
+  reportThread: async (id: string): Promise<ReportThread> => {
+    const { data } = await apiClient.get(`/trips/${id}/report-replies`);
+    return threadOf(data);
+  },
+
+  /**
+   * The office replies to the customer's delivery report — the customer is
+   * notified in their app. `resolve` also marks a reported problem resolved.
+   * Refused until the customer has confirmed the trip.
+   */
+  replyToReport: async (
+    id: string,
+    message: string,
+    resolve = false,
+  ): Promise<ReportThread> => {
+    const { data } = await apiClient.post(`/trips/${id}/report-replies`, {
+      message: message.trim(),
+      ...(resolve ? { resolve: true } : null),
+    });
+    return threadOf(data);
+  },
+
+  /**
+   * Marks the customer's reported problem resolved (they are told), or opens
+   * it again.
+   */
+  setReportResolved: async (
+    id: string,
+    resolved: boolean,
+  ): Promise<ReportThread> => {
+    const { data } = await apiClient.post(
+      `/trips/${id}/report-replies/resolve`,
+      { resolved },
+    );
+    return threadOf(data);
   },
 
   /** Cancel a live trip with a reason — frees the vehicle and driver. */

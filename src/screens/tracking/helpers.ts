@@ -128,14 +128,11 @@ export const REPLAY_PALETTE = [
   '#ca8a04',
 ];
 
-export const REPLAY_WINDOWS = [
-  { minutes: 60, label: 'Last hour' },
-  { minutes: 180, label: '3 hours' },
-  { minutes: 360, label: '6 hours' },
-];
-
-/** How many real seconds pass per second on screen. */
-export const REPLAY_SPEEDS = [30, 60, 120, 300];
+/*
+ * The replay's windows (last hour … last 7 days, today, yesterday, a picked
+ * range) and its speeds live in `./replayWindows`, the web panel's twin.
+ */
+export { REPLAY_SPEEDS } from './replayWindows';
 
 /** The colour of each lorry, by its place in the (plate-sorted) list. */
 export function replayColours(
@@ -158,26 +155,52 @@ export function positionAt(
   points: readonly TrailPoint[],
   t: number,
 ): { lat: number; lng: number; point: TrailPoint } | null {
+  return positionAtTimes(points, pointTimes(points), t);
+}
+
+/** Each reading's instant, parsed once per trail rather than on every tick. */
+export function pointTimes(points: readonly TrailPoint[]): number[] {
+  return points.map(p => Date.parse(p.at));
+}
+
+/**
+ * `positionAt` over instants already parsed (`pointTimes`), found by halving.
+ *
+ * A week's replay carries up to ~1,500 readings a lorry and the clock ticks
+ * several times a second; walking and re-parsing every reading on each tick
+ * would stutter a modest phone.
+ */
+export function positionAtTimes(
+  points: readonly TrailPoint[],
+  times: readonly number[],
+  t: number,
+): { lat: number; lng: number; point: TrailPoint } | null {
   if (points.length === 0) {
     return null;
   }
+  const lastIndex = points.length - 1;
   const first = points[0];
-  const last = points[points.length - 1];
-  if (t <= Date.parse(first.at)) {
+  const last = points[lastIndex];
+  if (t <= times[0]) {
     return { lat: first.lat, lng: first.lng, point: first };
   }
-  if (t >= Date.parse(last.at)) {
+  if (t >= times[lastIndex]) {
     return { lat: last.lat, lng: last.lng, point: last };
   }
-  let i = 1;
-  while (i < points.length && Date.parse(points[i].at) < t) {
-    i += 1;
+  // The first reading at or after `t`.
+  let lo = 1;
+  let hi = lastIndex;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (times[mid] < t) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
   }
-  const a = points[i - 1];
-  const b = points[i];
-  const ta = Date.parse(a.at);
-  const tb = Date.parse(b.at);
-  const f = (t - ta) / (tb - ta || 1);
+  const a = points[lo - 1];
+  const b = points[lo];
+  const f = (t - times[lo - 1]) / (times[lo] - times[lo - 1] || 1);
   return {
     lat: a.lat + (b.lat - a.lat) * f,
     lng: a.lng + (b.lng - a.lng) * f,
@@ -244,9 +267,18 @@ export function replayTable(
   return { headers, rows };
 }
 
-/** `vehicle-tracking-60min-2026-09-26T1430` — the web panel's file name. */
-export function replayFileBase(minutes: number, now: Date = new Date()): string {
-  return `vehicle-tracking-${minutes}min-${now
+/**
+ * `vehicle-tracking-60min-2026-09-26T1430` — the web panel's file name.
+ *
+ * `window` is a rolling window's minutes, or the tag `replayFileTag` makes
+ * for any window (`today-2026-09-30`, a picked range's two ends, a lorry).
+ */
+export function replayFileBase(
+  window: number | string,
+  now: Date = new Date(),
+): string {
+  const tag = typeof window === 'number' ? `${window}min` : window;
+  return `vehicle-tracking-${tag}-${now
     .toISOString()
     .slice(0, 16)
     .replace(':', '')}`;

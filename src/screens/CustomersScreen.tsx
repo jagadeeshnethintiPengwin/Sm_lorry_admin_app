@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -17,6 +17,7 @@ import {
   Screen,
   Select,
 } from '@components/index';
+import { LoadMoreFooter } from '@components/fleet/LoadMoreFooter';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -25,24 +26,42 @@ import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { customerService } from '@services/fleet.service';
 import type { AdminCustomer } from '@services/fleet.service';
-import { useApi } from '@hooks/useApi';
+import { useDebounced } from '@hooks/useDebounced';
+import { useListExport } from '@hooks/useListExport';
+import { usePagedList } from '@hooks/usePagedList';
+import { CUSTOMER_STATES, listParams } from '@utils/fleetLists';
+import { fetchAllPages, nearBottom, showingLine } from '@utils/paging';
+import { customerExportTable } from '@utils/fleetExport';
 
 /**
  * Screen 13 — Customers List.
  *
- *   search · "ALL CUSTOMERS · 124" + Sort select · account cards with an
- *   initials tile, contact line, trip count and ACTIVE / NEW pill · gold FAB
+ *   search · state filter + sort · the "added" window · account cards with an
+ *   initials tile, contact line, city and state, trip count and ACTIVE / NEW
+ *   pill · the next page as the list nears its end · Export · gold FAB
+ *
+ * Search (company, contact, email or mobile), state and dates go to the
+ * server, and the book is read a page at a time rather than one read of 100.
+ * The server keeps accounts in name order; "By trips" re-orders the accounts
+ * loaded so far, which for an account book of this size is all of them.
  */
+const PAGE = 50;
+
 const SORTS = [
-  { label: 'Sort: Recent', value: 'recent' },
-  { label: 'By Name', value: 'name' },
+  { label: 'Sort: Name', value: 'name' },
   { label: 'By Trips', value: 'trips' },
+];
+
+const STATE_OPTIONS = [
+  { label: 'All states', value: 'all' },
+  ...CUSTOMER_STATES.map(state => ({ label: state, value: state })),
 ];
 
 type CustomerRow = {
   id: string;
   company: string;
   contact: string;
+  place: string;
   trips: string;
   tripsTone: 'gold' | 'muted';
   pill: 'ACTIVE' | 'NEW';
@@ -83,6 +102,7 @@ function toRow(customer: AdminCustomer): CustomerRow {
     id: String(customer.id),
     company,
     contact: [contactName, user.mobile].filter(Boolean).join(' · '),
+    place: [customer.city, customer.state].filter(Boolean).join(', '),
     trips: [
       `${trips} trip${trips === 1 ? '' : 's'}`,
       sinceYear ? `Since ${sinceYear}` : null,
@@ -105,37 +125,40 @@ export const CustomersScreen: React.FC = () => {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState('recent');
+  const search = useDebounced(query.trim());
+  const [sort, setSort] = useState('name');
+  const [stateFilter, setStateFilter] = useState('all');
   const [range, setRange] = useState<DateRange>(ALL_TIME);
 
-  const { data, loading, error, refetch } = useApi(
-    () => customerService.page({ limit: 100, ...dateRangeParams(range) }),
-    [range.from, range.to],
+  const filters = useMemo(
+    () => ({ state: stateFilter, search, ...dateRangeParams(range) }),
+    [stateFilter, search, range],
   );
 
-  const rows = useMemo(() => (data?.items ?? []).map(toRow), [data]);
+  const list = usePagedList<AdminCustomer>(
+    (page, limit) => customerService.page(listParams(page, limit, filters)),
+    [filters],
+    PAGE,
+  );
 
-  const visible = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    const filtered = term
-      ? rows.filter(
-          item =>
-            item.company.toLowerCase().includes(term) ||
-            item.contact.toLowerCase().includes(term),
-        )
-      : [...rows];
+  const rows = useMemo(() => list.items.map(toRow), [list.items]);
 
-    if (sort === 'name') {
-      return filtered.sort((a, b) => a.company.localeCompare(b.company));
-    }
-    if (sort === 'trips') {
-      return filtered.sort((a, b) => b.tripCount - a.tripCount);
-    }
-    return filtered;
-  }, [query, rows, sort]);
+  const visible = useMemo(
+    () => (sort === 'trips' ? [...rows].sort((a, b) => b.tripCount - a.tripCount) : rows),
+    [rows, sort],
+  );
 
-  const total = data?.meta?.total ?? rows.length;
+  const total = Number(list.meta?.total ?? rows.length);
   const active = rows.filter(row => row.tripCount > 0).length;
+
+  const exporter = useListExport({
+    title: 'Customers',
+    fileBase: 'SMT-customers',
+    buildTable: async () =>
+      customerExportTable(
+        await fetchAllPages((page, limit) => customerService.page(listParams(page, limit, filters))),
+      ),
+  });
 
   const openCustomer = useCallback(
     (id: string) => navigation.navigate('CustomerDetails', { customerId: id }),
@@ -146,9 +169,16 @@ export const CustomersScreen: React.FC = () => {
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title="Customers"
-        subtitle={`${total} account${total === 1 ? '' : 's'} · ${active} active`}
+        subtitle={
+          exporter.busy
+            ? 'Preparing export…'
+            : `${total} account${total === 1 ? '' : 's'} · ${active} active`
+        }
         showBack
         onBackPress={navigation.goBack}
+        rightIcon="download"
+        rightAccessibilityLabel="Export customers"
+        onRightPress={exporter.start}
       />
 
       <View style={styles.searchWrap}>
@@ -157,17 +187,35 @@ export const CustomersScreen: React.FC = () => {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search company, contact..."
+            placeholder="Search company, contact, email, mobile..."
             placeholderTextColor={palette.slate400}
             style={styles.searchInput}
             accessibilityLabel="Search customers"
+            autoCorrect={false}
           />
+          {query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={s(6)}
+            >
+              <Icon name="x" size={14} color={palette.slate400} />
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
       {/* Sort strip */}
       <View style={styles.sortStrip}>
-        <Text style={styles.sortLabel}>ALL CUSTOMERS · {total}</Text>
+        <Select
+          options={STATE_OPTIONS}
+          value={stateFilter}
+          onChange={setStateFilter}
+          marginBottom={0}
+          containerStyle={styles.stateSelect}
+          style={styles.sortControl}
+        />
         <Select
           options={SORTS}
           value={sort}
@@ -180,17 +228,32 @@ export const CustomersScreen: React.FC = () => {
 
       <DateFilter range={range} onChange={setRange} label="Added" />
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
+      <Content
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom
+        scrollEventThrottle={200}
+        onScroll={e => {
+          if (nearBottom(e.nativeEvent)) {
+            list.loadMore();
+          }
+        }}
+        refreshControl={
+          <RefreshControl refreshing={list.refreshing} onRefresh={list.refetch} />
+        }
+      >
         <ListState
-          loading={loading}
-          error={error}
+          loading={list.loading}
+          error={list.error}
           empty={visible.length === 0}
           what="customers"
           emptyIcon="building-2"
           emptyHint={
-            query.trim() ? 'Nothing matches that search.' : undefined
+            search || stateFilter !== 'all' || range.preset !== 'all'
+              ? 'No customers match these filters.'
+              : undefined
           }
-          onRetry={refetch}
+          onRetry={list.refetch}
         />
 
         {visible.map(customer => (
@@ -216,6 +279,14 @@ export const CustomersScreen: React.FC = () => {
                 <Text style={styles.contact} numberOfLines={1}>
                   {customer.contact}
                 </Text>
+                {customer.place ? (
+                  <View style={styles.placeRow}>
+                    <Icon name="map-pin" size={10} color={palette.slate400} />
+                    <Text style={styles.place} numberOfLines={1}>
+                      {customer.place}
+                    </Text>
+                  </View>
+                ) : null}
 
                 <View style={styles.footer}>
                   <Text
@@ -239,6 +310,15 @@ export const CustomersScreen: React.FC = () => {
             </View>
           </Card>
         ))}
+
+        {!list.loading ? (
+          <LoadMoreFooter
+            caption={showingLine(rows.length, total, 'customers')}
+            hasMore={list.hasMore}
+            loadingMore={list.loadingMore}
+            onLoadMore={list.loadMore}
+          />
+        ) : null}
       </Content>
 
       <Pressable
@@ -281,7 +361,7 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
-    marginLeft: s(8),
+    marginHorizontal: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
 
@@ -292,7 +372,7 @@ const styles = StyleSheet.create({
     paddingTop: s(10),
     paddingHorizontal: s(12),
   },
-  sortLabel: font(9, '800', { color: palette.red, letterSpacing: 1 }),
+  stateSelect: { flex: 1, marginRight: s(8) },
   sortSelect: { width: s(104) },
   sortControl: {
     paddingVertical: s(4),
@@ -315,6 +395,8 @@ const styles = StyleSheet.create({
   body: { flex: 1, minWidth: 0 },
   company: font(12, '800', { color: palette.navy }),
   contact: font(9, '400', { color: palette.slate500 }),
+  placeRow: { flexDirection: 'row', alignItems: 'center', marginTop: s(2) },
+  place: { ...font(8.5, '600', { color: palette.slate500 }), marginLeft: s(3), flexShrink: 1 },
   footer: {
     flexDirection: 'row',
     justifyContent: 'space-between',

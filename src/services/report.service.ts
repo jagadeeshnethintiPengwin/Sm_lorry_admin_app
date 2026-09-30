@@ -1,4 +1,5 @@
 import { apiClient } from './api.client';
+import type { FyMonth, TripMonth } from '@utils/financialYear';
 
 /**
  * `GET /reports/dashboard` — the counts the dashboard is built from.
@@ -49,7 +50,24 @@ export type FinancialYear = {
     avgFare: number;
     totalDistanceKm: number;
   };
+  /*
+   * The rest of the same answer, which this type used to drop on the floor:
+   * the month-by-month P&L behind the chart and table, the customers the
+   * revenue came from, and where the expenses went. Optional because an older
+   * API build answered without them.
+   */
+  months?: FyMonth[];
+  topCustomers?: Array<{
+    id: string;
+    company: string;
+    revenue: number;
+    trips: number;
+  }>;
+  expenseByCategory?: Array<{ category: string; amount: number }>;
 };
+
+/** One month of `GET /reports/trips-per-month` — the last six, oldest first. */
+export type { TripMonth } from '@utils/financialYear';
 
 /** A report table row — shape varies by kind, read by path where drawn. */
 export type ReportRow = Record<string, unknown>;
@@ -67,6 +85,15 @@ export const reportService = {
 
   async topCustomers(): Promise<TopCustomer[]> {
     const { data } = await apiClient.get<TopCustomer[]>('/reports/top-customers');
+    /* `trips` is a SQL count, which can arrive as a string; the bars need a number. */
+    return Array.isArray(data)
+      ? data.map(row => ({ ...row, trips: Number(row.trips) || 0 }))
+      : [];
+  },
+
+  /** `GET /reports/trips-per-month` — trips raised per month, the last six. */
+  async tripsPerMonth(): Promise<TripMonth[]> {
+    const { data } = await apiClient.get<TripMonth[]>('/reports/trips-per-month');
     return Array.isArray(data) ? data : [];
   },
 

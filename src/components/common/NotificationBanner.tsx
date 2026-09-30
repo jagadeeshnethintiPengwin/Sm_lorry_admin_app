@@ -5,7 +5,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  Vibration,
   View,
 } from 'react-native';
 import Animated, {
@@ -19,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from './Icon';
 import { resolveMediaUrl } from '@utils/mediaUrl';
 import { watchPushToken } from '@services/push';
+import { buzz } from '@services/vibrate';
 import {
   connectRealtime,
   onLiveNotification,
@@ -143,7 +143,9 @@ const NotificationBannerComponent: React.FC<{
         // A halt while the app is open: the OS won't ring the alarm channel
         // for a foregrounded app, so buzz the same rhythm to match it.
         if (data?.category === 'GPS') {
-          Vibration.vibrate([0, 400, 200, 400, 200, 400]);
+          // Through `buzz`, which checks the VIBRATE grant first — calling
+          // the vibrator without it throws natively and takes the app down.
+          buzz();
         }
         show({
           id: String(data?.id ?? remote.messageId ?? notification.title),

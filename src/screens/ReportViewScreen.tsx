@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -14,14 +15,17 @@ import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
+  ALL_TIME,
   AppHeader,
   Button,
   Card,
   Content,
+  DateFilter,
   Footer,
   Icon,
   ListState,
   Screen,
+  type DateRange,
 } from '@components/index';
 import {
   exportReportTableExcel,
@@ -37,6 +41,7 @@ import type { RootStackParamList } from '@navigation/types';
 import { reportService, type ReportRow } from '@services/report.service';
 import { useApi } from '@hooks/useApi';
 import { reportDefByKind } from './reportDefs';
+import { filterReportRows, statusOptions } from '@utils/reportFilters';
 
 /**
  * One report's rows, as a searchable card list. The row shape varies by kind,
@@ -59,16 +64,30 @@ export const ReportViewScreen: React.FC = () => {
   /** Which download is running — one at a time, and the button says which. */
   const [busy, setBusy] = useState<string | null>(null);
 
+  /*
+   * The web report screen's two narrowing controls: a status on the reports
+   * that carry one (vehicles, drivers), and a range on the report's own date.
+   * Both apply before the export, so the file is the table on screen.
+   */
+  const [status, setStatus] = useState('all');
+  const [range, setRange] = useState<DateRange>(ALL_TIME);
+
   const rows: ReportRow[] = useMemo(() => data ?? [], [data]);
+  const statuses = useMemo(
+    () => statusOptions(rows, def?.status),
+    [rows, def],
+  );
   const visible = useMemo(() => {
     if (!def) {
       return [];
     }
-    const term = query.trim().toLowerCase();
-    return term
-      ? rows.filter(r => def.search(r).toLowerCase().includes(term))
-      : rows;
-  }, [rows, query, def]);
+    return filterReportRows(
+      rows,
+      { search: def.search, status: def.status, date: def.date },
+      { query, status, range },
+    );
+  }, [rows, query, status, range, def]);
+  const filteredOut = rows.length - visible.length;
 
   /**
    * The table on screen, as a file.
@@ -112,7 +131,7 @@ export const ReportViewScreen: React.FC = () => {
    * paper produced is byte for byte the one the trip screen makes.
    */
   const exportRow = useCallback(
-    async (reference: string, kind: 'pdf' | 'invoice') => {
+    async (reference: string, kind: 'excel' | 'pdf' | 'invoice') => {
       setBusy(`${reference}:${kind}`);
       try {
         await exportTripDocumentByRef(reference, kind);
@@ -145,7 +164,11 @@ export const ReportViewScreen: React.FC = () => {
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title={def.title}
-        subtitle={`${rows.length} row${rows.length === 1 ? '' : 's'}`}
+        subtitle={
+          filteredOut > 0
+            ? `${visible.length} of ${rows.length} rows`
+            : `${rows.length} row${rows.length === 1 ? '' : 's'}`
+        }
         showBack
         onBackPress={navigation.goBack}
       />
@@ -162,7 +185,50 @@ export const ReportViewScreen: React.FC = () => {
             accessibilityLabel={`Search ${def.title}`}
           />
         </View>
+
+        {/* Status — only on the reports whose rows carry one. */}
+        {def.status && statuses.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.statusRow}
+          >
+            {['all', ...statuses].map((option, index) => {
+              const on = status === option;
+              return (
+                <Pressable
+                  key={option}
+                  onPress={() => setStatus(option)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: on }}
+                  accessibilityLabel={
+                    option === 'all' ? 'Every status' : `Status ${option}`
+                  }
+                  style={[
+                    styles.statusChip,
+                    index > 0 && styles.statusChipGap,
+                    on && styles.statusChipOn,
+                  ]}
+                >
+                  <Text style={on ? styles.statusTextOn : styles.statusText}>
+                    {option === 'all'
+                      ? 'All statuses'
+                      : option.replace(/_/g, ' ').toLowerCase()}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
       </View>
+
+      {def.date ? (
+        <DateFilter
+          range={range}
+          onChange={setRange}
+          label={def.dateLabel ?? 'Date'}
+        />
+      ) : null}
 
       <Content padding={12} contentStyle={styles.contentTop} safeBottom>
         <ListState
@@ -171,7 +237,11 @@ export const ReportViewScreen: React.FC = () => {
           empty={visible.length === 0}
           what="rows"
           emptyIcon="file-text"
-          emptyHint={query.trim() ? 'Nothing matches that search.' : undefined}
+          emptyHint={
+            filteredOut > 0
+              ? 'Nothing matches that search or filter.'
+              : undefined
+          }
           onRetry={refetch}
         />
 
@@ -203,6 +273,18 @@ export const ReportViewScreen: React.FC = () => {
                   them beside each row. */}
               {reference ? (
                 <View style={styles.rowActions}>
+                  {/* The trip's own workbook, as the web Trip Report offers
+                      beside its PDF — only on trip rows, not invoices. */}
+                  {def.kind === 'trips' ? (
+                    <RowAction
+                      icon="download"
+                      label="Excel"
+                      style={styles.rowActionEnd}
+                      busy={busy === `${reference}:excel`}
+                      disabled={busy !== null}
+                      onPress={() => exportRow(reference, 'excel')}
+                    />
+                  ) : null}
                   <RowAction
                     icon="file-text"
                     label="Report PDF"
@@ -340,6 +422,27 @@ const styles = StyleSheet.create({
     backgroundColor: palette.surfaceAlt,
   },
   rowActionGap: { marginLeft: s(6) },
+  rowActionEnd: { marginRight: s(6) },
+
+  statusRow: { paddingTop: s(8) },
+  statusChip: {
+    paddingVertical: s(5),
+    paddingHorizontal: s(10),
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+    backgroundColor: palette.white,
+  },
+  statusChipGap: { marginLeft: s(6) },
+  statusChipOn: { backgroundColor: palette.navy, borderColor: palette.navy },
+  statusText: {
+    ...font(9, '700', { color: palette.slate500 }),
+    textTransform: 'capitalize',
+  },
+  statusTextOn: {
+    ...font(9, '800', { color: palette.white }),
+    textTransform: 'capitalize',
+  },
   rowActionOn: { backgroundColor: palette.navyTint },
   rowActionOff: { opacity: 0.45 },
   rowActionText: {

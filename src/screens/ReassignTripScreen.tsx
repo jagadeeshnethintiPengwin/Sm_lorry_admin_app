@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -27,6 +27,15 @@ import type { RootStackParamList } from '@navigation/types';
 import { driverService, tripService, vehicleService } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
+import {
+  REPLACEMENT_WORDS,
+  assignmentHistory,
+  lockedHalves,
+  outstandingReplacement,
+  replacementNeedOf,
+  replacementReason,
+  type ReplacementNeed,
+} from '@utils/tripAlerts';
 
 /**
  * Reassign Trip — the office's escape hatch when a lorry breaks down, a driver
@@ -62,7 +71,7 @@ const KEEP = '';
 
 export const ReassignTripScreen: React.FC = () => {
   const navigation = useNavigation<Nav>();
-  const { tripId } = useRoute<Rt>().params;
+  const { tripId, need: askedNeed } = useRoute<Rt>().params;
 
   const trip = useApi(() => tripService.get(tripId), [tripId]);
   const roster = useApi(() => driverService.available(), []);
@@ -101,7 +110,34 @@ export const ReassignTripScreen: React.FC = () => {
   // Only a trip still running can move. A delivered or cancelled one is settled,
   // and the API refuses it — so the screen says so rather than offering pickers
   // that lead to a rejection.
-  const live = status === 'SCHEDULED' || status === 'IN_TRANSIT';
+  const live =
+    (status === 'SCHEDULED' || status === 'IN_TRANSIT') && !data?.deliveredAt;
+
+  /*
+   * What the driver asked to have replaced — handed in by the alert or the
+   * banner that opened this screen, else read off the trip's outstanding
+   * request. It binds the swap: the server refuses to change the half that
+   * was not asked for until the request is answered (a driver whose clutch
+   * has gone expects to keep the load), so that half is locked here rather
+   * than left to fail on Reassign.
+   */
+  const request = useMemo(
+    () => outstandingReplacement(data?.events),
+    [data?.events],
+  );
+  const need: ReplacementNeed | null =
+    askedNeed ?? replacementNeedOf(request?.note) ?? null;
+  // Binding only while the request is outstanding — answered, the next swap
+  // may change anything, exactly as the server allows.
+  const locked = lockedHalves(request ? need : null);
+  const history = useMemo(
+    () =>
+      assignmentHistory(data?.events, {
+        driver: currentDriverName,
+        vehicle: currentVehicleReg,
+      }),
+    [data?.events, currentDriverName, currentVehicleReg],
+  );
 
   const driverOptions = useMemo(() => {
     const now = new Date();
@@ -218,7 +254,12 @@ export const ReassignTripScreen: React.FC = () => {
         tone: 'gold',
         icon: 'user-cog',
         title: 'Nothing to change',
-        message: 'Pick a new driver or a new vehicle to swap in.',
+        message:
+          need === 'vehicle'
+            ? 'Pick the lorry to swap in.'
+            : need === 'driver'
+              ? 'Pick the driver to swap in.'
+              : 'Pick a new driver or a new vehicle to swap in.',
         confirmLabel: 'Got it',
         onConfirm: () => setDialog(null),
       });
@@ -244,6 +285,7 @@ export const ReassignTripScreen: React.FC = () => {
     chosenVehicleName,
     reference,
     commit,
+    need,
   ]);
 
   return (
@@ -277,22 +319,65 @@ export const ReassignTripScreen: React.FC = () => {
             </Card>
           ) : (
             <>
+              {request ? (
+                <Card padding={12} style={styles.ask}>
+                  <View style={styles.askHead}>
+                    <Icon name="alert-triangle" size={13} color={palette.goldText} />
+                    <Text style={styles.askTitle}>
+                      Driver asked for a replacement · Needs:{' '}
+                      {REPLACEMENT_WORDS[need ?? 'unknown'].needs}
+                    </Text>
+                  </View>
+                  <Text style={styles.askReason}>
+                    {replacementReason(request.note) || 'No reason given.'}
+                  </Text>
+                  {locked.driver || locked.vehicle ? (
+                    <Text style={styles.askNote}>
+                      {locked.driver
+                        ? 'They asked for another lorry, so only the lorry can be changed here.'
+                        : 'They asked for another driver, so only the driver can be changed here.'}
+                    </Text>
+                  ) : null}
+                </Card>
+              ) : null}
+
               <Text style={styles.hint}>
                 Change the driver, the vehicle, or both. Change one and the other
-                stays as it is.
+                stays as it is. Whatever is replaced goes back to the pool, and
+                the driver is notified.
               </Text>
+
+              {/* Everyone and everything this trip has carried — so a swap
+                  after a breakdown shows who has been on it before. */}
+              {history.drivers.length > 1 || history.vehicles.length > 1 ? (
+                <Card padding={12} style={styles.card}>
+                  <Text style={styles.label}>ASSIGNED ON THIS TRIP</Text>
+                  <Text style={styles.historyLine}>
+                    Drivers: {history.drivers.join(', ')}
+                  </Text>
+                  <Text style={styles.historyLine}>
+                    Vehicles: {history.vehicles.join(', ')}
+                  </Text>
+                </Card>
+              ) : null}
 
               <Card padding={14} style={styles.card}>
                 <Text style={styles.label}>
                   <Icon name="user-cog" size={12} color={palette.red} /> DRIVER
                 </Text>
-                <Select
-                  label="Driver"
-                  options={driverOptions}
-                  value={newDriverId}
-                  onChange={setNewDriverId}
-                  marginBottom={12}
-                />
+                {locked.driver ? (
+                  <LockedHalf
+                    text={`Keeps ${currentDriverName} — the driver asked for another lorry.`}
+                  />
+                ) : (
+                  <Select
+                    label="Driver"
+                    options={driverOptions}
+                    value={newDriverId}
+                    onChange={setNewDriverId}
+                    marginBottom={12}
+                  />
+                )}
                 {/* Reassigning is not refused over papers the way approving a
                     booking is, so the not-approved notice is amber here. */}
                 {selectedDriver ? (
@@ -307,12 +392,18 @@ export const ReassignTripScreen: React.FC = () => {
                 <Text style={styles.label}>
                   <Icon name="truck" size={12} color={palette.red} /> VEHICLE
                 </Text>
-                <Select
-                  label="Vehicle"
-                  options={vehicleOptions}
-                  value={newVehicleId}
-                  onChange={setNewVehicleId}
-                />
+                {locked.vehicle ? (
+                  <LockedHalf
+                    text={`Keeps ${currentVehicleReg} — the driver asked for another driver.`}
+                  />
+                ) : (
+                  <Select
+                    label="Vehicle"
+                    options={vehicleOptions}
+                    value={newVehicleId}
+                    onChange={setNewVehicleId}
+                  />
+                )}
                 {selectedVehicle ? (
                   <FleetPapers
                     of="vehicle"
@@ -324,11 +415,19 @@ export const ReassignTripScreen: React.FC = () => {
                 ) : null}
               </Card>
 
-              {roster.data?.length === 0 && fleet.data?.length === 0 ? (
+              {(need === 'vehicle' && fleet.data?.length === 0) ||
+              (need === 'driver' && roster.data?.length === 0) ||
+              (need !== 'vehicle' &&
+                need !== 'driver' &&
+                roster.data?.length === 0 &&
+                fleet.data?.length === 0) ? (
                 <Card padding={12} style={styles.warn}>
                   <Text style={styles.warnText}>
-                    No other driver or vehicle is free right now. Free one from
-                    another trip first.
+                    {need === 'vehicle'
+                      ? 'No other lorry is free right now. Free one from another trip first.'
+                      : need === 'driver'
+                        ? 'No other driver is free right now. Free one from another trip first.'
+                        : 'No other driver or vehicle is free right now. Free one from another trip first.'}
                   </Text>
                 </Card>
               ) : null}
@@ -367,7 +466,54 @@ export const ReassignTripScreen: React.FC = () => {
   );
 };
 
+/** The half of the swap the driver's request leaves alone — shown, not offered. */
+const LockedHalf: React.FC<{ text: string }> = ({ text }) => (
+  <View style={styles.locked} accessibilityLabel={text}>
+    <Icon name="lock" size={13} color={palette.slate500} />
+    <Text style={styles.lockedText}>{text}</Text>
+  </View>
+);
+
 const styles = StyleSheet.create({
+  ask: {
+    marginBottom: s(10),
+    backgroundColor: palette.goldTint,
+    borderColor: palette.goldSoft,
+    borderWidth: 1,
+  },
+  askHead: { flexDirection: 'row', alignItems: 'center' },
+  askTitle: {
+    ...font(10, '800', { color: palette.goldText }),
+    marginLeft: s(6),
+    flex: 1,
+  },
+  askReason: {
+    ...font(11, '800', { color: palette.navy, lineHeight: 1.35 }),
+    marginTop: s(6),
+  },
+  askNote: {
+    ...font(9.5, '600', { color: palette.slate700, lineHeight: 1.4 }),
+    marginTop: s(4),
+  },
+  historyLine: {
+    ...font(10, '700', { color: palette.navy, lineHeight: 1.4 }),
+    marginTop: s(2),
+  },
+  locked: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: s(10),
+    marginBottom: s(12),
+    borderRadius: 8,
+    backgroundColor: '#f7f9fc',
+    borderWidth: 1,
+    borderColor: palette.border,
+  },
+  lockedText: {
+    ...font(10, '700', { color: palette.slate500, lineHeight: 1.4 }),
+    marginLeft: s(8),
+    flex: 1,
+  },
   hint: {
     ...font(11, '500', { color: palette.slate500 }),
     marginBottom: s(12),

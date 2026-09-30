@@ -45,6 +45,14 @@ import {
   Toast,
 } from '@components/index';
 import type { DocumentUploadTarget } from '@components/index';
+import { LastLocationCard } from '@components/fleet/LastLocationCard';
+import { MetricGrid, RecordLink, type Metric } from '@components/fleet/RecordPanel';
+import { RejectReasonSheet } from '@components/fleet/RejectReasonSheet';
+import { expenseService, recordService } from '@services/fleetRecords.service';
+import { timelineTrip, tripCountsOf } from '@utils/fleetRecords';
+import { rupeesShort } from '@utils/money';
+import { rejectionReason, reviewLine } from '@utils/docReview';
+import { formatDate } from '@utils/documentDates';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -114,6 +122,10 @@ type KycRow = {
   blocker: string | null;
   /** A licence with no expiry on file — worth fixing before approving. */
   missingExpiry: boolean;
+  /** `Approved by Ravi · 12 Sep 2026` — who gave the verdict, and when. */
+  verdict: string | null;
+  /** The reason recorded with a rejection. */
+  reason: string | null;
 };
 
 /** A pending decision or outcome shown by the dialog at the foot of the screen. */
@@ -186,7 +198,25 @@ export const DriverDetailsScreen: React.FC = () => {
     () => (vehicleRecord.data ? vehiclePapers(vehicleRecord.data) : []),
     [vehicleRecord.data],
   );
+  /*
+   * The record behind the driver — the web profile's metric strip and its
+   * Trips / Expenses / Timeline tabs. The history endpoint sends the driver's
+   * lifetime counts with every page, and its newest trip is the one the
+   * Timeline row opens.
+   */
+  const history = useApi(
+    () => recordService.tripHistory('driver', driverId, { page: 1, limit: 5 }),
+    [driverId],
+  );
+  const ledger = useApi(() => expenseService.ledger('driver', driverId), [driverId]);
+  const tripCounts = useMemo(() => tripCountsOf(history.data?.meta), [history.data]);
+  const latestTrip = useMemo(
+    () => timelineTrip(history.data?.items ?? []),
+    [history.data],
+  );
+
   const mobile = (data?.user as { mobile?: string } | undefined)?.mobile;
+  const email = (data?.user as { email?: string | null } | undefined)?.email ?? '';
   const name = (data?.user as { name?: string } | undefined)?.name ?? '—';
   const initials =
     name
@@ -259,6 +289,8 @@ export const DriverDetailsScreen: React.FC = () => {
         prefillExpiry: expiresAt ?? (isLicence ? licenceValid : null),
         blocker: approvalBlocker({ kind, expiresAt }, now),
         missingExpiry: needsExpiry(kind, expiresAt),
+        verdict: reviewLine(row),
+        reason: rejectionReason(row),
       };
     });
   }, [data?.documents, licence, licenceValid]);
@@ -299,7 +331,13 @@ export const DriverDetailsScreen: React.FC = () => {
    * treated as "pending".
    */
   const pendingCount = useMemo(
-    () => kyc.filter(row => row.reviewStatus !== 'APPROVED').length,
+    () =>
+      kyc.filter(
+        row =>
+          row.reviewStatus !== 'APPROVED' &&
+          // The PAN card is optional; its review holds no trip up.
+          !slotOf(row.kind).optional,
+      ).length,
     [kyc],
   );
   /*
@@ -396,6 +434,29 @@ export const DriverDetailsScreen: React.FC = () => {
       }
     },
     [driverId, refetch],
+  );
+
+  /** The paper whose rejection is being written, if any. */
+  const [rejectFor, setRejectFor] = useState<{
+    id: string;
+    name: string;
+    blocker: string | null;
+  } | null>(null);
+
+  /*
+   * A rejection, with its reason, from the reason sheet. Unlike `reviewDoc` it
+   * lets a refusal through, so the sheet shows it where the reason was being
+   * written instead of closing on a dialog.
+   */
+  const rejectDoc = useCallback(
+    async (note: string | undefined) => {
+      if (!rejectFor) {
+        return;
+      }
+      await driverService.reviewDocument(driverId, rejectFor.id, 'REJECTED', note);
+      await refetch();
+    },
+    [driverId, refetch, rejectFor],
   );
 
   /*
@@ -610,6 +671,30 @@ export const DriverDetailsScreen: React.FC = () => {
     return months >= 12 ? `${Math.floor(months / 12)}y` : `${months}m`;
   })();
 
+  /*
+   * The metric cells, each opening its section — the web profile's strip:
+   * trips by state, what the office has paid out, and the rating.
+   */
+  const metrics = useMemo<Metric[]>(() => {
+    const openTrips = () =>
+      navigation.navigate('FleetTrips', { owner: 'driver', id: driverId, label: name });
+    const rating = Number(data?.rating ?? 0);
+    return [
+      { label: 'Total', value: String(tripCounts.all), icon: 'package-search', onPress: openTrips },
+      { label: 'Delivered', value: String(tripCounts.delivered), icon: 'check-circle-2', color: palette.green, onPress: openTrips },
+      { label: 'In Transit', value: String(tripCounts.inTransit), icon: 'activity', color: palette.gold, onPress: openTrips },
+      { label: 'Cancelled', value: String(tripCounts.cancelled), icon: 'x', color: palette.red, onPress: openTrips },
+      {
+        label: 'Expenses',
+        value: rupeesShort(ledger.data?.total ?? 0),
+        icon: 'receipt',
+        onPress: () =>
+          navigation.navigate('FleetExpenses', { owner: 'driver', id: driverId, label: name }),
+      },
+      { label: 'Rating', value: rating > 0 ? rating.toFixed(1) : '—', icon: 'star', color: palette.gold },
+    ];
+  }, [data?.rating, driverId, ledger.data, name, navigation, tripCounts]);
+
 
 
   /* The trip this driver is on, if any — matched on the live board. */
@@ -636,6 +721,10 @@ export const DriverDetailsScreen: React.FC = () => {
     | undefined;
   const driverLng = (data as Record<string, any> | undefined)?.lastLng as
     | number
+    | null
+    | undefined;
+  const driverPingAt = (data as Record<string, any> | undefined)?.lastPingAt as
+    | string
     | null
     | undefined;
   const geoDriver =
@@ -854,6 +943,74 @@ export const DriverDetailsScreen: React.FC = () => {
           />
         </View>
 
+        {/* Details — what the web profile's Details tab lists that the hero
+            does not: email, the licence on the driver's own record, and the
+            day they joined. */}
+        <View style={styles.block}>
+          <Text style={styles.section}>DETAILS</Text>
+          <Card padding={0} clip marginBottom={0}>
+            {(
+              [
+                ['Email', email || '—'],
+                ['Licence no.', licence ?? '—'],
+                ['Licence valid till', formatDate(licenceValid) ?? '—'],
+                ['Joined', formatDate(data?.joinedAt as string | undefined) ?? '—'],
+              ] as Array<[string, string]>
+            ).map(([label, value], index) => (
+              <View key={label} style={[styles.detailRow, index > 0 && styles.detailDivider]}>
+                <Text style={styles.detailLabel}>{label}</Text>
+                <Text style={styles.detailValue} numberOfLines={1}>
+                  {value}
+                </Text>
+              </View>
+            ))}
+          </Card>
+        </View>
+
+        {/* RECORDS — the web profile's metric strip and its Trips, Expenses
+            and Timeline tabs, each a screen of its own here. */}
+        <View style={styles.block}>
+          <Text style={styles.section}>RECORDS</Text>
+          <MetricGrid metrics={metrics} />
+          <Card padding={0} clip marginBottom={0} style={styles.records}>
+            <RecordLink
+              icon="clipboard-list"
+              title="Trip history"
+              subtitle="Every trip they have driven, with dates"
+              value={`${tripCounts.all}`}
+              onPress={() =>
+                navigation.navigate('FleetTrips', { owner: 'driver', id: driverId, label: name })
+              }
+              divider
+            />
+            <RecordLink
+              icon="receipt"
+              title="Expenses"
+              subtitle="Allowances, advances, trip costs — add one here"
+              value={rupeesShort(ledger.data?.total ?? 0)}
+              tint={palette.goldTint}
+              color={palette.gold}
+              onPress={() =>
+                navigation.navigate('FleetExpenses', { owner: 'driver', id: driverId, label: name })
+              }
+              divider
+            />
+            <RecordLink
+              icon="history"
+              title="Timeline"
+              subtitle={
+                latestTrip
+                  ? `${String(latestTrip.status).toUpperCase() === 'IN_TRANSIT' ? 'Live' : 'Latest'} trip #${latestTrip.reference} — its milestones`
+                  : 'No trips to trace yet'
+              }
+              disabled={!latestTrip}
+              onPress={() =>
+                latestTrip && navigation.navigate('TripTimeline', { tripId: latestTrip.id })
+              }
+            />
+          </Card>
+        </View>
+
         {/* Current trip */}
         <View style={styles.block}>
           <Text style={styles.section}>CURRENT TRIP</Text>
@@ -975,6 +1132,12 @@ export const DriverDetailsScreen: React.FC = () => {
             reads "not reported" rather than guessing. */}
         <View style={styles.block}>
           <Text style={styles.section}>GEO LOCATION</Text>
+          <LastLocationCard
+            lat={driverLat}
+            lng={driverLng}
+            at={driverPingAt}
+            onTrip={onTrip}
+          />
           <DriverGeoMap
             driver={geoDriver}
             vehicle={geoVehicle}
@@ -1183,6 +1346,14 @@ export const DriverDetailsScreen: React.FC = () => {
                     </View>
                   ) : null}
 
+                  {/* Who approved or rejected it, when, and why. */}
+                  {row.verdict ? (
+                    <Text style={styles.kycVerdict}>
+                      {row.verdict}
+                      {row.reason ? ` — “${row.reason}”` : ''}
+                    </Text>
+                  ) : null}
+
                   {/* The verdict, and the file action beside it: Upload when no
                       scan is on file, Replace when one is. */}
                   {!approved || uploadable ? (
@@ -1211,7 +1382,13 @@ export const DriverDetailsScreen: React.FC = () => {
                             <Pressable
                               style={[styles.reviewBtn, styles.reviewReject]}
                               disabled={busy}
-                              onPress={() => reviewDoc(row.id, 'REJECTED')}
+                              onPress={() =>
+                                setRejectFor({
+                                  id: row.id,
+                                  name: row.title,
+                                  blocker: row.blocker,
+                                })
+                              }
                               accessibilityRole="button"
                               accessibilityLabel={`Reject ${row.title}`}
                             >
@@ -1283,6 +1460,16 @@ export const DriverDetailsScreen: React.FC = () => {
           expiresAt={datesFor.prefillExpiry}
           onClose={closeDates}
           onSave={dates => saveDates(datesFor, dates)}
+        />
+      ) : null}
+
+      {/* Rejecting asks why — the owner reads the reason. */}
+      {rejectFor ? (
+        <RejectReasonSheet
+          paperName={rejectFor.name}
+          blocker={rejectFor.blocker}
+          onClose={() => setRejectFor(null)}
+          onReject={rejectDoc}
         />
       ) : null}
 
@@ -1457,6 +1644,25 @@ const styles = StyleSheet.create({
     paddingBottom: s(9),
   },
   kycDetailLast: { paddingBottom: s(11) },
+  kycVerdict: {
+    ...font(8.5, '600', { color: palette.slate500, lineHeight: 1.4 }),
+    paddingLeft: s(49),
+    paddingRight: s(12),
+    paddingBottom: s(6),
+  },
+  records: { marginTop: s(8) },
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(8),
+    paddingHorizontal: s(11),
+  },
+  detailDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+  },
+  detailLabel: { width: s(110), ...font(9.5, '700', { color: palette.slate500 }) },
+  detailValue: { flex: 1, textAlign: 'right', ...font(10.5, '800', { color: palette.navy }) },
   kycNotice: { marginTop: s(7) },
   kycTitle: font(11, '800', { color: palette.navy }),
   kycMeta: font(9, '400', { color: palette.slate500 }),

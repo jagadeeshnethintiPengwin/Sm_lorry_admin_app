@@ -1,6 +1,13 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
@@ -20,8 +27,23 @@ import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { IconName } from '@components/common/Icon';
 import { notificationService } from '@services/fleet.service';
+import { alertsService } from '@services/alerts.service';
+import { onLiveNotification } from '@services/realtime';
 import { useApi } from '@hooks/useApi';
+import { useFocusedInterval } from '@hooks/useFocusedInterval';
 import { notificationTarget } from '@utils/notificationTarget';
+import {
+  alertAction,
+  type OpenDeviation,
+  type OpenReplacement,
+} from '@utils/alertOffers';
+import {
+  FEED_TABS,
+  categoryOf,
+  feedCounts,
+  filterFeed,
+  type FeedTab,
+} from '@utils/notificationFeed';
 import { resolveMediaUrl } from '@utils/mediaUrl';
 import type { RootStackParamList } from '@navigation/types';
 
@@ -57,6 +79,22 @@ type Item = {
   link?: string;
   /** A picture the notification carries, shown below the message, or absent. */
   imageUrl?: string | null;
+  /** The server's category — what the filter tabs split on. */
+  category: string;
+};
+
+/**
+ * The decision a row asks for, when it asks for one — see `alertOffers`.
+ *
+ * Only the off-route alert and the replacement request carry one. It is a
+ * button on the row rather than something found later on the trip screen,
+ * because both are a lorry at the roadside waiting on the office.
+ */
+type RowAction = {
+  label: string;
+  icon: IconName;
+  tone: 'red' | 'gold';
+  onPress: () => void;
 };
 
 /**
@@ -108,8 +146,21 @@ function bucketOf(iso: string): Bucket {
   return when >= yesterday ? 'yesterday' : 'earlier';
 }
 
+function toneOf(category: string): Tone {
+  switch (category) {
+    case 'BOOKINGS':
+    case 'DELIVERY':
+      return 'gold';
+    case 'DRIVERS':
+    case 'GPS':
+      return 'red';
+    default:
+      return 'navy';
+  }
+}
+
 function toItem(row: Record<string, unknown>): Item & { bucket: Bucket } {
-  const category = String(row.category ?? 'SYSTEM').toUpperCase();
+  const category = categoryOf(row.category);
   const unread = !row.readAt;
   const createdAt = String(row.createdAt ?? '');
 
@@ -120,9 +171,12 @@ function toItem(row: Record<string, unknown>): Item & { bucket: Bucket } {
     time: agoFrom(createdAt),
     icon: ICON_FOR[category] ?? 'bell-ring',
     // Unread earns colour; anything already read settles back to plain, so the
-    // list reads as a queue rather than a wall of highlights.
-    tone: unread ? (category === 'BOOKINGS' ? 'gold' : 'navy') : 'plain',
+    // list reads as a queue rather than a wall of highlights. The colours are
+    // the web feed's: bookings and deliveries gold, a driver or a GPS alarm
+    // red, the rest navy — so the same event looks the same on both.
+    tone: unread ? toneOf(category) : 'plain',
     unread,
+    category,
     link: typeof row.link === 'string' ? row.link : undefined,
     imageUrl: typeof row.imageUrl === 'string' ? row.imageUrl : undefined,
     bucket: bucketOf(createdAt),
@@ -164,10 +218,12 @@ const TONE = {
   },
 };
 
-const Row: React.FC<{ item: Item; onOpen: (item: Item) => void }> = ({
-  item,
-  onOpen,
-}) => {
+const Row: React.FC<{
+  item: Item;
+  onOpen: (item: Item) => void;
+  onMarkRead: (item: Item) => void;
+  action: RowAction | null;
+}> = ({ item, onOpen, onMarkRead, action }) => {
   const tone = TONE[item.tone];
   const railed = item.tone !== 'plain';
 
@@ -223,6 +279,25 @@ const Row: React.FC<{ item: Item; onOpen: (item: Item) => void }> = ({
             {item.time}
           </Text>
         </View>
+
+        {/*
+          * Mark this one read without opening it — the web feed's tick.
+          *
+          * Opening a row marks it read too, but a row that leads nowhere this
+          * app can show has no open, and before this the only way to clear it
+          * was "mark all", which clears everything else with it.
+          */}
+        {item.unread ? (
+          <Pressable
+            onPress={() => onMarkRead(item)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Mark "${item.title}" as read`}
+            style={({ pressed }) => [styles.readBtn, pressed && styles.pressed]}
+          >
+            <Icon name="check" size={12} color={palette.navy} />
+          </Pressable>
+        ) : null}
       </View>
 
       {/* The attached picture, below the message — as WhatsApp shows one. */}
@@ -232,6 +307,32 @@ const Row: React.FC<{ item: Item; onOpen: (item: Item) => void }> = ({
           style={styles.bigImage}
           resizeMode="cover"
         />
+      ) : null}
+
+      {action ? (
+        <Pressable
+          onPress={action.onPress}
+          accessibilityRole="button"
+          accessibilityLabel={action.label}
+          style={({ pressed }) => [
+            styles.action,
+            action.tone === 'red' ? styles.actionRed : styles.actionGold,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Icon
+            name={action.icon}
+            size={13}
+            color={action.tone === 'red' ? palette.white : palette.navy}
+          />
+          <Text
+            style={
+              action.tone === 'red' ? styles.actionTextRed : styles.actionTextGold
+            }
+          >
+            {action.label}
+          </Text>
+        </Pressable>
       ) : null}
     </Wrapper>
   );
@@ -267,23 +368,89 @@ export const NotificationsScreen: React.FC = () => {
   const role = cachedRole ?? account.data?.role;
   const canSend = role === 'OWNER' || role === 'MANAGER';
 
+  /*
+   * Ids this screen has marked read and the server has not echoed back yet.
+   *
+   * A mark is a round trip, and a dot that lingers while it completes reads as
+   * a tap that did nothing. Kept as a set of ids rather than one "cleared"
+   * flag: a flag stayed on after "mark all", so a notification that arrived
+   * later drew as already read.
+   */
+  const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
+
   const items = useMemo(
-    () => (data ?? []).map(row => toItem(row as Record<string, unknown>)),
-    [data],
+    () =>
+      (data ?? []).map(row => {
+        const item = toItem(row as Record<string, unknown>);
+        return readIds.has(item.id)
+          ? { ...item, unread: false, tone: 'plain' as const }
+          : item;
+      }),
+    [data, readIds],
   );
 
   const unread = items.filter(item => item.unread).length;
 
+  /** Marks one read here at once, then on the server — quietly. */
+  const markRead = useCallback((item: Item) => {
+    if (!item.unread) {
+      return;
+    }
+    setReadIds(prev => new Set(prev).add(item.id));
+    alertsService.markReadQuietly(item.id).then(ok => {
+      if (!ok) {
+        /* Put the dot back — a read that did not land is still unread. */
+        setReadIds(prev => {
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+    });
+  }, []);
+
   /*
-   * Marked locally the moment it is pressed, then confirmed.
+   * The open decisions, keyed by trip — which rows get a button.
    *
-   * The request is a round trip, and a header that keeps saying "12 unread"
-   * while it completes reads as a button that did nothing — so the operator
-   * presses it again. Clearing on press and re-reading afterwards means the
-   * screen answers immediately and still ends up agreeing with the server.
+   * Read on focus, every 30 s while the screen is up (the web feed's cadence),
+   * and a beat after any notification arrives: a dispatcher leaves this screen
+   * open, and a breakdown reported ten minutes later must arrive with its
+   * button, not as a row nobody can answer. A failed read empties the list,
+   * which is the safe side — rows keep their plain tap rather than offering a
+   * ruling this cannot vouch for.
    */
+  const [deviations, setDeviations] = useState<OpenDeviation[]>([]);
+  const [replacements, setReplacements] = useState<OpenReplacement[]>([]);
+  const loadOpen = useCallback(() => {
+    alertsService
+      .openDeviations()
+      .then(setDeviations)
+      .catch(() => setDeviations([]));
+    alertsService
+      .openReplacements()
+      .then(setReplacements)
+      .catch(() => setReplacements([]));
+  }, []);
+
+  useFocusEffect(loadOpen);
+  useFocusedInterval(loadOpen, 30_000);
+  useEffect(() => {
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const off = onLiveNotification(() => {
+      clearTimeout(soon);
+      soon = setTimeout(() => {
+        refetch();
+        loadOpen();
+      }, 600);
+    });
+    return () => {
+      clearTimeout(soon);
+      off();
+    };
+  }, [loadOpen, refetch]);
+
   /**
-   * Opens what the notification is about.
+   * Opens what the notification is about, and marks it read on the way.
    *
    * The link is a web path, because the same row is read in the browser panel;
    * `notificationTarget` turns it into a screen and its parameters. A row whose
@@ -296,6 +463,7 @@ export const NotificationsScreen: React.FC = () => {
       if (!target) {
         return;
       }
+      markRead(item);
       switch (target.screen) {
         case 'TripDetails':
           navigation.navigate('TripDetails', target.params);
@@ -320,52 +488,83 @@ export const NotificationsScreen: React.FC = () => {
           break;
       }
     },
-    [navigation],
+    [markRead, navigation],
+  );
+
+  /** The row's own decision, if it still has one open — see `alertOffers`. */
+  const actionFor = useCallback(
+    (item: Item): RowAction | null => {
+      const offer = alertAction(
+        { title: item.title, link: item.link ?? null },
+        deviations,
+        replacements,
+      );
+      if (!offer) {
+        return null;
+      }
+      return {
+        label: offer.label,
+        icon: offer.kind === 'deviation' ? 'navigation' : 'user-cog',
+        tone: offer.tone,
+        onPress: () => {
+          markRead(item);
+          /* One case per screen, so each keeps its own parameters. */
+          if (offer.route.screen === 'TripDetails') {
+            navigation.navigate('TripDetails', offer.route.params);
+          } else {
+            navigation.navigate('ReassignTrip', offer.route.params);
+          }
+        },
+      };
+    },
+    [deviations, replacements, markRead, navigation],
   );
 
   const [clearing, setClearing] = useState(false);
-  const [clearedAll, setClearedAll] = useState(false);
 
+  /*
+   * Marked locally the moment it is pressed, then confirmed.
+   *
+   * The request is a round trip, and a header that keeps saying "12 unread"
+   * while it completes reads as a button that did nothing — so the operator
+   * presses it again. Clearing on press and re-reading afterwards means the
+   * screen answers immediately and still ends up agreeing with the server.
+   */
   const markAllRead = useCallback(async () => {
     if (clearing || unread === 0) {
       return;
     }
+    const cleared = items.filter(item => item.unread).map(item => item.id);
     setClearing(true);
-    setClearedAll(true);
+    setReadIds(prev => new Set([...prev, ...cleared]));
     try {
       await notificationService.markAllRead();
     } catch {
       /*
-       * Put it back. A failed call that left the screen looking cleared would
-       * hide notifications the office has not actually seen — and the badge on
-       * the dashboard, which re-reads from the server, would disagree with it
-       * on the next visit.
+       * Put them back. A failed call that left the screen looking cleared
+       * would hide notifications the office has not actually seen — and the
+       * badge on the dashboard, which re-reads from the server, would disagree
+       * with it on the next visit.
        */
-      setClearedAll(false);
+      setReadIds(prev => {
+        const next = new Set(prev);
+        cleared.forEach(id => next.delete(id));
+        return next;
+      });
     } finally {
       setClearing(false);
       /* Re-read, so `readAt` comes from the server rather than this screen. */
       refetch();
     }
-  }, [clearing, refetch, unread]);
+  }, [clearing, items, refetch, unread]);
 
-  /* What the header reports, allowing for a clear that is still in flight. */
-  const shownUnread = clearedAll ? 0 : unread;
-
-  /*
-   * The rows, agreeing with the header.
-   *
-   * Without this the subtitle says "All caught up" while every row still
-   * carries its unread dot and gold tone — the screen contradicting itself for
-   * as long as the request takes. Once the refetch lands this is a no-op,
-   * because the server's `readAt` says the same thing.
-   */
+  /* The web feed's filters: a category tab, and "unread only". */
+  const [tab, setTab] = useState<FeedTab>('ALL');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const counts = useMemo(() => feedCounts(items, unreadOnly), [items, unreadOnly]);
   const shown = useMemo(
-    () =>
-      clearedAll
-        ? items.map(item => ({ ...item, unread: false, tone: 'plain' as const }))
-        : items,
-    [clearedAll, items],
+    () => filterFeed(items, tab, unreadOnly),
+    [items, tab, unreadOnly],
   );
 
   // Only groups with something in them get a heading — an empty "YESTERDAY"
@@ -387,13 +586,13 @@ export const NotificationsScreen: React.FC = () => {
     [shown],
   );
 
+  const filtered = tab !== 'ALL' || unreadOnly;
+
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title="Notifications"
-        subtitle={
-          shownUnread > 0 ? `${shownUnread} unread` : 'All caught up'
-        }
+        subtitle={unread > 0 ? `${unread} unread` : 'All caught up'}
         showBack
         onBackPress={navigation.goBack}
         /*
@@ -403,10 +602,63 @@ export const NotificationsScreen: React.FC = () => {
          * already-clear feed is a request that changes nothing. It appears
          * with the first unread notification and goes when the last is read.
          */
-        rightIcon={shownUnread > 0 ? 'check' : undefined}
+        rightIcon={unread > 0 ? 'check' : undefined}
         onRightPress={markAllRead}
-        rightAccessibilityLabel={`Mark all ${shownUnread} notifications as read`}
+        rightAccessibilityLabel={`Mark all ${unread} notifications as read`}
       />
+
+      {/*
+        * Category tabs with counts, and "unread only" — the web feed's filter
+        * strip. Scrolls sideways: six tabs and a toggle do not fit a phone's
+        * width at a size a thumb can hit.
+        */}
+      <View style={styles.filters}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          <Pressable
+            onPress={() => setUnreadOnly(value => !value)}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: unreadOnly }}
+            accessibilityLabel="Show unread only"
+            style={[styles.chip, unreadOnly && styles.chipUnread]}
+          >
+            <Icon
+              name={unreadOnly ? 'eye-off' : 'eye'}
+              size={11}
+              color={unreadOnly ? palette.goldText : palette.slate500}
+            />
+            <Text
+              style={[
+                styles.chipText,
+                styles.chipIconGap,
+                unreadOnly && styles.chipTextUnread,
+              ]}
+            >
+              Unread only
+            </Text>
+          </Pressable>
+          {FEED_TABS.map(option => {
+            const on = tab === option.key;
+            return (
+              <Pressable
+                key={option.key}
+                onPress={() => setTab(option.key)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={`${option.label}, ${counts[option.key]}`}
+                style={[styles.chip, styles.chipGap, on && styles.chipOn]}
+              >
+                <Text style={on ? styles.chipTextOn : styles.chipText}>
+                  {option.label} ({counts[option.key]})
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
 
       {/* The home-indicator inset belongs to whichever of the two is last on
           screen — the footer when there is one, the list when there is not. */}
@@ -417,7 +669,11 @@ export const NotificationsScreen: React.FC = () => {
           empty={shown.length === 0}
           what="notifications"
           emptyIcon="bell-ring"
-          emptyHint="You will see bookings, trips and alerts here."
+          emptyHint={
+            filtered && items.length > 0
+              ? 'Nothing here with these filters — everything else is above them.'
+              : 'You will see bookings, trips and alerts here.'
+          }
           onRetry={refetch}
         />
 
@@ -427,7 +683,13 @@ export const NotificationsScreen: React.FC = () => {
               {group.heading}
             </Text>
             {group.rows.map(item => (
-              <Row key={item.id} item={item} onOpen={open} />
+              <Row
+                key={item.id}
+                item={item}
+                onOpen={open}
+                onMarkRead={markRead}
+                action={actionFor(item)}
+              />
             ))}
           </React.Fragment>
         ))}
@@ -513,4 +775,62 @@ const styles = StyleSheet.create({
   timeMedium: { ...font(9, '700'), marginTop: s(5) },
 
   pressed: { opacity: 0.75 },
+
+  readBtn: {
+    width: s(24),
+    height: s(24),
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: palette.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+    marginLeft: s(8),
+  },
+
+  action: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'flex-start',
+    marginTop: s(9),
+    marginLeft: s(44),
+    paddingVertical: s(7),
+    paddingHorizontal: s(12),
+    borderRadius: radius.lg,
+  },
+  actionRed: { backgroundColor: palette.red },
+  actionGold: { backgroundColor: palette.gold },
+  actionTextRed: {
+    ...font(10, '800', { color: palette.white }),
+    marginLeft: s(6),
+  },
+  actionTextGold: {
+    ...font(10, '800', { color: palette.navy }),
+    marginLeft: s(6),
+  },
+
+  filters: {
+    backgroundColor: palette.white,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.border,
+  },
+  filterRow: { paddingVertical: s(9), paddingHorizontal: s(12) },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(6),
+    paddingHorizontal: s(10),
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+    backgroundColor: palette.surfaceAlt,
+  },
+  chipGap: { marginLeft: s(6) },
+  chipOn: { backgroundColor: palette.navy, borderColor: palette.navy },
+  chipUnread: { backgroundColor: palette.goldTint, borderColor: palette.goldSoft },
+  chipIconGap: { marginLeft: s(5) },
+  chipText: font(10, '700', { color: palette.slate500 }),
+  chipTextOn: font(10, '800', { color: palette.white }),
+  chipTextUnread: { color: palette.goldText },
 });

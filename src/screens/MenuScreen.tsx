@@ -187,27 +187,66 @@ export const MenuScreen: React.FC = () => {
       color: palette.gold,
       go: () => navigation.navigate('Staff'),
     },
+    /*
+     * The web panel's Settings, as far as a phone should take them: the
+     * idle-halt threshold, two-step sign-in and the review number, the
+     * integrations' health and tests, and the sign-in code log. Keys, and the
+     * Operations fields the server does not act on, stay in the panel.
+     */
     {
-      id: 'security',
-      title: 'Security',
-      // Email and password, then the 6-digit code. This row used to go
-      // nowhere; it now opens the one security setting an admin controls
-      // themselves — their own password.
-      meta: 'Change your password',
-      icon: 'shield',
-      bg: palette.navyTint,
-      color: palette.navy,
-      go: () => navigation.navigate('ChangePassword'),
-    },
-    {
-      id: 'support',
-      title: 'Support & Help',
-      meta: 'Contact SMT support',
-      icon: 'headphones',
+      id: 'operations',
+      title: 'Operations',
+      meta: 'Idle halt alert time',
+      icon: 'clock',
       bg: palette.goldTint,
       color: palette.gold,
-      go: () => undefined,
+      go: () => navigation.navigate('OperationsSettings'),
     },
+    {
+      id: 'sign-in-security',
+      title: 'Sign-in security',
+      meta: 'Two-step sign-in · app review number',
+      icon: 'shield-check',
+      bg: palette.navyTint,
+      color: palette.navy,
+      go: () => navigation.navigate('SecuritySettings'),
+    },
+    {
+      id: 'integrations',
+      title: 'Integrations',
+      meta: 'Maps, push, SMS, email · status & tests',
+      icon: 'plug',
+      bg: palette.goldTint,
+      color: palette.gold,
+      go: () => navigation.navigate('Integrations'),
+    },
+    {
+      id: 'sms-log',
+      title: 'Sign-in codes',
+      meta: 'Recent OTPs and delivery failures',
+      icon: 'message-square-text',
+      bg: palette.navyTint,
+      color: palette.navy,
+      go: () => navigation.navigate('SmsLog'),
+    },
+    {
+      id: 'password',
+      title: 'Change password',
+      // Email and password, then the 6-digit code — this is the one part of
+      // that an admin controls themselves. It was the whole "Security" row,
+      // which read as if it held the office's sign-in settings.
+      meta: 'Your own sign-in password',
+      icon: 'key-round',
+      bg: palette.goldTint,
+      color: palette.gold,
+      go: () => navigation.navigate('ChangePassword'),
+    },
+    /*
+     * "Support & Help" is gone. It pressed to nothing — `go` was a no-op —
+     * and there is no one for this app to hand the office to: the office *is*
+     * SMT support, and the numbers the other apps show are the office's own.
+     * A row that promises help and does nothing is worse than no row.
+     */
     {
       // Last in the group, directly above Logout — the App Store and Play both
       // require the account to be deletable from inside the app.

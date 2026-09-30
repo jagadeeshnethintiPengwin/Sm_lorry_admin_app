@@ -97,6 +97,27 @@ export type RootStackParamList = {
     kindLabel?: string;
   };
 
+  // Fleet records — the web profiles' Expenses / Trips / Revenue / Geo tabs.
+  /** A lorry's or a driver's expense ledger; `label` is the plate or the name. */
+  FleetExpenses: { owner: 'vehicle' | 'driver'; id: string; label: string };
+  /** A lorry's or a driver's trip history, with its lifetime tally. */
+  FleetTrips: { owner: 'vehicle' | 'driver'; id: string; label: string };
+  VehicleRevenue: { vehicleId: string; label: string };
+  /**
+   * One day of a lorry's GPS trail. `lastLat`/`lastLng` — the tracker's last
+   * fix — place the lorry on a day it did not move.
+   */
+  VehicleTrail: {
+    vehicleId: string;
+    registration: string;
+    lastLat?: number | null;
+    lastLng?: number | null;
+  };
+  /** One shipment document — preview, details, delete. */
+  DocumentDetails: { documentId: string };
+  CustomerShipments: { customerId: string; company: string };
+  CustomerWallet: { customerId: string; company: string };
+
   // People
   DriverDetails: { driverId: string };
   /**
@@ -126,12 +147,35 @@ export type RootStackParamList = {
   VehicleRequestDetails: { requestId: string };
   Trips: undefined;
   NewTrip: { driverId?: string; vehicleId?: string } | undefined;
-  TripDetails: { tripId: string };
-  ReassignTrip: { tripId: string };
+  /**
+   * `focus` opens the trip already acting on an alert — the web panel's
+   * `?deviation=1` / `?reassign=1`: `deviation` raises the off-route prompt,
+   * `reassign` goes straight to the swap for a driver's replacement request.
+   */
+  TripDetails: { tripId: string; focus?: 'deviation' | 'reassign' };
+  /**
+   * `need` is what the driver asked to have replaced. Absent, the screen reads
+   * the trip's outstanding REPLACEMENT_REQUESTED event for it.
+   */
+  ReassignTrip: { tripId: string; need?: 'vehicle' | 'driver' | 'both' };
+  /** Raising a booking on a customer's behalf — pending, for Review & Assign. */
+  NewBooking: undefined;
   UpdateTripStatus: { tripId: string };
   TripFinance: { tripId: string; reference: string };
   TripTimeline: { tripId: string };
   LiveTripTrack: { tripId: string };
+  /**
+   * The whole trip played back on the map — its driven line, stops and halts,
+   * with a scrubber and speeds. `reference` titles the screen until the
+   * replay has loaded.
+   */
+  TripReplay: { tripId: string; reference?: string };
+  /**
+   * One day of a trip's GPS fixes on the map — the web panel's "Location on"
+   * picker. `date` (IST `YYYY-MM-DD`) opens on that day; absent, the run's
+   * own day.
+   */
+  TripTrail: { tripId: string; reference?: string; date?: string };
   LiveFleetMap: undefined;
   /** Full-screen driver + lorry map, opened from a detail screen's map card. */
   GeoMap: {
@@ -156,6 +200,19 @@ export type RootStackParamList = {
   // Reports
   Reports: undefined;
   ReportView: { kind: string; title: string };
+
+  /** One box across vehicles, drivers, customers, trips, bookings, documents. */
+  Search: undefined;
+
+  // Settings the phone can change — the web panel's Settings, in part.
+  /** The idle-halt threshold, the one Operations value the server acts on. */
+  OperationsSettings: undefined;
+  /** Two-step sign-in, where its codes go, and the app-review number. */
+  SecuritySettings: undefined;
+  /** Read-only integration status with the live tests — no keys on the phone. */
+  Integrations: undefined;
+  /** Recent one-time-code deliveries and what the SMS provider said. */
+  SmsLog: undefined;
 
   // Account
   Documents: undefined;

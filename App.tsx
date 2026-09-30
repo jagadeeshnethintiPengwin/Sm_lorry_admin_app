@@ -12,6 +12,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { NotificationBanner } from '@components/common/NotificationBanner';
+import { SeparationAlarm } from '@components/common/SeparationAlarm';
+import { alertsService } from '@services/alerts.service';
 import { openNotificationLink } from '@navigation/navigationRef';
 import { Provider as ReduxProvider } from 'react-redux';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -38,13 +40,23 @@ const App = () => (
           <ThemeProvider>
             <RootNavigator />
             {/*
+              The driver-away alarm — beside the banner for the same reason:
+              it has to stay up over whatever screen the operator is on.
+            */}
+            <SeparationAlarm />
+            {/*
               Outside the navigator, so a notification arriving during a shift
               slides in over whatever screen is open — including a modal or a
               bottom sheet. Inside it, the banner would be clipped by the
               current screen and would unmount on every navigation.
             */}
             <NotificationBanner
-              onPress={notification => openNotificationLink(notification.link)}
+              onPress={notification => {
+                // Tapping it is reading it — the feed's dot and the badge
+                // should not keep counting what has just been opened.
+                alertsService.markReadQuietly(notification.id);
+                openNotificationLink(notification.link);
+              }}
             />
           </ThemeProvider>
         </SafeAreaProvider>

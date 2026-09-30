@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -26,6 +27,7 @@ import {
 import { staffService } from '@services/staff.service';
 import type { RootStackParamList } from '@navigation/types';
 import { validateMobile } from '@utils/validation';
+import { handoverMessage } from '@utils/staffHandover';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -66,7 +68,13 @@ type FieldErrors = Partial<
 /** One dialog for both endings — see `DeleteAccountScreen` on why not two. */
 type Outcome =
   | { kind: 'failed'; message: string }
-  | { kind: 'created'; name: string; password: string };
+  | {
+      kind: 'created';
+      name: string;
+      email: string | null;
+      mobile: string;
+      password: string;
+    };
 
 export const StaffFormScreen: React.FC = () => {
   const navigation = useNavigation();
@@ -176,7 +184,13 @@ export const StaffFormScreen: React.FC = () => {
       const created = await staffService.create(
         newAdminBody({ name, email, mobile, password }),
       );
-      setOutcome({ kind: 'created', name: created.name, password });
+      setOutcome({
+        kind: 'created',
+        name: created.name,
+        email: created.email,
+        mobile: created.mobile,
+        password,
+      });
     } catch (error) {
       setOutcome({
         kind: 'failed',
@@ -208,6 +222,28 @@ export const StaffFormScreen: React.FC = () => {
       navigation.goBack();
     }
   }, [navigation, outcome]);
+
+  /*
+   * The handover — the web panel's copyable name / email / password card.
+   *
+   * There is no clipboard module in this app, so the details go to the system
+   * share sheet, which offers Copy beside WhatsApp and SMS. The dialog stays
+   * up afterwards: a share sheet dismissed by mistake must not have taken the
+   * only copy of the password with it.
+   */
+  const shareHandover = useCallback(() => {
+    if (outcome?.kind !== 'created') {
+      return;
+    }
+    Share.share({
+      message: handoverMessage({
+        name: outcome.name,
+        email: outcome.email,
+        mobile: outcome.mobile,
+        password: outcome.password,
+      }),
+    }).catch(() => undefined);
+  }, [outcome]);
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -359,8 +395,9 @@ export const StaffFormScreen: React.FC = () => {
             ? `Their starting password is ${outcome.password}\n\nShare it with them in person; they can change it from their profile.`
             : outcome?.message ?? ''
         }
-        confirmLabel={outcome?.kind === 'created' ? 'Done' : 'Close'}
-        onConfirm={closeOutcome}
+        confirmLabel={outcome?.kind === 'created' ? 'Copy / share' : 'Close'}
+        cancelLabel={outcome?.kind === 'created' ? 'Done' : undefined}
+        onConfirm={outcome?.kind === 'created' ? shareHandover : closeOutcome}
         onCancel={closeOutcome}
       />
     </Screen>

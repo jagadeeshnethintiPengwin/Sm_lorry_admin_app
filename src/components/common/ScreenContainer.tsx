@@ -8,6 +8,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { palette } from '@theme/colors';
@@ -65,6 +66,11 @@ export type ContentProps = ScrollViewProps & {
   /** Adds bottom inset so content clears the home indicator. */
   safeBottom?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
+  /**
+   * The scroll view itself — for a screen that scrolls to one of its own
+   * sections (React 19 hands a function component its `ref` as a prop).
+   */
+  ref?: React.Ref<ScrollViewInstance>;
 };
 
 const ContentComponent: React.FC<ContentProps> = ({
@@ -74,11 +80,13 @@ const ContentComponent: React.FC<ContentProps> = ({
   safeBottom = false,
   contentStyle,
   style,
+  ref,
   ...rest
 }) => {
   const insets = useSafeAreaInsets();
   return (
     <ScrollView
+      ref={ref}
       style={[styles.content, { backgroundColor }, style]}
       contentContainerStyle={[
         {

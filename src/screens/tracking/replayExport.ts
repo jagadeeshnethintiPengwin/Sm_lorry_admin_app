@@ -1,6 +1,8 @@
 import ReactNativeBlobUtil from 'react-native-blob-util';
 import Share from 'react-native-share';
 
+import { shareXlsx } from '@services/shareTable';
+
 import { replayFileBase, replayTable, toCsv } from './helpers';
 import type { VehicleTrail } from './types';
 
@@ -15,10 +17,11 @@ import type { VehicleTrail } from './types';
  */
 export async function shareReplayCsv(
   vehicles: readonly VehicleTrail[],
-  minutes: number,
+  /** A rolling window's minutes, or `replayFileTag(...)` for any window. */
+  window: number | string,
 ): Promise<void> {
   const { headers, rows } = replayTable(vehicles);
-  const name = `${replayFileBase(minutes)}.csv`;
+  const name = `${replayFileBase(window)}.csv`;
   const path = `${ReactNativeBlobUtil.fs.dirs.CacheDir}/${name}`;
   await ReactNativeBlobUtil.fs.writeFile(path, toCsv(headers, rows), 'utf8');
 
@@ -38,4 +41,16 @@ export async function shareReplayCsv(
       throw failure;
     }
   }
+}
+
+/**
+ * The same readings as an Excel workbook — the web panel's "Download Excel"
+ * beside its CSV. One sheet, the CSV's columns, speeds and coordinates kept
+ * as numbers so a clerk can total or filter them.
+ */
+export async function shareReplayExcel(
+  vehicles: readonly VehicleTrail[],
+  window: number | string,
+): Promise<void> {
+  await shareXlsx(replayFileBase(window), 'Vehicle tracking', replayTable(vehicles));
 }

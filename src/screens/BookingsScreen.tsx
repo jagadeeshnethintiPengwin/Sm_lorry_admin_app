@@ -1,23 +1,23 @@
 import React, { useCallback, useMemo, useState, useEffect } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import {
-  useFocusEffect,
-  useNavigation,
-  useRoute,
-} from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   AppHeader,
   BlinkDot,
+  Button,
   Content,
   DateFilter,
   ALL_TIME,
@@ -27,9 +27,13 @@ import {
   Icon,
   RouteView,
   Screen,
+  Toast,
 } from '@components/index';
-import { bookingService } from '@services/fleet.service';
+import { RejectBookingSheet } from '@components/bookings/RejectBookingSheet';
 import type { AdminBooking } from '@services/fleet.service';
+import { bookingsOpsService } from '@services/bookings.service';
+import { shareCsv } from '@services/shareTable';
+import { useServerPages } from '@hooks/useServerPages';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -37,16 +41,31 @@ import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import type { RootStackParamList, TabParamList } from '@navigation/types';
 import { distanceOf, formatPlanned, type DistanceSource } from '@utils/distance';
+import {
+  BOOKING_TABS,
+  bookingTabCounts,
+  bookingTabOf,
+  type BookingTab,
+} from '@utils/listPaging';
+import { bookingsTable, exportFileBase } from '@utils/listExports';
+
+/** How many bookings one read brings — the API allows up to 100. */
+const PAGE_SIZE = 20;
+
+/** How long typing rests before the search goes to the server. */
+const SEARCH_SETTLE_MS = 400;
 
 /**
  * Screen 16 — Bookings List.
  *
- *   Pending / Approved / Rejected tabs, each with a count bubble ·
+ *   search · All / Pending / Approved / Completed / Cancelled / Rejected tabs,
+ *   each with the server's count ·
  *   pending cards on a `linear-gradient(180deg,#fffdf7,#fff 60%)` wash with a
  *   gold border, PENDING pill, customer row, route rail, dashed meta strip,
- *   and — on the first card — Reject / Review & Assign actions
+ *   and — on the newest pending card — Reject (asked, with a reason) /
+ *   Review & Assign · Load more
  */
-type Tab = 'pending' | 'approved' | 'completed' | 'cancelled' | 'rejected';
+type Tab = Exclude<BookingTab, 'all'>;
 
 type BookingRow = {
   id: string;
@@ -64,32 +83,6 @@ type BookingRow = {
   status: Tab;
   /** Only the newest pending booking carries the inline actions. */
   actions?: boolean;
-};
-
-/** Counts come from the rows now, so a tab is just its key and label. */
-const TABS: Array<[Tab, string]> = [
-  ['pending', 'Pending'],
-  ['approved', 'Approved'],
-  ['completed', 'Completed'],
-  ['cancelled', 'Cancelled'],
-  ['rejected', 'Rejected'],
-];
-
-/**
- * The tab a booking belongs to, from the status the API sends.
- *
- * All five `BookingStatus` values are here on purpose, each on its own tab —
- * Pending / Approved / Completed / Cancelled / Rejected — matching the web
- * panel's booking board. Anything not listed is not guessed at: an unrecognised
- * status is dropped rather than falling into Pending, which would have put
- * completed bookings in the owner's approval queue.
- */
-const TAB_FOR: Record<string, Tab | undefined> = {
-  PENDING: 'pending',
-  APPROVED: 'approved',
-  COMPLETED: 'completed',
-  REJECTED: 'rejected',
-  CANCELLED: 'cancelled',
 };
 
 /** The tile accent cycles, so a list of rows is scannable. */
@@ -186,7 +179,7 @@ export const BookingsScreen: React.FC = () => {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<TabParamList, 'Bookings'>>();
 
-  const [tab, setTab] = useState<Tab>('pending');
+  const [tab, setTab] = useState<BookingTab>('pending');
 
   /*
    * Arriving with a bucket named shows that bucket.
@@ -202,133 +195,148 @@ export const BookingsScreen: React.FC = () => {
     }
   }, [requestedTab]);
   const [range, setRange] = useState<DateRange>(ALL_TIME);
-  const [bookings, setBookings] = useState<AdminBooking[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), SEARCH_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
 
-  /**
-   * Every booking, once, then split into tabs here.
+  /*
+   * A page at a time, filtered by the server.
    *
-   * The API can filter by status, but the tab counts have to be right whichever
-   * tab is showing — fetching per tab would leave the other two counts guessing,
-   * which is how the hardcoded 7/12/3 came to disagree with the rows underneath
-   * them.
+   * This read the newest hundred bookings and counted its tab badges from
+   * them — so past a hundred in the window the counts were simply wrong, and
+   * anything older could not be found. The badges now come from the API's
+   * `meta.counts` (every booking, by status) and the rows from the tab asked
+   * for, as on the web panel.
    */
-  const load = useCallback(async () => {
-    setFailure(null);
-    try {
-      setBookings(
-        await bookingService.list({ limit: 100, ...dateRangeParams(range) }),
-      );
-    } catch (error) {
-      setFailure((error as Error).message || 'Could not load bookings.');
-    } finally {
-      setLoading(false);
-    }
-  }, [range]);
-
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
+  const status = BOOKING_TABS.find(t => t.key === tab)?.status ?? null;
+  const list = useServerPages<AdminBooking>(
+    page =>
+      bookingsOpsService.page({
+        page,
+        limit: PAGE_SIZE,
+        status,
+        search,
+        ...dateRangeParams(range),
+      }),
+    [status, search, range.from, range.to],
   );
+  const counts = bookingTabCounts(list.counts);
 
   const rows = useMemo(() => {
-    // Paired with its tab up front, so a status the app does not recognise is
-    // left out rather than landed in whichever bucket happened to be default.
-    const known = bookings
-      .map(booking => ({ booking, tab: TAB_FOR[String(booking.status)] }))
-      .filter((entry): entry is { booking: AdminBooking; tab: Tab } =>
-        Boolean(entry.tab),
-      );
-
+    // Inline actions on the newest pending booking, as the design has it.
     const newestPendingId =
-      known.find(entry => entry.tab === 'pending')?.booking.id ?? null;
+      list.items.find(b => String(b.status).toUpperCase() === 'PENDING')?.id ??
+      null;
+    return list.items
+      .map(booking => ({ booking, tab: bookingTabOf(booking.status) }))
+      .filter(
+        (entry): entry is { booking: AdminBooking; tab: Exclude<BookingTab, 'all'> } =>
+          entry.tab !== null && entry.tab !== 'all',
+      )
+      .map((entry, index) =>
+        toRow(entry.booking, index, newestPendingId, entry.tab),
+      );
+  }, [list.items]);
 
-    return known.map((entry, index) =>
-      toRow(entry.booking, index, newestPendingId, entry.tab),
-    );
-  }, [bookings]);
-
-  const counts = useMemo(
-    () => ({
-      pending: rows.filter(r => r.status === 'pending').length,
-      approved: rows.filter(r => r.status === 'approved').length,
-      completed: rows.filter(r => r.status === 'completed').length,
-      cancelled: rows.filter(r => r.status === 'cancelled').length,
-      rejected: rows.filter(r => r.status === 'rejected').length,
-    }),
-    [rows],
-  );
-
-  const visible = useMemo(
-    () => rows.filter(booking => booking.status === tab),
-    [rows, tab],
-  );
-
-  /**
-   * Rejects a booking, then re-reads so the tabs and counts follow.
-   *
-   * Reject only: approving takes a vehicle and a driver, which is a choice
-   * this row cannot make. The branch that called `approve(id)` with no body
-   * was unreachable — nothing wired a button to it — but it could only ever
-   * have returned `400 vehicleId must be a string`, so it is gone rather than
-   * left for the next person to connect. Approval goes through Review &
-   * Assign, which is where the vehicle and driver are chosen.
+  /*
+   * Rejecting asks first, with the reason the customer is sent — it used to
+   * fire on one tap, with a stock sentence, and could not be undone.
    */
-  const rejectBooking = useCallback(
-    (id: string) => async () => {
-      setBusyId(id);
-      setFailure(null);
-      try {
-        await bookingService.reject(id, 'Rejected from the panel');
-        await load();
-        setTab('rejected');
-      } catch (error) {
-        setFailure(
-          (error as Error).message || 'Could not reject the booking.',
-        );
-      } finally {
-        setBusyId(null);
-      }
-    },
-    [load],
-  );
+  const [rejecting, setRejecting] = useState<BookingRow | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const hideNotice = useCallback(() => setNotice(null), []);
+  const refresh = list.refresh;
+  const onRejected = useCallback(() => {
+    const ref = rejecting?.reference ?? 'The booking';
+    setRejecting(null);
+    setNotice(`${ref} rejected — the customer has been told why.`);
+    refresh();
+  }, [rejecting, refresh]);
 
   const review = useCallback(
     (id: string) => navigation.navigate('BookingReview', { bookingId: id }),
     [navigation],
   );
 
+  const [exporting, setExporting] = useState(false);
+  const exportList = useCallback(async () => {
+    setExporting(true);
+    try {
+      await shareCsv(exportFileBase('bookings'), bookingsTable(list.items));
+    } catch (failure) {
+      Alert.alert(
+        'Could not export',
+        failure instanceof Error ? failure.message : 'Try again.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [list.items]);
+
+  const tabLabel = BOOKING_TABS.find(t => t.key === tab)?.label ?? 'All';
+
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title="Bookings"
-        subtitle={`${counts.pending} pending · ${rows.length} total`}
+        subtitle={`${counts.pending} pending · ${counts.all} total`}
         showBack
         onBackPress={navigation.goBack}
+        rightIcon="plus"
+        onRightPress={() => navigation.navigate('NewBooking')}
+        rightAccessibilityLabel="New booking"
       />
+
+      <View style={styles.searchWrap}>
+        <View style={styles.search}>
+          <Icon name="search" size={16} color={palette.slate400} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Booking ID or customer…"
+            placeholderTextColor={palette.slate400}
+            style={styles.searchInput}
+            accessibilityLabel="Search bookings by booking ID or customer"
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+          {query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Clear the search"
+            >
+              <Icon name="x" size={14} color={palette.slate400} />
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
 
       {/* Status tabs */}
       <View style={styles.tabs}>
-        {TABS.map(([key, label], index) => {
-          const count = counts[key];
-          const on = tab === key;
+        {BOOKING_TABS.map((t, index) => {
+          const count = counts[t.key];
+          const on = tab === t.key;
           return (
             <Pressable
-              key={key}
-              onPress={() => setTab(key)}
+              key={t.key}
+              onPress={() => setTab(t.key)}
               accessibilityRole="tab"
               accessibilityState={{ selected: on }}
-              accessibilityLabel={`${label}, ${count}`}
+              accessibilityLabel={`${t.label}, ${count}`}
               style={[
                 styles.tab,
-                index < TABS.length - 1 && styles.tabGap,
+                index < BOOKING_TABS.length - 1 && styles.tabGap,
                 on && styles.tabOn,
               ]}
             >
-              <Text style={on ? styles.tabTextOn : styles.tabText}>{label}</Text>
+              <Text style={on ? styles.tabTextOn : styles.tabText} numberOfLines={1}>
+                {t.label}
+              </Text>
               <View style={on ? styles.countOn : styles.count}>
                 <Text style={on ? styles.countTextOn : styles.countText}>
                   {count}
@@ -341,143 +349,271 @@ export const BookingsScreen: React.FC = () => {
 
       <DateFilter range={range} onChange={setRange} label="Booked" />
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
+      <Content
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom
+        refreshControl={
+          <RefreshControl
+            refreshing={list.refreshing}
+            onRefresh={list.refresh}
+            tintColor={palette.navy}
+          />
+        }
+      >
+        <View style={styles.listHead}>
+          <Text style={styles.listTitle}>
+            {tabLabel} · {list.total} {list.total === 1 ? 'booking' : 'bookings'}
+          </Text>
+          <Pressable
+            onPress={exportList}
+            disabled={exporting || rows.length === 0}
+            accessibilityRole="button"
+            accessibilityLabel="Export the bookings shown as a CSV file"
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.exportChip,
+              (exporting || rows.length === 0) && styles.dim,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Icon name="download" size={11} color={palette.navy} />
+            <Text style={styles.exportText}>
+              {exporting ? 'Preparing…' : 'Export CSV'}
+            </Text>
+          </Pressable>
+        </View>
+
         {/*
           * A failed fetch and an empty tab used to look identical, because both
           * were impossible — the list was a constant. Now that it is real, they
           * need telling apart.
           */}
-        {failure ? (
-          <Pressable onPress={load} accessibilityRole="button" style={styles.state}>
+        {list.error && !rows.length ? (
+          <Pressable onPress={list.refresh} accessibilityRole="button" style={styles.state}>
             <Icon name="alert-circle" size={16} color={palette.red} />
             <Text style={styles.stateTitle}>Could not load bookings</Text>
-            <Text style={styles.stateBody}>{failure}</Text>
+            <Text style={styles.stateBody}>{list.error}</Text>
             <Text style={styles.stateAction}>Tap to try again</Text>
           </Pressable>
-        ) : loading && !rows.length ? (
+        ) : list.loading && !rows.length ? (
           <View style={styles.state}>
             <ActivityIndicator color={palette.navy} />
             <Text style={styles.stateBody}>Loading bookings…</Text>
           </View>
-        ) : !visible.length ? (
+        ) : !rows.length ? (
           <View style={styles.state}>
             <Icon name="clipboard-list" size={18} color={palette.slate400} />
-            <Text style={styles.stateTitle}>Nothing {tab}</Text>
+            <Text style={styles.stateTitle}>
+              {search ? 'No match' : tab === 'all' ? 'No bookings' : `Nothing ${tab}`}
+            </Text>
             <Text style={styles.stateBody}>
-              {tab === 'pending'
-                ? 'New bookings from customers land here for approval.'
-                : `Bookings you have ${tab} will be listed here.`}
+              {search
+                ? 'No booking ID or customer matches that search.'
+                : tab === 'pending'
+                  ? 'New bookings from customers land here for approval.'
+                  : tab === 'all'
+                    ? 'Bookings in this date range will be listed here.'
+                    : `Bookings you have ${tab} will be listed here.`}
             </Text>
           </View>
         ) : null}
 
-        {visible.map(booking => (
-          <Pressable
-            key={booking.id}
-            onPress={() => review(booking.id)}
-            accessibilityRole="button"
-            accessibilityLabel={`${booking.reference}, ${booking.customer}${
-              booking.forCompany ? `, for ${booking.forCompany}` : ''
-            }`}
-            style={({ pressed }) => [pressed && styles.pressed]}
-          >
-            <LinearGradient
-              colors={['#fffdf7', palette.white]}
-              locations={[0, 0.6]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 0, y: 1 }}
-              style={styles.card}
+        {rows.map(booking => {
+          const pill = STATUS_PILL[booking.status];
+          return (
+            <Pressable
+              key={booking.id}
+              onPress={() => review(booking.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`${booking.reference}, ${booking.customer}${
+                booking.forCompany ? `, for ${booking.forCompany}` : ''
+              }, ${booking.status}`}
+              style={({ pressed }) => [pressed && styles.pressed]}
             >
-              <View style={styles.head}>
-                <Text style={styles.reference}>{booking.reference}</Text>
-                <View style={styles.pill}>
-                  <BlinkDot color={palette.gold} size={4} />
-                  <Text style={styles.pillText}>
-                    {booking.status.toUpperCase()}
+              <LinearGradient
+                colors={['#fffdf7', palette.white]}
+                locations={[0, 0.6]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 0, y: 1 }}
+                style={styles.card}
+              >
+                <View style={styles.head}>
+                  <Text style={styles.reference}>{booking.reference}</Text>
+                  <View style={[styles.pill, { backgroundColor: pill.bg }]}>
+                    {booking.status === 'pending' ? (
+                      <BlinkDot color={palette.gold} size={4} />
+                    ) : null}
+                    <Text style={[styles.pillText, { color: pill.text }]}>
+                      {booking.status.toUpperCase()}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.customerRow}>
+                  <View style={[styles.tile, { backgroundColor: booking.tileBg }]}>
+                    <Text style={[styles.tileText, { color: booking.tileColor }]}>
+                      {booking.initials}
+                    </Text>
+                  </View>
+                  <Text style={styles.customer}>
+                    {booking.customer}
+                    {booking.forCompany ? (
+                      <Text style={styles.forCompany}>
+                        {` · for ${booking.forCompany}`}
+                      </Text>
+                    ) : null}
                   </Text>
                 </View>
-              </View>
 
-              <View style={styles.customerRow}>
-                <View style={[styles.tile, { backgroundColor: booking.tileBg }]}>
-                  <Text style={[styles.tileText, { color: booking.tileColor }]}>
-                    {booking.initials}
-                  </Text>
+                <RouteView
+                  pickup={booking.pickup}
+                  drop={booking.drop}
+                  pickupLabel="Pickup"
+                  dropLabel="Drop"
+                  style={styles.route}
+                />
+
+                <View style={styles.metaStrip}>
+                  <Text style={[styles.meta, styles.metaLead]}>{booking.meta}</Text>
+                  <Text style={styles.meta}>{booking.age}</Text>
                 </View>
-                <Text style={styles.customer}>
-                  {booking.customer}
-                  {booking.forCompany ? (
-                    <Text style={styles.forCompany}>
-                      {` · for ${booking.forCompany}`}
-                    </Text>
-                  ) : null}
-                </Text>
-              </View>
 
-              <RouteView
-                pickup={booking.pickup}
-                drop={booking.drop}
-                pickupLabel="Pickup"
-                dropLabel="Drop"
-                style={styles.route}
-              />
-
-              <View style={styles.metaStrip}>
-                <Text style={[styles.meta, styles.metaLead]}>{booking.meta}</Text>
-                <Text style={styles.meta}>{booking.age}</Text>
-              </View>
-
-              {booking.actions ? (
-                <View style={styles.actions}>
-                  {/* Reject had no `onPress` at all — it looked like a control
-                      and did nothing. It now calls the API and re-reads, so
-                      the row moves to the Rejected tab. */}
-                  <Pressable
-                    onPress={rejectBooking(booking.id)}
-                    disabled={busyId === booking.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Reject ${booking.reference}`}
-                    style={({ pressed }) => [
-                      styles.reject,
-                      (pressed || busyId === booking.id) && styles.pressed,
-                    ]}
-                  >
-                    <Icon name="x" size={12} color={palette.red} />
-                    <Text style={styles.rejectText}>
-                      {busyId === booking.id ? 'Working…' : 'Reject'}
-                    </Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => review(booking.id)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Review and assign ${booking.reference}`}
-                    style={({ pressed }) => [
-                      styles.reviewWrap,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <LinearGradient
-                      colors={[palette.gold, palette.goldDark]}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 1 }}
-                      style={styles.review}
+                {booking.actions ? (
+                  <View style={styles.actions}>
+                    {/* Asks first, with the reason the customer is sent. */}
+                    <Pressable
+                      onPress={() => setRejecting(booking)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Reject ${booking.reference}`}
+                      style={({ pressed }) => [styles.reject, pressed && styles.pressed]}
                     >
-                      <Icon name="check" size={12} color={palette.navy} />
-                      <Text style={styles.reviewText}>Review &amp; Assign</Text>
-                    </LinearGradient>
-                  </Pressable>
-                </View>
-              ) : null}
-            </LinearGradient>
-          </Pressable>
-        ))}
+                      <Icon name="x" size={12} color={palette.red} />
+                      <Text style={styles.rejectText}>Reject</Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => review(booking.id)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Review and assign ${booking.reference}`}
+                      style={({ pressed }) => [
+                        styles.reviewWrap,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <LinearGradient
+                        colors={[palette.gold, palette.goldDark]}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.review}
+                      >
+                        <Icon name="check" size={12} color={palette.navy} />
+                        <Text style={styles.reviewText}>Review &amp; Assign</Text>
+                      </LinearGradient>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </LinearGradient>
+            </Pressable>
+          );
+        })}
+
+        {list.hasMore && rows.length ? (
+          <Button
+            label={
+              list.loadingMore
+                ? 'Loading…'
+                : `Load more · ${rows.length} of ${list.total}`
+            }
+            variant="outline"
+            icon="chevron-down"
+            iconSize={13}
+            padding={10}
+            fontSize={11}
+            gap={6}
+            borderColor={palette.border}
+            loading={list.loadingMore}
+            disabled={list.loadingMore}
+            onPress={list.loadMore}
+          />
+        ) : null}
+        {list.error && rows.length ? (
+          <Text style={styles.moreError}>{list.error}</Text>
+        ) : null}
       </Content>
+
+      <Toast message={notice} onHide={hideNotice} />
+
+      <RejectBookingSheet
+        visible={rejecting !== null}
+        bookingId={rejecting?.id ?? null}
+        reference={rejecting?.reference}
+        customerName={rejecting?.customer}
+        onClose={() => setRejecting(null)}
+        onRejected={onRejected}
+      />
     </Screen>
   );
 };
 
+/** The status pill's colours, per tab a booking sits in. */
+const STATUS_PILL: Record<Exclude<BookingTab, 'all'>, { bg: string; text: string }> = {
+  pending: { bg: palette.goldSoft, text: palette.goldText },
+  approved: { bg: palette.navyTint, text: palette.navy },
+  completed: { bg: 'rgba(22,163,74,0.14)', text: palette.green },
+  cancelled: { bg: palette.gray200, text: palette.slate700 },
+  rejected: { bg: palette.redTint, text: palette.redDark },
+};
+
 const styles = StyleSheet.create({
+  searchWrap: {
+    paddingVertical: s(10),
+    paddingHorizontal: s(12),
+    backgroundColor: palette.white,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.border,
+  },
+  search: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(9),
+    paddingHorizontal: s(11),
+    backgroundColor: palette.screenBg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+    borderRadius: radius.lg,
+  },
+  searchInput: {
+    flex: 1,
+    padding: 0,
+    marginLeft: s(8),
+    marginRight: s(6),
+    ...font(11, '600', { color: palette.navy }),
+  },
+  listHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: s(8),
+  },
+  listTitle: font(10, '800', { color: palette.navy }),
+  exportChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(4),
+    paddingHorizontal: s(9),
+    borderRadius: radius.full,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+    backgroundColor: palette.white,
+  },
+  exportText: { ...font(9, '800', { color: palette.navy }), marginLeft: s(4) },
+  dim: { opacity: 0.45 },
+  moreError: {
+    ...font(9, '700', { color: palette.red }),
+    textAlign: 'center',
+    marginTop: s(8),
+  },
   // The texts are never first (an icon or spinner leads), so each spaces itself.
   state: { alignItems: 'center', paddingVertical: s(24) },
   stateTitle: { ...font(11, '800', { color: palette.navy }), marginTop: s(6) },
@@ -503,8 +639,8 @@ const styles = StyleSheet.create({
   },
   tabGap: { marginRight: s(2) },
   tabOn: { backgroundColor: palette.navy },
-  tabText: font(9, '700', { color: palette.slate500 }),
-  tabTextOn: font(9, '800', { color: palette.white }),
+  tabText: font(7.5, '700', { color: palette.slate500 }),
+  tabTextOn: font(7.5, '800', { color: palette.white }),
   count: {
     paddingHorizontal: s(5),
     minWidth: s(14),

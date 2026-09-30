@@ -33,10 +33,12 @@ import { driverService } from '@services/fleet.service';
 import { uploadService } from '@services/upload.service';
 import { useDocumentPicker, useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
+import { driverEditChanges } from '@utils/driverEdit';
 import {
   isClean,
   packLicence,
   packMobile,
+  validateEmail,
   validateFutureDate,
   validateLicence,
   validateMobile,
@@ -89,6 +91,7 @@ const readableSize = (bytes: number): string => {
 type DriverForm = {
   name: string;
   mobile: string;
+  email: string;
   dob: string;
   dlNumber: string;
   issueDate: string;
@@ -110,6 +113,22 @@ export const AddDriverScreen: React.FC = () => {
 
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
+  /*
+   * Optional, as on the web panel's forms — and sent only when filled, since
+   * the DTO's `@IsEmail` would refuse an empty string. On an edit it is sent
+   * only when changed: the API cannot blank an email, only replace it.
+   */
+  const [email, setEmail] = useState('');
+  const seededEmail = useRef('');
+  // What the edit form was filled with, so Save sends only what changed —
+  // see `driverEditChanges`.
+  const original = useRef({
+    name: '',
+    mobile: '',
+    licence: '',
+    valid: '',
+    address: '',
+  });
   const [dob, setDob] = useState('');
   const [experience, setExperience] = useState('');
   const [address, setAddress] = useState('');
@@ -201,6 +220,7 @@ export const AddDriverScreen: React.FC = () => {
         const user = (d.user ?? null) as {
           name?: string;
           mobile?: string;
+          email?: string | null;
           photoUrl?: string;
         } | null;
         const documents = (d.documents ?? []) as Array<{
@@ -222,10 +242,16 @@ export const AddDriverScreen: React.FC = () => {
         // prefix is re-added by `packMobile` on save.
         setMobile(prev => prev || packMobile(String(user?.mobile ?? '')));
         setAddress(prev => prev || String(d.address ?? ''));
+        original.current.name = String(user?.name ?? '').trim();
+        original.current.mobile = packMobile(String(user?.mobile ?? ''));
+        original.current.address = String(d.address ?? '').trim();
+        seededEmail.current = String(user?.email ?? '').trim();
+        setEmail(prev => prev || seededEmail.current);
 
         // The licence: the DL document's number, else the driver's own column.
         const licence = String(dlDoc?.number ?? d.licenceNumber ?? '');
         setDlNumber(prev => prev || licence);
+        original.current.licence = packLicence(licence);
         if (dlDoc?.kind) {
           dlKind.current = kindOf(dlDoc);
         }
@@ -237,6 +263,7 @@ export const AddDriverScreen: React.FC = () => {
           toDateInput(dlDoc?.expiresAt);
         if (validDay) {
           setValidTill(prev => prev || validDay);
+          original.current.valid = validDay;
         }
         /*
          * The licence's issue date lives on the DL document (`issuedAt`), the
@@ -395,6 +422,7 @@ export const AddDriverScreen: React.FC = () => {
     const found: Errors<DriverForm> = {
       name: validateName(name),
       mobile: validateMobile(mobile),
+      email: validateEmail(email),
       dob: validatePastDate('date of birth')(dob),
       dlNumber: validateLicence(dlNumber),
       issueDate: licenceDates.issuedAt,
@@ -449,13 +477,21 @@ export const AddDriverScreen: React.FC = () => {
          * licence packed of spaces, the address sent only when filled (an empty
          * string fails the DTO's length rule and would reject a valid driver).
          */
-        await driverService.update(editingId, {
-          name: name.trim(),
-          mobile: packMobile(mobile),
-          licenceNumber: packLicence(dlNumber),
-          licenceValid: validTill,
-          ...(address.trim() ? { address: address.trim() } : {}),
-        });
+        const changes = driverEditChanges(
+          { ...original.current, email: seededEmail.current },
+          {
+            name,
+            mobile: packMobile(mobile),
+            licence: packLicence(dlNumber),
+            valid: validTill,
+            address,
+            email,
+          },
+        );
+        // Nothing on the driver record changed — the papers below may have.
+        if (Object.keys(changes).length > 0) {
+          await driverService.update(editingId, changes);
+        }
 
         /*
          * A KYC number is re-filed only when it actually changed from what was
@@ -551,6 +587,7 @@ export const AddDriverScreen: React.FC = () => {
          */
         ...(photo ? { photoUrl: photo.url } : {}),
         ...(address.trim() ? { address: address.trim() } : {}),
+        ...(email.trim() ? { email: email.trim() } : {}),
       });
 
       /*
@@ -623,6 +660,7 @@ export const AddDriverScreen: React.FC = () => {
     docs,
     dob,
     editingId,
+    email,
     issueDate,
     mobile,
     name,
@@ -746,6 +784,20 @@ export const AddDriverScreen: React.FC = () => {
           </View>
           {/* The box is a compound row, so its reason sits outside it. */}
           <FieldError>{errors.mobile}</FieldError>
+
+          <Input
+            label="Email"
+            labelNote="(optional)"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="name@example.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            marginBottom={10}
+            containerStyle={styles.emailField}
+            error={errors.email}
+          />
 
           <View style={styles.row}>
             <View style={[styles.col, styles.colGap]}>
@@ -1085,6 +1137,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     marginBottom: s(10),
   },
+  emailField: { marginTop: s(10) },
   prefixInvalid: {
     borderColor: palette.red,
     // The reason sits below this row rather than inside it, so the gap that

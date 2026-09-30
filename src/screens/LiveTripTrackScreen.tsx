@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   BackHandler,
   Linking,
   Pressable,
@@ -39,6 +40,9 @@ import type { RootStackParamList } from '@navigation/types';
 import { tripService, type Halt, type LiveTrip } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 import { useRouteSplit } from '@hooks/useTripRoute';
+import { RouteWatchCard } from '@components/trips/TripWatch';
+import { tripOpsService } from '@services/tripOps.service';
+import { deviationOf, deviationState } from '@utils/tripAlerts';
 import {
   GREEN_TEXT,
   PILL_STYLE,
@@ -283,6 +287,34 @@ export const LiveTripTrackScreen: React.FC = () => {
       : null;
   const ignition = typeof boardRow?.ignition === 'boolean' ? boardRow.ignition : null;
   const separation = running ? (boardRow?.separation ?? null) : null;
+
+  /*
+   * The route watch, from the same tracking read — said here only when it
+   * matters (off the road, or a detour allowed), with the switch that lets
+   * the driver carry on without the alarms.
+   */
+  const deviation = running ? deviationOf(tracking) : null;
+  const routeWatchShown =
+    deviation !== null && deviation.hasRoute && deviationState(deviation) !== 'on';
+  const [routeBusy, setRouteBusy] = useState(false);
+  const refetchLiveRead = live.refetch;
+  const setDetour = useCallback(
+    async (allowed: boolean) => {
+      setRouteBusy(true);
+      try {
+        await tripOpsService.setDeviation(tripId, allowed);
+        refetchLiveRead();
+      } catch (failure) {
+        Alert.alert(
+          'Could not change the route permission',
+          failure instanceof Error ? failure.message : 'Try again.',
+        );
+      } finally {
+        setRouteBusy(false);
+      }
+    },
+    [tripId, refetchLiveRead],
+  );
   const area = useAreaName(current ? { lat: current.latitude, lng: current.longitude } : null);
 
   /* ---------------------------------------------------------- the map */
@@ -381,6 +413,17 @@ export const LiveTripTrackScreen: React.FC = () => {
     [topBottom, layout.peek],
   );
 
+  /* The whole trip so far, played back — once there is a road behind it. */
+  const canReplay = Boolean(record?.startedAt) || status === 'IN_TRANSIT' || status === 'DELIVERED';
+  const openReplay = useCallback(
+    () =>
+      navigation.navigate('TripReplay', {
+        tripId: String(record?.id ?? tripId),
+        reference: reference !== '—' ? reference : undefined,
+      }),
+    [navigation, tripId, record?.id, reference],
+  );
+
   const [mapType, setMapType] = useState<'standard' | 'hybrid'>('standard');
   const [traffic, setTraffic] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -429,6 +472,17 @@ export const LiveTripTrackScreen: React.FC = () => {
       active: traffic,
       onPress: () => setTraffic(on => !on),
     },
+    // Straight to the replay, without opening the sheet.
+    ...(canReplay
+      ? [
+          {
+            key: 'replay',
+            icon: 'history' as const,
+            label: 'Replay the whole trip',
+            onPress: openReplay,
+          },
+        ]
+      : []),
   ];
   const controlsTop = topBottom + SPACING;
   const controlsBottom = windowHeight - layout[snap] - SPACING;
@@ -619,6 +673,17 @@ export const LiveTripTrackScreen: React.FC = () => {
                 style={styles.actionSpacer}
               />
             </View>
+            {/* Its own row: a fourth button beside the three would clip every label. */}
+            {canReplay ? (
+              <View style={styles.actions}>
+                <CardAction
+                  icon="play"
+                  label="Replay the whole trip"
+                  variant="navy"
+                  onPress={openReplay}
+                />
+              </View>
+            ) : null}
 
             {/*
               Handed over: the lorry is done and tracking has stopped. The trip
@@ -639,6 +704,17 @@ export const LiveTripTrackScreen: React.FC = () => {
 
             {separation ? (
               <SeparationBanner separation={separation} detailed style={styles.block} />
+            ) : null}
+
+            {routeWatchShown && deviation ? (
+              <View style={styles.block}>
+                <RouteWatchCard
+                  deviation={deviation}
+                  editable
+                  busy={routeBusy}
+                  onChange={setDetour}
+                />
+              </View>
             ) : null}
 
             {!routeSplit && (!pickup || !drop) ? (

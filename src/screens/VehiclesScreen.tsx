@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -17,7 +17,10 @@ import {
   ListState,
   PaperList,
   Screen,
+  Select,
 } from '@components/index';
+import { FilterChips } from '@components/fleet/FilterChips';
+import { LoadMoreFooter } from '@components/fleet/LoadMoreFooter';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -27,41 +30,52 @@ import type { RootStackParamList } from '@navigation/types';
 import { vehicleService } from '@services/fleet.service';
 import type { AdminVehicle } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { useDebounced } from '@hooks/useDebounced';
+import { useListExport } from '@hooks/useListExport';
+import { usePagedList } from '@hooks/usePagedList';
 import { vehiclePapers, type KeyPaper } from '@utils/fleetPapers';
+import {
+  VEHICLE_DOC_FILTERS,
+  VEHICLE_TABS,
+  listParams,
+  vehicleSearchTerm,
+  type VehicleStatus,
+} from '@utils/fleetLists';
+import { fetchAllPages, nearBottom, showingLine } from '@utils/paging';
+import { vehicleExportTable } from '@utils/fleetExport';
 
 /**
  * Screen 6 — Vehicles List.
  *
- *   search bar (magnifier + QR) · In Trip / Available segmented control ·
- *   vehicle cards: gold or navy left rail, truck tile, registration +
- *   status pill, model line, driver chip or "No driver assigned", and the
- *   RC / INS / FIT / PUC papers — each with its Issued · Valid till dates
+ *   search · All / In Trip / Available / Maintenance chips with the fleet's own
+ *   counts · type and papers filters · the "added" window · vehicle cards: a
+ *   gold or navy rail, truck tile, plate + status pill, the type · capacity ·
+ *   make and model line, driver chip or "No driver assigned", and the RC / INS
+ *   / FIT / PUC papers with their dates · the next page as the list nears its
+ *   end · Export (header) and Add (FAB)
+ *
+ * Every filter goes to the server — `status`, `type`, `documents`, `search`,
+ * `from`/`to` are all on `GET vehicles` — and the list is read a page at a
+ * time. It used to be one read of 100 lorries sorted out on the phone: the
+ * 101st never appeared, and a lorry in the workshop hid under "Available"
+ * because two tabs could not show three states.
  */
 
 type VehicleRow = {
   id: string;
   registration: string;
   model: string;
-  status: 'in_trip' | 'available';
+  status: VehicleStatus;
   statusLabel: string;
-  pill: 'navy' | 'gold';
-  rail?: 'gold' | 'navy';
   tileBg: string;
   tileColor: string;
+  rail: string;
   driver?: { initials: string; name: string };
-  note?: { text: string; tone: 'red' | 'navy' };
   /** RC, INS, FIT and PUC with their dates, coloured by validity today. */
   papers: KeyPaper[];
 };
 
-/**
- * A fleet row as the API sends it, turned into the row this screen draws.
- *
- * The screen used to hold sixty lines of literal lorries, so the panel showed
- * the same forty-two vehicles on every device and the header said "42 total"
- * while the dashboard beside it read the real ten. Everything below is derived
- * from the record rather than written down.
- */
+const PAGE = 30;
 
 /** `AP31XX1234` is stored unspaced; plates are read in groups. */
 const spacePlate = (plate: string): string =>
@@ -77,189 +91,216 @@ const initialsOf = (name: string): string =>
     .map(part => part[0]?.toUpperCase() ?? '')
     .join('');
 
-function toRow(vehicle: AdminVehicle, now: Date): VehicleRow {
-  const status = String(vehicle.status ?? '').toUpperCase();
-  const inTrip = status === 'IN_TRIP';
-  const maintenance = status === 'MAINTENANCE';
+const STATUS_LOOK: Record<VehicleStatus, { label: string; bg: string; fg: string; rail: string }> = {
+  IN_TRIP: { label: 'IN TRIP', bg: palette.navyTint, fg: palette.navy, rail: palette.gold },
+  AVAILABLE: { label: 'AVAILABLE', bg: palette.goldSoft, fg: palette.goldText, rail: palette.navy },
+  MAINTENANCE: { label: 'MAINTENANCE', bg: palette.redTint, fg: palette.red, rail: palette.red },
+};
 
+function toRow(vehicle: AdminVehicle, now: Date): VehicleRow {
+  const raw = String(vehicle.status ?? '').toUpperCase();
+  const status: VehicleStatus =
+    raw === 'IN_TRIP' || raw === 'MAINTENANCE' ? raw : 'AVAILABLE';
+  const look = STATUS_LOOK[status];
   const driverName =
     ((vehicle.driver as { user?: { name?: string } } | null)?.user?.name) ?? '';
 
   return {
     id: String(vehicle.id),
     registration: spacePlate(String(vehicle.registration ?? '')),
-    // "14 Ft Truck · Tata LPT 1109" — the line under the plate.
-    model: [vehicle.type, [vehicle.make, vehicle.model].filter(Boolean).join(' ')]
+    // "14 Ft Truck · 7 Ton · Tata LPT 1109 · 2022" — the line under the plate.
+    model: [
+      vehicle.type,
+      vehicle.capacity,
+      [vehicle.make, vehicle.model].filter(Boolean).join(' '),
+      vehicle.year,
+    ]
       .filter(Boolean)
       .join(' · '),
-    // Maintenance trucks sit under Available rather than vanishing: two tabs
-    // cannot hide a third state without losing lorries off the screen.
-    status: inTrip ? 'in_trip' : 'available',
-    statusLabel: inTrip ? 'IN TRIP' : maintenance ? 'MAINTENANCE' : 'AVAILABLE',
-    pill: inTrip ? 'navy' : 'gold',
-    rail: inTrip ? 'gold' : 'navy',
-    tileBg: inTrip ? palette.goldTint : palette.navyTint,
-    tileColor: inTrip ? palette.gold : palette.navy,
-    driver: driverName
-      ? { initials: initialsOf(driverName), name: driverName }
-      : undefined,
-    note: driverName ? undefined : { text: 'No driver assigned', tone: 'red' },
+    status,
+    statusLabel: look.label,
+    tileBg: status === 'IN_TRIP' ? palette.goldTint : status === 'MAINTENANCE' ? palette.redTint : palette.navyTint,
+    tileColor: status === 'IN_TRIP' ? palette.gold : status === 'MAINTENANCE' ? palette.red : palette.navy,
+    rail: look.rail,
+    driver: driverName ? { initials: initialsOf(driverName), name: driverName } : undefined,
     /*
-     * The four papers a truck runs on, with their dates — not a chip per
-     * stored `health`. That value is written when a paper is saved and never
-     * recomputed, so a policy filed as VALID last year stayed navy here long
-     * after it lapsed. The colour now comes from the expiry, today; photos and
-     * card backs carry no dates and are left to the vehicle's own screen.
+     * The four papers a truck runs on, with their dates — coloured from the
+     * expiry today, not the `health` stamped when the paper was saved.
      */
     papers: vehiclePapers(vehicle, now),
   };
 }
 
 export const VehiclesScreen: React.FC = () => {
-  const navigation =
-    useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-
-  const addVehicle = useCallback(
-    () => navigation.navigate('AddVehicle'),
-    [navigation],
-  );
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<'in_trip' | 'available'>('in_trip');
+  const search = useDebounced(query.trim());
+  const [tab, setTab] = useState<'all' | VehicleStatus>('all');
+  const [type, setType] = useState('all');
+  const [papers, setPapers] = useState('all');
   const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   /*
-   * The whole fleet in one read, filtered here.
-   *
-   * The API can filter by status and search on its own, but doing it there
-   * would refetch on every keystroke and still leave the tab badges needing a
-   * second request for the counts. A fleet is tens of lorries, not thousands.
+   * The catalogue the type filter offers — the same list the web panel's
+   * filter reads. The roster filters `type` by exact match, and these are the
+   * names the Add Vehicle form stores.
    */
-  const { data, loading, error, refetch } = useApi(
-    () => vehicleService.page({ limit: 100, ...dateRangeParams(range) }),
-    [range.from, range.to],
+  const types = useApi(() => vehicleService.types(), []);
+  const typeOptions = useMemo(
+    () => [
+      { label: 'All types', value: 'all' },
+      ...(types.data ?? []).map(t => ({ label: t.name, value: t.name })),
+    ],
+    [types.data],
+  );
+
+  const filters = useMemo(
+    () => ({
+      status: tab,
+      type,
+      documents: papers,
+      search: vehicleSearchTerm(search),
+      ...dateRangeParams(range),
+    }),
+    [tab, type, papers, search, range],
+  );
+
+  const list = usePagedList<AdminVehicle>(
+    (page, limit) => vehicleService.page(listParams(page, limit, filters)),
+    [filters],
+    PAGE,
   );
 
   const rows = useMemo(() => {
     const now = new Date();
-    return (data?.items ?? []).map(vehicle => toRow(vehicle, now));
-  }, [data]);
-
-  const visible = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return rows.filter(vehicle => {
-      const matchesTab = vehicle.status === tab;
-      if (!term) {
-        return matchesTab;
-      }
-      return (
-        matchesTab &&
-        (vehicle.registration.toLowerCase().includes(term) ||
-          vehicle.model.toLowerCase().includes(term))
-      );
-    });
-  }, [query, rows, tab]);
+    return list.items.map(vehicle => toRow(vehicle, now));
+  }, [list.items]);
 
   /*
-   * Counts come from the API's own tally, which covers the whole fleet — not
-   * from `rows.length`, which would only ever count the page just fetched.
+   * The chips count the whole fleet — the server's own tally, sent with every
+   * page — not the rows on screen, which would only ever count the page.
    */
-  const counts = data?.meta?.counts;
-  const total = data?.meta?.total ?? rows.length;
-  const inTripCount = counts?.inTrip ?? rows.filter(r => r.status === 'in_trip').length;
-  const availableCount =
-    (counts?.available ?? 0) + (counts?.maintenance ?? 0) ||
-    rows.filter(r => r.status === 'available').length;
+  const counts = (list.meta?.counts ?? {}) as Record<string, number>;
+  const total = Number(list.meta?.total ?? rows.length);
+  const chips = VEHICLE_TABS.map(t => ({
+    key: t.key,
+    label: t.label,
+    count: Number(counts[t.countKey] ?? 0),
+  }));
+
+  const exporter = useListExport({
+    title: 'Vehicles',
+    fileBase: 'SMT-vehicles',
+    buildTable: async () =>
+      vehicleExportTable(
+        await fetchAllPages((page, limit) => vehicleService.page(listParams(page, limit, filters))),
+      ),
+  });
 
   const openVehicle = useCallback(
     (id: string) => navigation.navigate('VehicleDetails', { vehicleId: id }),
     [navigation],
   );
+  const addVehicle = useCallback(() => navigation.navigate('AddVehicle'), [navigation]);
+
+  const narrowed = Boolean(search) || type !== 'all' || papers !== 'all' || range.preset !== 'all';
 
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title="Vehicles"
-        subtitle={`${total} total · ${inTripCount} in trip`}
+        subtitle={
+          exporter.busy
+            ? 'Preparing export…'
+            : `${counts.all ?? total} total · ${counts.inTrip ?? 0} in trip`
+        }
         showBack
         onBackPress={navigation.goBack}
+        rightIcon="download"
+        rightAccessibilityLabel="Export vehicles"
+        onRightPress={exporter.start}
       />
 
-      {/* Search */}
+      {/* Search — plate, make or model, matched by the server. */}
       <View style={styles.searchWrap}>
         <View style={styles.search}>
           <Icon name="search" size={16} color={palette.slate400} />
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search reg number, type..."
+            placeholder="Search reg number, make, model..."
             placeholderTextColor={palette.slate400}
             style={styles.searchInput}
             accessibilityLabel="Search vehicles"
+            autoCorrect={false}
           />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Scan QR code"
-            hitSlop={s(6)}
-          >
-            <Icon name="qr-code" size={16} color={palette.navy} />
-          </Pressable>
+          {query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={s(6)}
+            >
+              <Icon name="x" size={14} color={palette.slate400} />
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
-      {/* Status tabs */}
-      <View style={styles.tabs}>
-        <Pressable
-          onPress={() => setTab('in_trip')}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: tab === 'in_trip' }}
-          style={[styles.tab, styles.tabGap, tab === 'in_trip' && styles.tabOn]}
-        >
-          <Text style={tab === 'in_trip' ? styles.tabTextOn : styles.tabText}>
-            In Trip {inTripCount}
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => setTab('available')}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: tab === 'available' }}
-          style={[styles.tab, tab === 'available' && styles.tabOn]}
-        >
-          <Text style={tab === 'available' ? styles.tabTextOn : styles.tabText}>
-            Available {availableCount}
-          </Text>
-        </Pressable>
+      <FilterChips chips={chips} value={tab} onChange={setTab} label="Vehicle status" />
+
+      <View style={styles.filters}>
+        <Select
+          options={typeOptions}
+          value={type}
+          onChange={setType}
+          marginBottom={0}
+          containerStyle={[styles.filter, styles.filterGap]}
+        />
+        <Select
+          options={VEHICLE_DOC_FILTERS}
+          value={papers}
+          onChange={setPapers}
+          marginBottom={0}
+          containerStyle={styles.filter}
+        />
       </View>
 
       <DateFilter range={range} onChange={setRange} label="Added" />
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
+      <Content
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom
+        scrollEventThrottle={200}
+        onScroll={e => {
+          if (nearBottom(e.nativeEvent)) {
+            list.loadMore();
+          }
+        }}
+        refreshControl={<RefreshControl refreshing={list.refreshing} onRefresh={list.refetch} />}
+      >
         <ListState
-          loading={loading}
-          error={error}
-          empty={visible.length === 0}
+          loading={list.loading}
+          error={list.error}
+          empty={rows.length === 0}
           what="vehicles"
           emptyHint={
-            query.trim()
-              ? 'Nothing matches that search.'
+            narrowed
+              ? 'No vehicles match these filters.'
               : 'Add a truck with the + button to get started.'
           }
-          onRetry={refetch}
+          onRetry={list.refetch}
         />
 
-        {visible.map(vehicle => (
+        {rows.map(vehicle => (
           <Card
             key={vehicle.id}
             padding={11}
             onPress={() => openVehicle(vehicle.id)}
             accessibilityLabel={`${vehicle.registration}, ${vehicle.statusLabel}`}
-            accentColor={
-              vehicle.rail === 'gold'
-                ? palette.gold
-                : vehicle.rail === 'navy'
-                ? palette.navy
-                : undefined
-            }
+            accentColor={vehicle.rail}
             accentWidth={3}
           >
             <View style={styles.row}>
@@ -273,25 +314,12 @@ export const VehiclesScreen: React.FC = () => {
                     {vehicle.registration}
                   </Text>
                   <View
-                    style={[
-                      styles.pill,
-                      vehicle.pill === 'navy' ? styles.pillNavy : styles.pillGold,
-                    ]}
+                    style={[styles.pill, { backgroundColor: STATUS_LOOK[vehicle.status].bg }]}
                   >
-                    {vehicle.status === 'in_trip' && vehicle.pill === 'navy' ? (
-                      <BlinkDot
-                        color={palette.gold}
-                        size={4}
-                        style={styles.pillDot}
-                      />
+                    {vehicle.status === 'IN_TRIP' ? (
+                      <BlinkDot color={palette.gold} size={4} style={styles.pillDot} />
                     ) : null}
-                    <Text
-                      style={
-                        vehicle.pill === 'navy'
-                          ? styles.pillTextNavy
-                          : styles.pillTextGold
-                      }
-                    >
+                    <Text style={[styles.pillText, { color: STATUS_LOOK[vehicle.status].fg }]}>
                       {vehicle.statusLabel}
                     </Text>
                   </View>
@@ -304,51 +332,38 @@ export const VehiclesScreen: React.FC = () => {
                 {vehicle.driver ? (
                   <View style={styles.driverRow}>
                     <View style={styles.driverAvatar}>
-                      <Text style={styles.driverInitials}>
-                        {vehicle.driver.initials}
-                      </Text>
+                      <Text style={styles.driverInitials}>{vehicle.driver.initials}</Text>
                     </View>
                     <Text style={styles.driverName} numberOfLines={1}>
                       {vehicle.driver.name}
                     </Text>
                   </View>
-                ) : null}
-
-                {vehicle.note ? (
-                  <Text
-                    style={
-                      vehicle.note.tone === 'red'
-                        ? styles.noteRed
-                        : styles.noteNavy
-                    }
-                  >
-                    {vehicle.note.text}
-                  </Text>
-                ) : null}
+                ) : (
+                  <Text style={styles.noteRed}>No driver assigned</Text>
+                )}
 
                 {/* One row per paper; the chip only where one needs
                     attention, so a truck in order reads as four green tags. */}
-                <PaperList
-                  papers={vehicle.papers}
-                  chip="issues"
-                  style={styles.docs}
-                />
+                <PaperList papers={vehicle.papers} chip="issues" style={styles.docs} />
               </View>
             </View>
           </Card>
         ))}
+
+        {!list.loading ? (
+          <LoadMoreFooter
+            caption={showingLine(rows.length, total, 'vehicles')}
+            hasMore={list.hasMore}
+            loadingMore={list.loadingMore}
+            onLoadMore={list.loadMore}
+          />
+        ) : null}
       </Content>
 
       {/*
-        * Add Vehicle.
-        *
-        * `AddVehicleScreen` and its route both existed, but nothing on this
-        * list reached them — the only way in was the dashboard's quick action,
-        * so an owner already looking at their fleet had no way to add to it.
-        *
-        * Same gold FAB as the drivers list rather than a new control: the two
-        * screens are the same kind of thing, and a second pattern for the same
-        * job is a thing to learn twice.
+        * Add Vehicle — the same gold FAB as the drivers list: the two screens
+        * are the same kind of thing, and a second pattern for the same job is
+        * a thing to learn twice.
         */}
       <Pressable
         onPress={addVehicle}
@@ -371,8 +386,6 @@ export const VehiclesScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   fabWrap: { position: 'absolute', bottom: s(20), right: s(20) },
-  // 44, down from 54. The glyph drops 22 -> 18 with it, so the plus keeps
-  // its proportion inside the circle rather than just gaining padding.
   fab: {
     width: s(44),
     height: s(44),
@@ -400,7 +413,6 @@ const styles = StyleSheet.create({
     borderColor: palette.border,
     borderRadius: radius.lg,
   },
-  // Spaces both neighbours: the magnifier before and the QR button after.
   searchInput: {
     flex: 1,
     padding: 0,
@@ -408,25 +420,9 @@ const styles = StyleSheet.create({
     ...font(11, '600', { color: palette.navy }),
   },
 
-  tabs: {
-    flexDirection: 'row',
-    backgroundColor: palette.navyTint,
-    marginTop: s(12),
-    marginHorizontal: s(12),
-    borderRadius: radius.lg,
-    padding: s(3),
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: s(6),
-    paddingHorizontal: s(4),
-    borderRadius: radius.md,
-    alignItems: 'center',
-  },
-  tabGap: { marginRight: s(2) },
-  tabOn: { backgroundColor: palette.navy },
-  tabText: font(9.5, '700', { color: palette.slate500 }),
-  tabTextOn: font(9.5, '800', { color: palette.white }),
+  filters: { flexDirection: 'row', paddingHorizontal: s(12), paddingTop: s(8) },
+  filter: { flex: 1 },
+  filterGap: { marginRight: s(8) },
 
   contentTop: { paddingTop: s(10) },
 
@@ -446,13 +442,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   /*
-   * The plate yields, the pill does not.
-   *
-   * `space-between` with neither side given a rule means whichever renders
-   * wider wins. The mock only ever said "IN TRIP" or "AVAILABLE"; real records
-   * also say "MAINTENANCE", which is half as wide again — long enough to push
-   * the status off the card, or squeeze it until its text wrapped inside the
-   * pill and the row grew a second line.
+   * The plate yields, the pill does not — "MAINTENANCE" is half as wide again
+   * as "IN TRIP", and must neither push the status off the card nor wrap.
    */
   reg: {
     ...font(12, '800', { color: palette.navy, letterSpacing: 0.5 }),
@@ -468,12 +459,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     marginLeft: s(8),
   },
-  // On the dot, which only in-trip pills have, so the others get no stray space.
   pillDot: { marginRight: s(3) },
-  pillNavy: { backgroundColor: palette.navyTint },
-  pillGold: { backgroundColor: palette.goldSoft },
-  pillTextNavy: font(8, '800', { color: palette.navy }),
-  pillTextGold: font(8, '800', { color: palette.goldText }),
+  pillText: font(8, '800'),
 
   model: {
     ...font(9, '600', { color: palette.slate500 }),
@@ -495,14 +482,12 @@ const styles = StyleSheet.create({
     marginRight: s(4),
   },
   driverInitials: font(8, '800', { color: palette.white }),
-  // A real name is longer than "Ramesh K" and must not push the avatar around.
   driverName: {
     ...font(9, '700', { color: palette.navy }),
     flexShrink: 1,
     minWidth: 0,
   },
   noteRed: { ...font(9, '700', { color: palette.red }), marginTop: s(4) },
-  noteNavy: { ...font(9, '700', { color: palette.navy }), marginTop: s(4) },
 
   docs: { marginTop: s(6) },
 });

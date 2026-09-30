@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import type { LayoutChangeEvent, ScrollViewInstance } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -27,6 +28,10 @@ import {
   ContactPersonRow,
   Content,
   CustomerCard,
+  DeliveryProblemBanner,
+  DeliveryReportCard,
+  DeliveryReportSummary,
+  ReportConversationCard,
   DriverGeoMap,
   FleetPapers,
   Footer,
@@ -37,6 +42,7 @@ import {
   ListState,
   RadialGlow,
   Screen,
+  Toast,
   TRACKING_LABEL,
   TRACKING_SOURCES,
   TrackingEditChip,
@@ -55,6 +61,7 @@ import { s } from '@theme/metrics';
 import type { IconName } from '@components/common/Icon';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import type { RootStackParamList } from '@navigation/types';
+import { TripDocumentsSection } from '@components/cards/TripDocuments';
 import {
   documentService,
   driverService,
@@ -75,7 +82,43 @@ import {
 import { directionsService, type RoadRoute } from '@services/directions.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { arrivalLabel, distanceOf, kmProgress } from '@utils/distance';
+import { deliveryReportOf } from '@utils/deliveryReport';
+import { scrollTargetY } from '@utils/scrollTarget';
+import {
+  problemMarkOf,
+  showsConversation,
+  threadResolution,
+  tripResolution,
+} from '@utils/reportReplies';
+import {
+  canManageTripDocuments,
+  paperTrailOf,
+  tripDocumentsOf,
+  type TripDocumentRow,
+} from '@utils/tripDocuments';
 import { useApi } from '@hooks/useApi';
+import { CompletionReviewSheet } from '@components/trips/CompletionReviewSheet';
+import {
+  CancelledBanner,
+  EmergencyBanner,
+  ReplacementBanner,
+} from '@components/trips/TripAlerts';
+import { HaltWatchRow, RouteWatchCard } from '@components/trips/TripWatch';
+import { OfficeRequestsCard } from '@components/trips/OfficeRequestsCard';
+import { TripFactsCard } from '@components/trips/TripFactsCard';
+import { useFleetHaltMinutes } from '@components/inputs/HaltAlertsPicker';
+import { tripOpsService } from '@services/tripOps.service';
+import {
+  activeEmergency,
+  canTrackLive,
+  deviationOf,
+  isLiveTrip,
+  outstandingReplacement,
+  replacementNeedOf,
+  shouldAskAboutDeviation,
+} from '@utils/tripAlerts';
+import { cancelReasonOf } from '@utils/tripFacts';
+import { useReportThread } from '@hooks/useReportThread';
 import { useRouteSplit } from '@hooks/useTripRoute';
 
 /** How often a trip on the road is re-read while this screen is on show. */
@@ -105,28 +148,6 @@ type Dialog = {
 };
 
 /**
- * How each kind of paperwork is labelled and coloured — keyed by the API's
- * `kind`, so a document is drawn as what it actually is.
- *
- * The grid used to be five fixed tiles ("E-way Bill · 234 KB", "Invoice · 1.1
- * MB", a Waybill, an LR and a POD) shown on every trip regardless of what had
- * been filed, and only the POD tile did anything — it opened a separate viewer
- * screen. Now each tile is a real document that opens the actual file.
- */
-const DOC_STYLE: Record<
-  string,
-  { label: string; icon: IconName; bg: string; color: string }
-> = {
-  EWAY: { label: 'E-way Bill', icon: 'scroll-text', bg: palette.navyTint, color: palette.navy },
-  INVOICE: { label: 'Invoice', icon: 'receipt', bg: palette.goldTint, color: palette.gold },
-  WAYBILL: { label: 'Waybill', icon: 'file-text', bg: palette.navyTint, color: palette.navy },
-  LR: { label: 'Lorry Receipt', icon: 'file-check', bg: palette.goldTint, color: palette.gold },
-  CHALLAN: { label: 'Challan', icon: 'file-text', bg: palette.navyTint, color: palette.navy },
-  POD: { label: 'Proof of Delivery', icon: 'package-check', bg: palette.redTint, color: palette.red },
-  OTHER: { label: 'Document', icon: 'file-text', bg: palette.navyTint, color: palette.navy },
-};
-
-/**
  * How a document request's state reads — asked and waiting, answered with a
  * file, or withdrawn by the office before anyone answered it.
  */
@@ -150,16 +171,6 @@ function formatWhen(iso: string | null | undefined): string {
         minute: '2-digit',
       })
     : '';
-}
-
-/** `12326` -> `12 KB`. Bytes are what the API stores; nobody reads bytes. */
-function formatSize(bytes: number): string {
-  if (!bytes) {
-    return '';
-  }
-  return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /**
@@ -227,11 +238,48 @@ const stepStyles = StyleSheet.create({
   },
 });
 
+/**
+ * A small link that scrolls the screen down to one of its own sections — the
+ * replies to the customer, when there is no report summary to carry it.
+ */
+const JumpLink: React.FC<{
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+}> = ({ icon, label, onPress }) => (
+  <Pressable
+    onPress={onPress}
+    hitSlop={8}
+    accessibilityRole="button"
+    accessibilityLabel={label}
+    style={({ pressed }) => [jumpStyles.link, pressed && jumpStyles.pressed]}
+  >
+    <Icon name={icon} size={11} color={palette.navy} strokeWidth={2.4} />
+    <Text style={jumpStyles.text}>{label}</Text>
+    <Icon name="chevron-right" size={11} color={palette.navy} strokeWidth={2.6} />
+  </Pressable>
+);
+
+const jumpStyles = StyleSheet.create({
+  link: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: s(6),
+  },
+  text: {
+    ...font(9.5, '800', { color: palette.navy }),
+    marginHorizontal: s(3),
+    textDecorationLine: 'underline',
+  },
+  pressed: { opacity: 0.7 },
+});
+
 export const TripDetailsScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'TripDetails'>>();
-  const { tripId } = route.params;
+  const { tripId, focus } = route.params;
 
   /*
    * The trip this screen was opened for.
@@ -428,22 +476,35 @@ export const TripDetailsScreen: React.FC = () => {
     : '';
 
   /*
-   * Every document filed against this consignment — the booking's shipment
-   * scans and anything added on the trip, proof of delivery included — merged
-   * and ordered so the e-way bill and invoice come first.
+   * Every document filed against this consignment — the trip's own papers
+   * (pickup photos, e-way bill, invoice, LR, proof of delivery…) and the
+   * customer's booking-time scans — once each, the e-way bill and invoice
+   * first.
+   *
+   * Read from `GET /documents?tripId=`, which answers both sets with each
+   * row's `tripId`: the trip record itself carries no documents on the
+   * current server, so the list used to read empty. Anything an older server
+   * still embeds on the trip or its booking is merged in. A paper carrying
+   * this trip's id is the trip's own, and the office can change it.
    */
-  const documents = useMemo(() => {
-    const rows = [
-      ...((booking?.documents as AdminDocument[] | undefined) ?? []),
-      ...((trip?.documents as AdminDocument[] | undefined) ?? []),
-    ];
-    const rank = (kind: string) =>
-      kind === 'EWAY' ? 0 : kind === 'INVOICE' ? 1 : 2;
-    return [...rows].sort(
-      (a, b) => rank(String(a.kind)) - rank(String(b.kind)),
-    );
-  }, [booking?.documents, trip?.documents]);
-  const docCount = documents.length;
+  const docTripId = String(trip?.id ?? '');
+  const docList = useApi<AdminDocument[]>(
+    () =>
+      docTripId
+        ? documentService.list({ tripId: docTripId, limit: 100 })
+        : Promise.resolve([]),
+    [docTripId],
+  );
+  const documents = useMemo(
+    () =>
+      tripDocumentsOf({
+        tripId: docTripId || tripId,
+        listed: docList.data,
+        tripDocuments: trip?.documents,
+        bookingDocuments: booking?.documents,
+      }),
+    [docTripId, tripId, docList.data, trip?.documents, booking?.documents],
+  );
 
   /*
    * The trip's money, read for the downloadable report.
@@ -511,11 +572,16 @@ export const TripDetailsScreen: React.FC = () => {
         setDialog({
           tone: 'danger',
           icon: 'alert-circle',
-          title: 'Could not create the document',
+          title:
+            kind === 'pod'
+              ? 'Could not open the proof of delivery'
+              : kind === 'invoice'
+                ? 'Could not download the invoice'
+                : 'Could not create the report',
           message:
-            failure instanceof Error
+            failure instanceof Error && failure.message
               ? failure.message
-              : 'The report could not be generated.',
+              : 'The document could not be downloaded. Try again.',
           confirmLabel: 'Close',
           onConfirm: () => setDialog(null),
         });
@@ -553,6 +619,32 @@ export const TripDetailsScreen: React.FC = () => {
       setOpeningDoc(null);
     }
   }, []);
+
+  const viewTripDocument = useCallback(
+    (doc: TripDocumentRow) => viewDocument(doc.id),
+    [viewDocument],
+  );
+
+  /*
+   * The trip's paperwork can be managed on every trip — completed and
+   * cancelled ones included, the same as the web panel. Once delivered, the server records every change
+   * on the timeline with who made it, and the section says so.
+   */
+  const manageDocuments = canManageTripDocuments(trip);
+  const documentTrail = paperTrailOf(trip);
+  const [toast, setToast] = useState<string | null>(null);
+  const hideToast = useCallback(() => setToast(null), []);
+  const refetchDocuments = docList.refetch;
+  // After an add / replace / rename / re-type / delete: re-read the papers,
+  // and the trip too — its timeline has the change on it once delivered.
+  const onDocumentsChanged = useCallback(
+    (message: string) => {
+      setToast(message);
+      refetchDocuments();
+      refetch();
+    },
+    [refetchDocuments, refetch],
+  );
 
   /*
    * Planned, covered, percent and ETA as the server worked them out, rather
@@ -717,6 +809,37 @@ export const TripDetailsScreen: React.FC = () => {
     (trip?.customerConfirmedAt as string | null) ?? null;
   const customerConfirmNote: string | null =
     (trip?.customerConfirmNote as string | null) ?? null;
+  /*
+   * What the customer said about the hand-over when they confirmed — rating,
+   * condition, what went wrong, photos, comments. Null when there is no report
+   * (an older trip, or the office confirmed for the customer), and then
+   * `customerConfirmNote` is shown as it always was.
+   */
+  const report = useMemo(() => deliveryReportOf(trip), [trip]);
+  const problem = report?.problem ?? false;
+  /*
+   * The office's replies to the customer about their report — read once the
+   * customer has confirmed, and re-read every minute while this screen is on
+   * show (and at once on a "Customer replied" notification). Whether a
+   * reported problem is resolved comes from the thread, or from the trip
+   * record until the thread has loaded. A resolved problem no longer leads
+   * the completion card in red or asks "Approve anyway?".
+   */
+  const replies = useReportThread(
+    trip?.id ? String(trip.id) : null,
+    Boolean(customerConfirmedAt),
+    isFocused,
+  );
+  const resolution = replies.thread
+    ? threadResolution(replies.thread)
+    : tripResolution(trip);
+  const replyMark = problemMarkOf({
+    problem,
+    resolvedAt: trip?.customerReportResolvedAt,
+    thread: replies.thread,
+  });
+  const openProblem = problem && !resolution;
+  const showReplies = showsConversation(trip, replies.thread);
   const handedOver = trip?.status === 'IN_TRANSIT' && Boolean(deliveredAt);
   const legacyDelivered = trip?.status === 'DELIVERED' && !approvedAt;
   const awaitingCompletion = handedOver || legacyDelivered;
@@ -815,56 +938,214 @@ export const TripDetailsScreen: React.FC = () => {
    * pushes the screen and not a modal), and whatever the server last refused,
    * shown on the card itself.
    */
-  const [approving, setApproving] = useState(false);
   const [recordingForCustomer, setRecordingForCustomer] = useState(false);
   const [customerNote, setCustomerNote] = useState('');
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [completionError, setCompletionError] = useState('');
 
-  const runApproval = useCallback(async () => {
-    setDialog(null);
-    setApproving(true);
+  /*
+   * Trip Complete opens the review first — the customer's report, who
+   * received the load, the photos from the drop and the loading, the papers on
+   * file and a note for the record — rather than a yes/no that asked the
+   * office to have scrolled through all of that. The sheet makes the call; a
+   * reported problem still open is asked about once more inside it.
+   */
+  const [reviewing, setReviewing] = useState(false);
+  const confirmApproval = useCallback(() => {
     setCompletionError('');
-    try {
-      await tripService.approveCompletion(tripId);
-      refetch();
-      setDialog({
-        tone: 'success',
-        icon: 'check-circle-2',
-        title: 'Trip completed',
-        message:
-          'This run is closed — the lorry and the driver are free for the next trip. The customer and the driver have been told.',
-        confirmLabel: 'Done',
-        onConfirm: () => setDialog(null),
-      });
-    } catch (failure) {
-      setCompletionError(
-        failure instanceof Error
-          ? failure.message
-          : 'The approval did not go through. Check your signal and try again.',
-      );
-    } finally {
-      setApproving(false);
-    }
-  }, [tripId, refetch]);
+    setReviewing(true);
+  }, []);
+  const onCompleted = useCallback(() => {
+    setReviewing(false);
+    refetch();
+    setDialog({
+      tone: 'success',
+      icon: 'check-circle-2',
+      title: 'Trip completed',
+      message:
+        'This run is closed — the lorry and the driver are free for the next trip. The customer and the driver have been told.',
+      confirmLabel: 'Done',
+      onConfirm: () => setDialog(null),
+    });
+  }, [refetch]);
 
   /*
-   * Asked before it is done. This is the office closing the run — not a
-   * toggle to flick and undo, so it gets a confirmation that names what
-   * approving actually sets off.
+   * What the timeline says needs the office — derived, so each clears itself
+   * once answered (see `utils/tripAlerts`). Only on a trip still on the road:
+   * a handed-over or closed run has nobody left to rescue.
    */
-  const confirmApproval = useCallback(() => {
-    setDialog({
-      tone: 'gold',
-      icon: 'clipboard-check',
-      title: 'Complete this trip?',
-      message:
-        'Check the delivery photos and papers on this screen first. Completing closes the run, frees the lorry and the driver, and notifies the customer and the driver.',
-      confirmLabel: 'Trip Complete',
-      cancelLabel: 'Not yet',
-      onConfirm: runApproval,
+  const onRoad = isLiveTrip(trip);
+  const emergency = useMemo(
+    () => (onRoad ? activeEmergency(trip?.events) : null),
+    [onRoad, trip?.events],
+  );
+  const replacement = useMemo(
+    () => (onRoad ? outstandingReplacement(trip?.events) : null),
+    [onRoad, trip?.events],
+  );
+  const replacementNeed = replacementNeedOf(replacement?.note);
+  const cancelReason = cancelReasonOf(trip);
+  const deviation = deviationOf(trackingApi.data);
+  const fleetHaltMinutes = useFleetHaltMinutes();
+
+  const answerReplacement = useCallback(
+    () =>
+      navigation.navigate('ReassignTrip', {
+        tripId,
+        ...(replacementNeed ? { need: replacementNeed } : {}),
+      }),
+    [navigation, tripId, replacementNeed],
+  );
+
+  /*
+   * Allowing a detour stops the off-route alarms for this trip only, and is
+   * reversible from the same switch. Refusals are the server's sentences.
+   */
+  const [routeBusy, setRouteBusy] = useState(false);
+  const refetchRouteWatch = trackingApi.refetch;
+  const setDetour = useCallback(
+    async (allowed: boolean) => {
+      setRouteBusy(true);
+      try {
+        await tripOpsService.setDeviation(tripId, allowed);
+        refetchRouteWatch();
+        setToast(
+          allowed
+            ? 'Detour allowed — no off-route alerts for this trip.'
+            : 'Route watch is back on for this trip.',
+        );
+      } catch (failure) {
+        setDialog({
+          tone: 'danger',
+          icon: 'alert-circle',
+          title: 'Could not change the route permission',
+          message:
+            failure instanceof Error
+              ? failure.message
+              : 'It did not go through. Check your signal and try again.',
+          confirmLabel: 'Close',
+          onConfirm: () => setDialog(null),
+        });
+      } finally {
+        setRouteBusy(false);
+      }
+    },
+    [tripId, refetchRouteWatch],
+  );
+
+  /*
+   * Opened from an alert (`focus`), the trip acts on it at once — the web
+   * panel's `?deviation=1` and `?reassign=1`. Once per visit: coming back from
+   * the reassign screen must not throw the office straight into it again.
+   */
+  const focusHandled = useRef(false);
+  const trackingSettled = !trackingApi.loading || trackingApi.data != null;
+  useEffect(() => {
+    if (focusHandled.current || !focus || !trip) {
+      return;
+    }
+    if (focus === 'reassign') {
+      focusHandled.current = true;
+      if (onRoad && (replacement || emergency)) {
+        answerReplacement();
+      }
+      return;
+    }
+    if (!trackingSettled) {
+      return;
+    }
+    focusHandled.current = true;
+    if (onRoad && deviation && shouldAskAboutDeviation(deviation)) {
+      const since = deviation.since
+        ? ` since ${new Date(deviation.since).toLocaleTimeString('en-IN', {
+            hour: 'numeric',
+            minute: '2-digit',
+          })}`
+        : '';
+      setDialog({
+        tone: 'danger',
+        icon: 'alert-triangle',
+        title: 'This driver is off the planned route',
+        message: `The lorry has left the route quoted for this trip by more than ${deviation.limitMeters} m${since}.\n\nAllowing the detour stops the off-route alerts for this trip only — every other trip stays watched, and the deviation is still recorded. Keep alerting if you would rather ring the driver first.`,
+        confirmLabel: 'Allow this detour',
+        cancelLabel: 'Keep alerting',
+        onConfirm: () => {
+          setDialog(null);
+          setDetour(true);
+        },
+      });
+    }
+  }, [
+    focus,
+    trip,
+    onRoad,
+    replacement,
+    emergency,
+    answerReplacement,
+    trackingSettled,
+    deviation,
+    setDetour,
+  ]);
+
+  /*
+   * The driver's asks are re-read whenever the trip is — on focus and on the
+   * half-minute tick while it runs. A counter rather than the trip itself,
+   * which the reader would otherwise serialise on every render to compare.
+   */
+  const [requestsTick, setRequestsTick] = useState(0);
+  useEffect(() => {
+    setRequestsTick(tick => tick + 1);
+  }, [data]);
+
+  const openTrail = useCallback(
+    () =>
+      navigation.navigate('TripTrail', {
+        tripId: String(trip?.id ?? tripId),
+        reference: trip?.reference,
+      }),
+    [navigation, tripId, trip?.id, trip?.reference],
+  );
+
+  /*
+   * The customer's delivery report and the conversation about it sit at the
+   * very end of the screen, below everything else — the trip itself reads
+   * first, as on the web panel. The completion card keeps the summary, and its
+   * "View report" and "Reply" bring those two into view.
+   *
+   * Each offset is measured where it is drawn, a direct child of the scroll
+   * content, so the number is the scroll position. Near the foot of the page
+   * a section can be less than a screen from the end, so the target stops at
+   * the furthest the content can scroll (past it, iOS leaves blank space).
+   */
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const reportY = useRef(0);
+  const repliesY = useRef(0);
+  const contentHeight = useRef(0);
+  const viewportHeight = useRef(0);
+  const scrollToAnchor = useCallback((anchorY: number) => {
+    scrollRef.current?.scrollTo({
+      y: scrollTargetY(anchorY, {
+        contentHeight: contentHeight.current,
+        viewportHeight: viewportHeight.current,
+        lead: s(8),
+      }),
+      animated: true,
     });
-  }, [runApproval]);
+  }, []);
+  const scrollToReport = useCallback(
+    () => scrollToAnchor(reportY.current),
+    [scrollToAnchor],
+  );
+  const scrollToReplies = useCallback(
+    () => scrollToAnchor(repliesY.current),
+    [scrollToAnchor],
+  );
+  const onContentSize = useCallback((_: number, height: number) => {
+    contentHeight.current = height;
+  }, []);
+  const onViewport = useCallback((event: LayoutChangeEvent) => {
+    viewportHeight.current = event.nativeEvent.layout.height;
+  }, []);
 
   /*
    * The customer's confirmation, recorded by the office — a customer who said
@@ -905,6 +1186,23 @@ export const TripDetailsScreen: React.FC = () => {
     [navigation, tripId],
   );
 
+  /*
+   * The whole trip played back — offered once it has started (a scheduled run
+   * has no road behind it yet), live, delivered or completed.
+   */
+  const started =
+    Boolean(trip?.startedAt) ||
+    trip?.status === 'IN_TRANSIT' ||
+    trip?.status === 'DELIVERED';
+  const openReplay = useCallback(
+    () =>
+      navigation.navigate('TripReplay', {
+        tripId: String(trip?.id ?? tripId),
+        reference: trip?.reference,
+      }),
+    [navigation, tripId, trip?.id, trip?.reference],
+  );
+
   const openFinance = useCallback(
     () =>
       navigation.navigate('TripFinance', {
@@ -912,6 +1210,35 @@ export const TripDetailsScreen: React.FC = () => {
         reference: trip?.reference ?? tripId,
       }),
     [navigation, tripId, trip?.reference],
+  );
+
+  /** The report and the replies close the page — below Payments & Revenue. */
+  const hasTail = Boolean(report) || showReplies;
+
+  /*
+   * View POD — the proof of delivery the server renders (who received the
+   * load, where and when, the photos at the drop, the customer's
+   * confirmation), opened to read: previewed on iOS, saved to Downloads and
+   * opened on Android. The same file as the web panel's View POD and the
+   * Delivery Proof download further down, whose busy state it shares.
+   */
+  const podButton = (
+    <Button
+      label="View POD"
+      variant="outline"
+      icon="package-check"
+      iconSize={13}
+      padding={8}
+      fontSize={11}
+      gap={6}
+      borderColor={palette.border}
+      loading={exporting === 'pod'}
+      disabled={exporting !== null}
+      accessibilityLabel="View the proof of delivery"
+      accessibilityHint="Opens the proof of delivery PDF — photos, receiver and the customer's confirmation"
+      onPress={() => runExport('pod')}
+      style={styles.stepAction}
+    />
   );
 
   return (
@@ -929,7 +1256,11 @@ export const TripDetailsScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
+      <Content
+        ref={scrollRef}
+        onContentSizeChange={onContentSize}
+        onLayout={onViewport}
+      >
         {/*
           A screen that fetches has to say when it cannot.
           
@@ -1022,6 +1353,23 @@ export const TripDetailsScreen: React.FC = () => {
           </View>
         </LinearGradient>
 
+        {/* The alarms — above everything, as on the web panel. */}
+        {emergency ? (
+          <EmergencyBanner
+            event={emergency}
+            onReassign={canReassign ? openReassign : undefined}
+          />
+        ) : null}
+        {replacement ? (
+          <ReplacementBanner
+            event={replacement}
+            driverName={driverName}
+            registration={registration}
+            onAnswer={answerReplacement}
+          />
+        ) : null}
+        {cancelReason ? <CancelledBanner reason={cancelReason} /> : null}
+
         {/* Route — from and to with full addresses, what a driver on the road
             reads to reach the pickup and the drop, and whom to hand it to. */}
         <Text style={styles.section}>ROUTE</Text>
@@ -1103,6 +1451,9 @@ export const TripDetailsScreen: React.FC = () => {
             </View>
           </View>
         </Card>
+
+        {/* What is on the lorry, and what the lorry is. */}
+        {trip ? <TripFactsCard trip={trip} /> : null}
 
         {/* Driver + vehicle */}
         <Text style={styles.section}>DRIVER &amp; VEHICLE</Text>
@@ -1203,6 +1554,24 @@ export const TripDetailsScreen: React.FC = () => {
               <Icon name="check-circle-2" size={12} color={palette.green} />
               <Text style={styles.trackingNoteText}>{trackingNote}</Text>
             </View>
+          ) : null}
+
+          {/* The route watch and the halt alerts — what the office is being
+              warned about on this run, each with its switch. */}
+          {deviation && deviation.hasRoute && onRoad ? (
+            <RouteWatchCard
+              deviation={deviation}
+              editable={onRoad}
+              busy={routeBusy}
+              onChange={setDetour}
+            />
+          ) : null}
+          {onRoad || trip?.haltEnabled === false ? (
+            <HaltWatchRow
+              trip={trip}
+              fleetMinutes={fleetHaltMinutes}
+              onChange={onRoad ? openStatus : undefined}
+            />
           ) : null}
 
           {/* Office controls — change the status, or swap the driver/lorry. */}
@@ -1343,11 +1712,52 @@ export const TripDetailsScreen: React.FC = () => {
           height={s(200)}
           onPress={() => setFullMap(true)}
         />
+        {started ? (
+          <Button
+            label="Replay trip"
+            variant="outline"
+            icon="play"
+            iconSize={13}
+            padding={9}
+            fontSize={11}
+            gap={6}
+            borderColor={palette.border}
+            accessibilityHint="Plays the whole trip back on the map — the road driven, every stop and halt"
+            onPress={openReplay}
+            style={styles.replayBtn}
+          />
+        ) : null}
+        {started ? (
+          <Button
+            label="Location by day"
+            variant="outline"
+            icon="calendar-days"
+            iconSize={13}
+            padding={9}
+            fontSize={11}
+            gap={6}
+            borderColor={palette.border}
+            accessibilityHint="Shows one day of the trip's GPS fixes on the map"
+            onPress={openTrail}
+            style={styles.replayBtn}
+          />
+        ) : null}
 
         {/* Halts — where the lorry stopped along the way, with the driver's
             reason, place, time and photos. Self-hides when there are none. */}
         {halts.length > 0 ? (
           <View style={styles.sectionGap}>
+            {/* Said where the halts are read, so a long stop that raised no
+                alarm is not mistaken for one the office missed. */}
+            {trip?.haltEnabled === false ? (
+              <View style={styles.haltsOff}>
+                <Icon name="bell" size={13} color={palette.redDark} />
+                <Text style={styles.haltsOffText}>
+                  Idle-halt alerts are OFF for this trip — these stops were
+                  recorded but raised no alerts.
+                </Text>
+              </View>
+            ) : null}
             <HaltUpdates halts={halts} />
           </View>
         ) : null}
@@ -1388,9 +1798,36 @@ export const TripDetailsScreen: React.FC = () => {
                       Customer confirmed ✓ · {formatWhen(customerConfirmedAt)}
                     </Text>
                   ) : null}
+                  {/* The customer's remarks stay on the closed trip too; the
+                      full report and the replies are at the foot of the page. */}
+                  {report ? (
+                    <DeliveryReportSummary
+                      report={report}
+                      onViewReport={scrollToReport}
+                      onReply={showReplies ? scrollToReplies : undefined}
+                      mark={replyMark}
+                    />
+                  ) : showReplies ? (
+                    <JumpLink
+                      icon="message-circle"
+                      label="Replies to the customer"
+                      onPress={scrollToReplies}
+                    />
+                  ) : null}
+                  {podButton}
                 </>
               ) : (
                 <>
+                  {/* Said before anything else, so it is read before the
+                      approval rather than found after it. */}
+                  {problem && report ? (
+                    <DeliveryProblemBanner
+                      report={report}
+                      resolution={resolution}
+                      onReply={showReplies ? scrollToReplies : undefined}
+                      style={styles.problemBanner}
+                    />
+                  ) : null}
                   <Text style={styles.checkIntro}>
                     {legacyDelivered
                       ? 'Delivered before customer confirmation was needed — your approval alone closes it.'
@@ -1407,7 +1844,9 @@ export const TripDetailsScreen: React.FC = () => {
                     ]
                       .filter(Boolean)
                       .join(' · ')}
-                  />
+                  >
+                    {podButton}
+                  </CompletionStep>
 
                   <CompletionStep
                     n={2}
@@ -1427,9 +1866,26 @@ export const TripDetailsScreen: React.FC = () => {
                           ? 'Optional on this older trip.'
                           : 'They confirm in the customer app by accepting the Terms & Conditions.'
                     }
-                    note={customerDone ? customerConfirmNote : null}
+                    /* With a report the comment is part of it; without one
+                       this is the office's note, shown as it always was. */
+                    note={customerDone && !report ? customerConfirmNote : null}
                   >
-                    {customerDone ? null : recordingForCustomer ? (
+                    {customerDone ? (
+                      report ? (
+                        <DeliveryReportSummary
+                          report={report}
+                          onViewReport={scrollToReport}
+                          onReply={showReplies ? scrollToReplies : undefined}
+                          mark={replyMark}
+                        />
+                      ) : showReplies ? (
+                        <JumpLink
+                          icon="message-circle"
+                          label="Replies to the customer"
+                          onPress={scrollToReplies}
+                        />
+                      ) : null
+                    ) : recordingForCustomer ? (
                       <View style={styles.stepAction}>
                         <Input
                           label="Who confirmed and how"
@@ -1500,12 +1956,16 @@ export const TripDetailsScreen: React.FC = () => {
                     title="Office approval"
                     detail={
                       readyToComplete
-                        ? 'Check the photos and papers below, then complete the trip — the lorry and the driver are freed.'
+                        ? openProblem
+                          ? 'The customer reported a problem — read their report below before you complete the trip.'
+                          : problem
+                            ? 'The customer\u2019s problem is resolved — check the photos and papers below, then complete the trip.'
+                            : 'Check the photos and papers below, then complete the trip — the lorry and the driver are freed.'
                         : 'Unlocks once the customer confirms.'
                     }
                   >
                     <Button
-                      label={approving ? 'Completing…' : 'Trip Complete'}
+                      label="Trip Complete"
                       variant={readyToComplete ? 'gold' : 'outline'}
                       icon={readyToComplete ? 'check-circle-2' : 'lock'}
                       iconSize={14}
@@ -1513,8 +1973,7 @@ export const TripDetailsScreen: React.FC = () => {
                       fontSize={12}
                       gap={6}
                       borderColor={readyToComplete ? undefined : palette.border}
-                      loading={approving}
-                      disabled={!readyToComplete || approving}
+                      disabled={!readyToComplete}
                       onPress={confirmApproval}
                       style={styles.stepAction}
                     />
@@ -1529,71 +1988,37 @@ export const TripDetailsScreen: React.FC = () => {
           </>
         ) : null}
 
-        {/* Documents */}
-        {/*
-          Counted, not claimed. The heading said `DOCUMENTS · 5` while the
-          grid below drew four tiles, on every trip.
-        */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          DOCUMENTS · {docCount}
-        </Text>
-        {documents.length ? (
-          <View style={styles.docGrid}>
-            {documents.map(doc => {
-              const kind = String(doc.kind ?? 'OTHER');
-              const style = DOC_STYLE[kind] ?? DOC_STYLE.OTHER;
-              const id = String(doc.id);
-              const size = formatSize(Number(doc.sizeBytes ?? 0));
-              return (
-                <Pressable
-                  key={id}
-                  onPress={() => viewDocument(id)}
-                  disabled={openingDoc !== null}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open ${style.label}`}
-                  accessibilityState={{ busy: openingDoc === id }}
-                  style={({ pressed }) => [styles.docCard, pressed && styles.pressed]}
-                >
-                  <IconWell
-                    icon={style.icon}
-                    size={26}
-                    iconSize={14}
-                    backgroundColor={style.bg}
-                    color={style.color}
-                    borderRadius={radius.md}
-                  />
-                  <View style={styles.docBody}>
-                    <Text style={styles.docName} numberOfLines={1}>
-                      {style.label}
-                    </Text>
-                    <Text style={styles.docSize} numberOfLines={1}>
-                      {size || 'Tap to open'}
-                    </Text>
-                  </View>
-                  {openingDoc === id ? (
-                    <ActivityIndicator size="small" color={palette.navy} />
-                  ) : (
-                    <Icon name="eye" size={14} color={palette.navy} />
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
-        ) : (
-          <View style={styles.docEmpty}>
-            <Icon name="file-text" size={14} color={palette.slate400} />
-            <Text style={styles.docEmptyText}>
-              No documents filed against this trip yet.
-            </Text>
-          </View>
-        )}
+        {/* Documents — every paper on the consignment, each opening its file.
+            On any trip that is not cancelled (completed ones included) each of
+            the trip's own documents has an Edit button — View, Replace file,
+            Rename, Change type, Delete — and Add document sits under the list.
+            Counted, not claimed. */}
+        <TripDocumentsSection
+          tripId={docTripId || tripId}
+          reference={trip?.reference}
+          documents={documents}
+          manageable={manageDocuments}
+          trail={documentTrail}
+          loading={docList.loading}
+          error={docList.error}
+          onRetry={refetchDocuments}
+          openingId={openingDoc}
+          onView={viewTripDocument}
+          onChanged={onDocumentsChanged}
+        />
 
         {/* Document requests — every paper asked for on this trip and where
             it stands. A received one opens the file that answered it; one the
             office asked of the customer can be withdrawn while it waits. */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          DOCUMENT REQUESTS
-        </Text>
+        {/* What the driver is waiting on the office for — answered here. */}
+        <View style={styles.sectionGap}>
+          <OfficeRequestsCard
+            tripId={docTripId || tripId}
+            refreshKey={requestsTick}
+            onAnswered={onDocumentsChanged}
+          />
+        </View>
+        <Text style={styles.section}>DOCUMENT REQUESTS</Text>
         {docRequests.length ? (
           <Card padding={12}>
             {docRequests.map((request, index) => {
@@ -1817,10 +2242,13 @@ export const TripDetailsScreen: React.FC = () => {
         </>
         ) : null}
 
-        {/* Money — revenue billed, payments received, running costs */}
+        {/* Money — revenue billed, payments received, running costs. The last
+            card when no report follows, so the page ends on the content
+            padding alone. */}
         {trip ? (
           <Card
             padding={11}
+            marginBottom={hasTail ? 10 : 0}
             onPress={openFinance}
             accessibilityLabel="Payments and revenue"
           >
@@ -1843,7 +2271,55 @@ export const TripDetailsScreen: React.FC = () => {
             </View>
           </Card>
         ) : null}
+
+        {/* The customer's delivery report in full — rating, condition, what
+            went wrong, photos and comments — and under it the office's
+            conversation with the customer about it: at the very end, below
+            everything else, as on the web panel. The completion card above
+            keeps the summary, and its "View report" / "Reply" scroll here.
+            Each block is a direct child of the scroll content, so its measured
+            offset is the scroll position. The last card drops its bottom
+            margin, so the page ends on the content padding alone. */}
+        {trip && report ? (
+          <View
+            onLayout={event => {
+              reportY.current = event.nativeEvent.layout.y;
+            }}
+          >
+            <Text style={[styles.section, styles.sectionGap]}>
+              {'CUSTOMER\u2019S DELIVERY REPORT'}
+            </Text>
+            <DeliveryReportCard
+              report={report}
+              style={showReplies ? undefined : styles.lastCard}
+            />
+          </View>
+        ) : null}
+        {trip && showReplies ? (
+          <View
+            onLayout={event => {
+              repliesY.current = event.nativeEvent.layout.y;
+            }}
+          >
+            {report ? null : (
+              <Text style={[styles.section, styles.sectionGap]}>
+                REPLIES TO THE CUSTOMER
+              </Text>
+            )}
+            <ReportConversationCard
+              problem={problem}
+              replies={replies}
+              customerName={knownCustomer}
+              onNotice={setToast}
+              style={[report ? styles.conversationGap : null, styles.lastCard]}
+            />
+          </View>
+        ) : null}
       </Content>
+
+      {/* What the last document change did — between the content and the
+          footer, so it never covers the button reached for next. */}
+      <Toast message={toast} onHide={hideToast} />
 
       <Footer row>
         <Button
@@ -1858,18 +2334,44 @@ export const TripDetailsScreen: React.FC = () => {
           borderColor={palette.border}
           onPress={openTimeline}
         />
-        <Button
-          label="Track Live"
-          variant="gold"
-          icon="map-pin"
-          iconSize={14}
-          flex={1.5}
-          padding={10}
-          fontSize={11}
-          gap={5}
-          onPress={trackLive}
-        />
+        {/* Only while the load is moving — a scheduled trip has nothing to
+            follow yet, and a delivered or cancelled one has stopped. */}
+        {canTrackLive(trip) ? (
+          <Button
+            label="Track Live"
+            variant="gold"
+            icon="map-pin"
+            iconSize={14}
+            flex={1.5}
+            padding={10}
+            fontSize={11}
+            gap={5}
+            onPress={trackLive}
+          />
+        ) : null}
       </Footer>
+
+      {trip ? (
+        <CompletionReviewSheet
+          visible={reviewing}
+          tripId={String(trip.id ?? tripId)}
+          reference={String(trip.reference ?? '')}
+          deliveredAt={deliveredAt}
+          receiver={{
+            name: (trip.receiverName as string | null) ?? null,
+            phone: signedPhone || null,
+            remarks: (trip.remarks as string | null) ?? null,
+          }}
+          report={report}
+          resolution={resolution}
+          mark={replyMark}
+          openProblem={openProblem}
+          readyToComplete={readyToComplete}
+          documents={documents}
+          onClose={() => setReviewing(false)}
+          onCompleted={onCompleted}
+        />
+      ) : null}
 
       <ConfirmDialog
         visible={dialog !== null}
@@ -1903,6 +2405,7 @@ export const TripDetailsScreen: React.FC = () => {
         <View style={styles.fullWrap}>
           <DriverGeoMap
             interactive
+            topInset={insets.top}
             driver={geoDriver}
             vehicle={geoVehicle}
             pickup={pickupCoord}
@@ -2003,6 +2506,22 @@ const styles = StyleSheet.create({
   },
   sectionGap: { marginTop: s(14) },
 
+  replayBtn: { marginTop: s(8) },
+  haltsOff: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    padding: s(10),
+    marginBottom: s(8),
+    borderRadius: radius.md,
+    backgroundColor: palette.redTint,
+    borderWidth: 1,
+    borderColor: palette.redSoft,
+  },
+  haltsOffText: {
+    ...font(9.5, '700', { color: palette.redDark, lineHeight: 1.4 }),
+    flex: 1,
+    marginLeft: s(8),
+  },
   fullWrap: { flex: 1, backgroundColor: palette.screenBg },
   fullMap: { borderRadius: 0 },
   mapClose: {
@@ -2129,6 +2648,10 @@ const styles = StyleSheet.create({
     marginBottom: s(10),
   },
   stepAction: { marginTop: s(8) },
+  problemBanner: { marginBottom: s(10) },
+  conversationGap: { marginTop: s(10) },
+  /** The page's final card — the content padding alone ends the scroll. */
+  lastCard: { marginBottom: 0 },
   formActions: { flexDirection: 'row', marginTop: s(8) },
   /** The row gap on the first of two side-by-side buttons. */
   btnGap: { marginRight: s(8) },
@@ -2138,32 +2661,7 @@ const styles = StyleSheet.create({
   },
   gps: font(9, '800', { color: palette.gold }),
 
-  // Every card carries the gaps as trailing margins; the negative margins take
-  // the last column's and last line's back, so the cards still end flush and
-  // the 12 below is unchanged.
-  docGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginRight: -s(8),
-    marginBottom: s(12) - s(8),
-  },
-  docCard: {
-    flexGrow: 1,
-    flexBasis: 0,
-    minWidth: '45%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginRight: s(8),
-    marginBottom: s(8),
-    backgroundColor: palette.white,
-    borderRadius: radius.lg,
-    padding: s(9),
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-  },
-  docBody: { flex: 1, minWidth: 0, marginHorizontal: s(6) },
-  docName: font(9, '800', { color: palette.navy }),
-  docSize: font(8, '400', { color: palette.slate500 }),
+  // The empty / loading / retry line under Document requests.
   docEmpty: {
     flexDirection: 'row',
     alignItems: 'center',

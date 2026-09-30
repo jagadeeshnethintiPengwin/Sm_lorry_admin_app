@@ -21,6 +21,7 @@ import type { RootStackParamList } from '@navigation/types';
 import { tripService } from '@services/fleet.service';
 import type { AdminTrip } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
+import { reportsProblem } from '@utils/deliveryReport';
 import {
   distanceOf,
   formatEta,
@@ -55,6 +56,9 @@ const ICON_FOR_STAGE: Record<string, IconName> = {
   DELIVERED: 'package-check',
   CUSTOMER_CONFIRMED: 'badge-check',
   COMPLETION_APPROVED: 'check-circle-2',
+  // Paperwork added, replaced, renamed, re-typed or deleted after the
+  // delivery — the note says what changed and who changed it.
+  DOCUMENTS_UPDATED: 'file-pen',
   CANCELLED: 'alert-circle',
 };
 
@@ -121,6 +125,9 @@ function buildSteps(trip: AdminTrip | null): TimelineStep[] {
       new Date(b.occurredAt ?? 0).getTime(),
   );
 
+  // The customer's confirmation carries a red chip when it came with a
+  // problem — the label already says so; the chip makes it findable.
+  const problem = reportsProblem(trip);
   const steps: TimelineStep[] = events.map(event => {
     const stage = String(event.stage ?? '').toUpperCase();
     return {
@@ -130,6 +137,12 @@ function buildSteps(trip: AdminTrip | null): TimelineStep[] {
         .join(' · '),
       state: 'done',
       icon: ICON_FOR_STAGE[stage] ?? 'check',
+      ...(problem && stage === 'CUSTOMER_CONFIRMED' ? { badge: 'PROBLEM' } : null),
+      // A paperwork change after the hand-over reads apart from the run's own
+      // milestones — a navy chip, so it is found when checking the papers.
+      ...(stage === 'DOCUMENTS_UPDATED'
+        ? { badge: 'DOCUMENTS', tone: 'navy' as const }
+        : null),
     };
   });
 

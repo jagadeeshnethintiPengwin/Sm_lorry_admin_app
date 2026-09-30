@@ -30,11 +30,12 @@ import {
   prettyMobile,
 } from '@components/index';
 import { useApi } from '@hooks/useApi';
+import { bookingsOpsService } from '@services/bookings.service';
+import { poolLabel } from '@utils/driverPool';
 import { ApiError } from '@services/api.client';
 import {
   bookingService,
   customerService,
-  driverService,
   vehicleService,
   type AdminCustomer,
   type TrackingSource,
@@ -70,7 +71,18 @@ const rec = (v: unknown): Record<string, unknown> =>
  * vehicle/driver blank saves a pending booking to assign later. A customer not
  * yet on file is added inline through "Other".
  */
-export const NewTripScreen: React.FC = () => {
+/**
+ * `booking` is New Booking: the same customer, route, load and schedule, saved
+ * as a pending request for Review & Assign — the web panel's `/bookings/new`.
+ * One form rather than two, so the rules for what a booking needs cannot
+ * drift between the screen that dispatches and the screen that only records.
+ */
+export type NewTripMode = 'trip' | 'booking';
+
+export const NewTripScreen: React.FC<{ mode?: NewTripMode }> = ({
+  mode = 'trip',
+}) => {
+  const bookingOnly = mode === 'booking';
   const navigation = useNavigation<Nav>();
   const route = useRoute<RouteProp<RootStackParamList, 'NewTrip'>>();
   // A driver (or vehicle) to dispatch, passed from their profile's "Assign New
@@ -79,8 +91,23 @@ export const NewTripScreen: React.FC = () => {
   const presetDriverId = route.params?.driverId;
   const presetVehicleId = route.params?.vehicleId;
 
-  const vehiclesApi = useApi(() => vehicleService.available(), []);
-  const driversApi = useApi(() => driverService.available(), []);
+  // New Booking assigns nothing, so it reads no fleet.
+  const vehiclesApi = useApi(
+    () => (bookingOnly ? Promise.resolve([]) : vehicleService.available()),
+    [bookingOnly],
+  );
+  /*
+   * Free drivers first, then the off-duty ones, tagged — the office may call
+   * a driver back in (`assignOffDuty`). The list used to hold only the free
+   * ones, so an evening with everyone signed off read "No driver free".
+   */
+  const driversApi = useApi(
+    () =>
+      bookingOnly
+        ? Promise.resolve([])
+        : bookingsOpsService.assignableDrivers(),
+    [bookingOnly],
+  );
   const typesApi = useApi(() => vehicleService.types(), []);
 
   const vehicles = vehiclesApi.data ?? [];
@@ -164,7 +191,7 @@ export const NewTripScreen: React.FC = () => {
     detail: <PaperList papers={vehiclePapers(v, now)} chip="issues" />,
   }));
   const driverOptions = drivers.map(d => ({
-    label: str(rec(rec(d).user).name || rec(d).name),
+    label: poolLabel(str(rec(rec(d).user).name || rec(d).name), d),
     value: str(rec(d).id),
     detail: <PaperList papers={driverPapers(d, now)} />,
   }));
@@ -354,6 +381,8 @@ export const NewTripScreen: React.FC = () => {
         const approved = (await bookingService.approve(bookingId, {
           vehicleId,
           driverId,
+          // Saying so is what lets the office put a signed-off driver on it.
+          ...(chosenDriver?.offDuty ? { assignOffDuty: true } : {}),
           trackingSource,
           ...haltBody(halt, fleetHaltMinutes),
         })) as { trip?: { id?: string } };
@@ -408,13 +437,18 @@ export const NewTripScreen: React.FC = () => {
     halt,
     fleetHaltMinutes,
     navigation,
+    chosenDriver,
   ]);
 
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
-        title="New Trip"
-        subtitle="Raise a trip from the office"
+        title={bookingOnly ? 'New Booking' : 'New Trip'}
+        subtitle={
+          bookingOnly
+            ? 'Raise a request for a customer'
+            : 'Raise a trip from the office'
+        }
         showBack
         backIcon="x"
         onBackPress={navigation.goBack}
@@ -693,7 +727,9 @@ export const NewTripScreen: React.FC = () => {
           />
         </Card>
 
-        {/* ASSIGN */}
+        {/* ASSIGN — not on New Booking, which Review & Assign dispatches. */}
+        {bookingOnly ? null : (
+        <>
         <Text style={[styles.section, styles.sectionGap]}>
           ASSIGN VEHICLE &amp; DRIVER
         </Text>
@@ -783,11 +819,21 @@ export const NewTripScreen: React.FC = () => {
               : 'Leave vehicle & driver blank to save a pending booking and assign it later.'}
           </Text>
         </Card>
+        </>
+        )}
       </Content>
 
       <Footer>
         <Button
-          label={busy ? 'Creating…' : willAssign ? 'Create Trip' : 'Save as booking'}
+          label={
+            busy
+              ? 'Creating…'
+              : bookingOnly
+                ? 'Save booking'
+                : willAssign
+                  ? 'Create Trip'
+                  : 'Save as booking'
+          }
           variant="gold"
           icon="check-circle-2"
           padding={12}

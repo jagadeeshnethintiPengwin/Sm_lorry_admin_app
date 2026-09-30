@@ -30,6 +30,9 @@ import { useApi } from '@hooks/useApi';
 import { useDocumentPicker, useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
 import { PickupDocuments } from './pickup/PickupDocuments';
+import { HaltSettingsCard } from '@components/trips/HaltSettingsCard';
+import { useFleetHaltMinutes } from '@components/inputs/HaltAlertsPicker';
+import { deliveryRemarks } from '@utils/officeForms';
 import { PhotoSourceSheet } from './pickup/PhotoSourceSheet';
 import {
   PICKUP_DOC_TYPES,
@@ -122,6 +125,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
   const { tripId } = useRoute<Rt>().params;
 
   const trip = useApi(() => tripService.get(tripId), [tripId]);
+  const fleetHaltMinutes = useFleetHaltMinutes();
 
   const [mode, setMode] = useState<'complete' | 'cancel' | 'pickup' | null>(
     null,
@@ -162,6 +166,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
   const [receiverPhone, setReceiverPhone] = useState('');
   const [podFiles, setPodFiles] = useState<PickedImage[]>([]);
   const [remarks, setRemarks] = useState('');
+  const [designation, setDesignation] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -292,6 +297,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
     setReceiverName(bookingReceiver);
     setReceiverPhone(data?.booking?.receiverPhone ?? '');
     setRemarks('');
+    setDesignation('');
     setPodFiles([]);
     setMode('complete');
   }, [bookingReceiver, data?.booking?.receiverPhone]);
@@ -329,7 +335,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
         await tripService.complete(tripId, {
           receiverName: receiverName.trim(),
           receiverPhone: phone || undefined,
-          remarks: remarks.trim() || undefined,
+          remarks: deliveryRemarks(designation, remarks) || undefined,
         });
       },
       'Marked delivered',
@@ -339,6 +345,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
     receiverName,
     receiverPhone,
     remarks,
+    designation,
     podFiles,
     run,
     tripId,
@@ -607,6 +614,15 @@ export const UpdateTripStatusScreen: React.FC = () => {
                   value={receiverPhone}
                   onChangeText={setReceiverPhone}
                   keyboardType="phone-pad"
+                />
+                {/* Filed in front of the remarks ("Store Manager · …"), as the
+                    web panel does — the API keeps no column of its own for it. */}
+                <Input
+                  label="Designation (optional)"
+                  placeholder="e.g. Store Manager"
+                  value={designation}
+                  onChangeText={setDesignation}
+                  autoCapitalize="words"
                 />
                 <Input
                   label="Remarks (optional)"
@@ -942,6 +958,29 @@ export const UpdateTripStatusScreen: React.FC = () => {
                 />
               </Card>
             )}
+
+            {/* Idle-halt alerts, changeable while the trip is on the road —
+                the web panel keeps the same switch in its status dialog. */}
+            {live && mode === null ? (
+              <HaltSettingsCard
+                tripId={tripId}
+                trip={data}
+                fleetMinutes={fleetHaltMinutes}
+                disabled={busy}
+                onSaved={message => {
+                  trip.refetch();
+                  setDialog({
+                    tone: 'success',
+                    icon: 'check-circle-2',
+                    title: 'Halt alerts updated',
+                    message,
+                    confirmLabel: 'Done',
+                    onConfirm: () => setDialog(null),
+                  });
+                }}
+                onError={failWith}
+              />
+            ) : null}
           </>
         ) : null}
       </Content>

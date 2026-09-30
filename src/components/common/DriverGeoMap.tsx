@@ -78,6 +78,11 @@ export type DriverGeoMapProps = {
   /** Tapping the (static) preview opens the full-screen map. Ignored when
    *  `interactive`, since there the gestures are the point. */
   onPress?: () => void;
+  /**
+   * Full screen: the status bar / notch height, so the satellite and recentre
+   * buttons sit below it rather than under it.
+   */
+  topInset?: number;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -112,6 +117,7 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   height,
   interactive = false,
   onPress,
+  topInset = 0,
   style,
 }) => {
   const driverPos = driver?.position ?? null;
@@ -136,13 +142,20 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   const [mapReady, setMapReady] = useState(false);
 
   // Everything the map should frame — the live fixes and the trip's endpoints.
-  const framePoints = useMemo<GeoPoint[]>(
-    () =>
-      [driverPos, vehiclePos, pickupPos, dropPos].filter(
-        (p): p is GeoPoint => Boolean(p),
-      ),
-    [driverPos, vehiclePos, pickupPos, dropPos],
-  );
+  // A trip whose booking carries no coordinates (typed in over the phone) but
+  // has a stored road still frames that road's two ends, so a finished trip
+  // with nothing live shows its route rather than "not reported".
+  const roadStart = twoTone ? twoTone.path[0] : null;
+  const roadEnd = twoTone ? twoTone.path[twoTone.path.length - 1] : null;
+  const framePoints = useMemo<GeoPoint[]>(() => {
+    const known = [driverPos, vehiclePos, pickupPos, dropPos].filter(
+      (p): p is GeoPoint => Boolean(p),
+    );
+    if (pickupPos || dropPos || !roadStart || !roadEnd) {
+      return known;
+    }
+    return [...known, roadStart, roadEnd];
+  }, [driverPos, vehiclePos, pickupPos, dropPos, roadStart, roadEnd]);
 
   const region = useMemo<Region>(() => {
     const pts = framePoints;
@@ -395,7 +408,7 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
       {/* Full-screen controls: satellite/road toggle and recentre, the map
           furniture the web panel carries. */}
       {interactive ? (
-        <View style={styles.controls}>
+        <View style={[styles.controls, { top: s(12) + topInset }]}>
           <Pressable
             onPress={() =>
               setMapType(t => (t === 'standard' ? 'hybrid' : 'standard'))
@@ -434,7 +447,9 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
       ) : null}
 
       {/* Static preview: the whole card is a button that opens the full-screen
-          map. The map's own gestures are off, so this overlay gets the tap. */}
+          map. The map's own gestures are off, so this overlay gets the tap —
+          and a labelled "Full screen" button in the corner says so, rather
+          than a bare icon that reads as decoration. */}
       {onPress && !interactive ? (
         <Pressable
           style={StyleSheet.absoluteFill}
@@ -443,7 +458,8 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
           accessibilityLabel="Open full-screen map"
         >
           <View style={styles.expandHint}>
-            <Icon name="maximize-2" size={14} color={palette.white} />
+            <Icon name="maximize-2" size={13} color={palette.navy} strokeWidth={2.4} />
+            <Text style={styles.expandText}>Full screen</Text>
           </View>
         </Pressable>
       ) : null}
@@ -592,13 +608,15 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: s(8),
     right: s(8),
-    width: s(26),
-    height: s(26),
-    borderRadius: radius.sm,
-    backgroundColor: 'rgba(13,38,71,0.72)',
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    height: s(30),
+    paddingHorizontal: s(10),
+    borderRadius: radius.full,
+    backgroundColor: palette.gold,
+    ...shadows.mapMarker,
   },
+  expandText: { ...font(10, '800', { color: palette.navy }), marginLeft: s(5) },
 });
 
 export const DriverGeoMap = memo(DriverGeoMapComponent);

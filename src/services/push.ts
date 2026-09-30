@@ -10,6 +10,7 @@ import {
 } from '@react-native-firebase/messaging';
 
 import { apiClient } from './api.client';
+import { alertsService } from './alerts.service';
 import { session } from './storage';
 
 /**
@@ -156,7 +157,24 @@ export function watchPushToken(): () => void {
 export function watchNotificationTaps(
   onOpen: (link: string | null) => void,
 ): () => void {
+  /*
+   * Opening a push is reading it.
+   *
+   * The server sends the notification's id in the data block (`id`), and the
+   * feed row it belongs to stayed unread after the operator had tapped it,
+   * read it and acted on it — so the dashboard's badge counted work already
+   * done. Marked quietly: a failed mark must never stand between the tap and
+   * the screen it opens.
+   */
+  const markOpened = (data: Record<string, unknown> | undefined) => {
+    const id = data?.id;
+    if (typeof id === 'string' && id) {
+      alertsService.markReadQuietly(id);
+    }
+  };
+
   const stop = onNotificationOpenedApp(getMessaging(), remote => {
+    markOpened(remote?.data);
     const link = remote?.data?.link;
     onOpen(typeof link === 'string' ? link : null);
   });
@@ -170,6 +188,7 @@ export function watchNotificationTaps(
       if (!remote) {
         return;
       }
+      markOpened(remote.data);
       const link = remote.data?.link;
       onOpen(typeof link === 'string' ? link : null);
     })

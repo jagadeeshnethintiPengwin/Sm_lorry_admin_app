@@ -1,53 +1,172 @@
-import React, { useCallback } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { AppHeader, Card, Content, Icon, ListState, Screen } from '@components/index';
+import {
+  AppHeader,
+  Button,
+  Card,
+  Content,
+  Icon,
+  ListState,
+  Screen,
+  Select,
+} from '@components/index';
+import type { IconName } from '@components/common/Icon';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
-import { reportService } from '@services/report.service';
+import { reportService, type FinancialYear } from '@services/report.service';
+import { exportAllReports } from '@services/reportExport.service';
 import { useApi } from '@hooks/useApi';
-import { REPORT_DEFS, rupee } from './reportDefs';
+import {
+  kmLabel,
+  monthBars,
+  rankedWidths,
+  rupeesFull,
+  rupeesShort,
+  volumeBars,
+} from '@utils/financialYear';
+import { REPORT_DEFS } from './reportDefs';
 
 /**
- * Reports hub — the financial-year summary the owner reads first, then the
- * report catalogue (Trip, Invoice, Vehicle, Driver, Customer). Brings the web
- * admin's Reports section to the app; each card opens its rows in ReportView.
+ * Reports — the web panel's `/reports`, laid out for a phone.
+ *
+ *   financial-year picker · six headline figures · monthly revenue vs
+ *   expenses · where the money went · profit & loss by month · top customers
+ *   by revenue · six-month trip volume · top customers by trips · the five
+ *   report tables, and all five in one workbook
+ *
+ * Everything above the tables is one answer — `GET /reports/financial-year` —
+ * which this screen used to read for four numbers and throw the rest away. The
+ * trip volume and the trip ranking are the two small reads the web's Trip
+ * Volume panel makes.
  */
+
+const GREEN = palette.green;
+const VIOLET = '#7c3aed';
+
 export const ReportsScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
+  /** The year on screen — null is "the current one", which the server picks. */
+  const [fy, setFy] = useState<number | null>(null);
   const { data, loading, error, refetch } = useApi(
-    () => reportService.financialYear(),
-    [],
+    () => reportService.financialYear(fy ?? undefined),
+    [fy],
   );
 
-  const kpis = data?.kpis;
+  /*
+   * The picker's years are kept once seen.
+   *
+   * Each answer lists the years on offer, and a year chosen from the list
+   * answers with the same list — but a failed read answers nothing, and a
+   * picker that emptied itself on a network blip would strand the operator on
+   * the year that failed.
+   */
+  const [years, setYears] = useState<FinancialYear['availableFYs']>([]);
+  useEffect(() => {
+    const offered = data?.availableFYs ?? [];
+    setYears(prev => (offered.length >= prev.length ? offered : prev));
+  }, [data]);
+
+  const volume = useApi(() => reportService.tripsPerMonth(), []);
+  const ranking = useApi(() => reportService.topCustomers(), []);
+
+  const [exporting, setExporting] = useState(false);
+  const exportAll = useCallback(async () => {
+    if (exporting) {
+      return;
+    }
+    setExporting(true);
+    try {
+      await exportAllReports();
+    } catch (failure) {
+      Alert.alert(
+        'Could not export the reports',
+        failure instanceof Error
+          ? failure.message
+          : 'The workbook could not be built.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting]);
+
   const openReport = useCallback(
     (kind: string, title: string) =>
       navigation.navigate('ReportView', { kind, title }),
     [navigation],
   );
 
-  const stats: Array<{ label: string; value: string; color: string }> = [
-    { label: 'REVENUE', value: rupee(kpis?.totalRevenue ?? 0), color: palette.navy },
-    { label: 'EXPENSES', value: rupee(kpis?.totalExpenses ?? 0), color: palette.gold },
+  const kpis = data?.kpis;
+  const tiles: Array<{
+    icon: IconName;
+    label: string;
+    value: string;
+    sub?: string;
+    accent: string;
+  }> = [
     {
-      label: 'NET PROFIT',
-      value: rupee(kpis?.netProfit ?? 0),
-      color: (kpis?.netProfit ?? 0) >= 0 ? '#16a34a' : palette.red,
+      icon: 'credit-card',
+      label: 'REVENUE',
+      value: rupeesShort(kpis?.totalRevenue ?? 0),
+      accent: GREEN,
     },
     {
-      label: 'TRIPS DONE',
+      icon: 'receipt',
+      label: 'EXPENSES',
+      value: rupeesShort(kpis?.totalExpenses ?? 0),
+      accent: palette.red,
+    },
+    {
+      icon: 'activity',
+      label: 'NET PROFIT',
+      value: rupeesShort(kpis?.netProfit ?? 0),
+      sub: kpis ? `${kpis.marginPct}% margin` : undefined,
+      accent: (kpis?.netProfit ?? 0) >= 0 ? palette.navy : palette.red,
+    },
+    {
+      icon: 'package-check',
+      label: 'TRIPS DELIVERED',
       value: String(kpis?.tripsCompleted ?? 0),
-      color: palette.navy,
+      sub: kpis ? kmLabel(kpis.totalDistanceKm) : undefined,
+      accent: palette.gold,
+    },
+    {
+      icon: 'tag',
+      label: 'AVG FARE',
+      value: rupeesShort(kpis?.avgFare ?? 0),
+      accent: palette.navy,
+    },
+    {
+      icon: 'users',
+      label: 'ACTIVE CUSTOMERS',
+      value: String(kpis?.activeCustomers ?? 0),
+      sub: kpis ? `${kpis.bookings} bookings` : undefined,
+      accent: VIOLET,
     },
   ];
+
+  const months = useMemo(() => data?.months ?? [], [data]);
+  const bars = useMemo(() => monthBars(months), [months]);
+  const expenses = useMemo(
+    () => rankedWidths(data?.expenseByCategory ?? [], e => e.amount),
+    [data],
+  );
+  const earners = useMemo(
+    () => rankedWidths(data?.topCustomers ?? [], c => c.revenue),
+    [data],
+  );
+  const trend = useMemo(() => volumeBars(volume.data ?? []), [volume.data]);
+  const busiest = useMemo(
+    () => rankedWidths(ranking.data ?? [], c => c.trips),
+    [ranking.data],
+  );
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -67,33 +186,288 @@ export const ReportsScreen: React.FC = () => {
           onRetry={refetch}
         />
 
-        {/* Financial-year summary */}
-        <Card padding={13}>
-          <View style={styles.cardHead}>
-            <Icon name="layout-dashboard" size={13} color={palette.red} />
-            <Text style={styles.cardKicker}>
-              {data?.fy?.label ?? 'FINANCIAL YEAR'}
+        {/* The year — the Indian FY, April to March. */}
+        {years.length > 0 ? (
+          <Select
+            label="Financial year"
+            options={years.map(y => ({
+              label: y.label,
+              value: String(y.startYear),
+            }))}
+            value={data ? String(data.fy.startYear) : fy ? String(fy) : ''}
+            onChange={value => setFy(Number(value))}
+            marginBottom={12}
+          />
+        ) : null}
+
+        {/* Headline figures */}
+        <View style={styles.tiles}>
+          {tiles.map((tile, index) => (
+            <View
+              key={tile.label}
+              style={[styles.tile, index % 2 === 0 && styles.tileLeft]}
+            >
+              <View style={styles.tileHead}>
+                <View
+                  style={[
+                    styles.tileIcon,
+                    { backgroundColor: `${tile.accent}1a` },
+                  ]}
+                >
+                  <Icon name={tile.icon} size={13} color={tile.accent} />
+                </View>
+                {tile.sub ? (
+                  <Text
+                    style={[styles.tileSub, { color: tile.accent }]}
+                    numberOfLines={1}
+                  >
+                    {tile.sub}
+                  </Text>
+                ) : null}
+              </View>
+              <Text style={styles.tileValue} numberOfLines={1}>
+                {tile.value}
+              </Text>
+              <Text style={styles.tileLabel}>{tile.label}</Text>
+            </View>
+          ))}
+        </View>
+
+        {/* Monthly revenue vs expenses */}
+        {months.length > 0 ? (
+          <Card padding={12}>
+            <View style={styles.cardHeadRow}>
+              <Text style={styles.kicker}>MONTHLY REVENUE VS EXPENSES</Text>
+            </View>
+            <View style={styles.legend}>
+              <View style={[styles.legendDot, { backgroundColor: GREEN }]} />
+              <Text style={styles.legendText}>Revenue</Text>
+              <View
+                style={[
+                  styles.legendDot,
+                  styles.legendGap,
+                  { backgroundColor: palette.red },
+                ]}
+              />
+              <Text style={styles.legendText}>Expenses</Text>
+            </View>
+            <View style={styles.chart}>
+              {bars.map((bar, index) => (
+                <View
+                  key={bar.key}
+                  style={[
+                    styles.chartCol,
+                    index < bars.length - 1 && styles.chartColGap,
+                  ]}
+                  accessible
+                  accessibilityLabel={`${bar.label}: revenue ${rupeesFull(
+                    months[index]?.revenue ?? 0,
+                  )}, expenses ${rupeesFull(months[index]?.expenses ?? 0)}`}
+                >
+                  <View style={styles.pair}>
+                    <View
+                      style={[
+                        styles.pairBar,
+                        styles.pairBarGap,
+                        { height: `${bar.revenue}%`, backgroundColor: GREEN },
+                      ]}
+                    />
+                    <View
+                      style={[
+                        styles.pairBar,
+                        {
+                          height: `${bar.expenses}%`,
+                          backgroundColor: palette.red,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.chartLabel} numberOfLines={1}>
+                    {bar.label.slice(0, 3)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </Card>
+        ) : null}
+
+        {/* Where the money went */}
+        {data ? (
+          <Card padding={12}>
+            <Text style={[styles.kicker, styles.kickerGap]}>
+              WHERE MONEY WENT
             </Text>
-          </View>
-          <View style={styles.kpiGrid}>
-            {stats.map(stat => (
-              <View key={stat.label} style={styles.kpiCell}>
-                <Text style={[styles.kpiValue, { color: stat.color }]}>
-                  {stat.value}
+            {expenses.length === 0 ? (
+              <Text style={styles.empty}>No expenses booked this year.</Text>
+            ) : (
+              <>
+                {expenses.map(item => (
+                  <Meter
+                    key={item.category}
+                    label={item.category}
+                    value={rupeesFull(item.amount)}
+                    width={item.width}
+                    color={palette.gold}
+                  />
+                ))}
+                <View style={styles.totalRow}>
+                  <Text style={styles.totalText}>Total</Text>
+                  <Text style={styles.totalText}>
+                    {rupeesFull(data.kpis.totalExpenses)}
+                  </Text>
+                </View>
+              </>
+            )}
+          </Card>
+        ) : null}
+
+        {/* Profit & loss by month */}
+        {months.length > 0 && data ? (
+          <Card padding={12}>
+            <Text style={[styles.kicker, styles.kickerGap]}>
+              PROFIT &amp; LOSS BY MONTH
+            </Text>
+            <View style={[styles.plRow, styles.plHead]}>
+              <Text style={[styles.plMonth, styles.plHeadText]}>Month</Text>
+              <Text style={[styles.plCell, styles.plHeadText]}>Revenue</Text>
+              <Text style={[styles.plCell, styles.plHeadText]}>Expenses</Text>
+              <Text style={[styles.plCell, styles.plHeadText]}>Profit</Text>
+              <Text style={[styles.plTrips, styles.plHeadText]}>Trips</Text>
+            </View>
+            {months.map(m => (
+              <View key={m.key} style={styles.plRow}>
+                <Text style={styles.plMonth}>{m.label}</Text>
+                <Text style={styles.plCell}>{rupeesShort(m.revenue)}</Text>
+                <Text style={styles.plCell}>{rupeesShort(m.expenses)}</Text>
+                <Text
+                  style={[
+                    styles.plCell,
+                    styles.plStrong,
+                    { color: m.profit >= 0 ? GREEN : palette.red },
+                  ]}
+                >
+                  {rupeesShort(m.profit)}
                 </Text>
-                <Text style={styles.kpiLabel}>{stat.label}</Text>
+                <Text style={styles.plTrips}>{m.completed}</Text>
               </View>
             ))}
-          </View>
-          {kpis ? (
-            <Text style={styles.kpiFoot}>
-              {kpis.totalTrips} trips · {kpis.bookings} bookings ·{' '}
-              {kpis.activeCustomers} active customers · {kpis.marginPct}% margin
+            <View style={[styles.plRow, styles.plFoot]}>
+              <Text style={[styles.plMonth, styles.plStrong]}>Total</Text>
+              <Text style={[styles.plCell, styles.plStrong]}>
+                {rupeesShort(data.kpis.totalRevenue)}
+              </Text>
+              <Text style={[styles.plCell, styles.plStrong]}>
+                {rupeesShort(data.kpis.totalExpenses)}
+              </Text>
+              <Text
+                style={[
+                  styles.plCell,
+                  styles.plStrong,
+                  { color: data.kpis.netProfit >= 0 ? GREEN : palette.red },
+                ]}
+              >
+                {rupeesShort(data.kpis.netProfit)}
+              </Text>
+              <Text style={[styles.plTrips, styles.plStrong]}>
+                {data.kpis.tripsCompleted}
+              </Text>
+            </View>
+          </Card>
+        ) : null}
+
+        {/* Top customers · revenue */}
+        {data ? (
+          <Card padding={12}>
+            <Text style={[styles.kicker, styles.kickerGap]}>
+              TOP CUSTOMERS · REVENUE
             </Text>
-          ) : null}
+            {earners.length === 0 ? (
+              <Text style={styles.empty}>No revenue booked this year.</Text>
+            ) : (
+              earners.map(c => (
+                <Meter
+                  key={c.id}
+                  label={c.company || 'Unnamed customer'}
+                  value={rupeesFull(c.revenue)}
+                  width={c.width}
+                  color={palette.navy}
+                />
+              ))
+            )}
+          </Card>
+        ) : null}
+
+        {/* Monthly trip volume — the last six months, whatever the FY. */}
+        <Card padding={12}>
+          <Text style={styles.kicker}>MONTHLY TRIP VOLUME</Text>
+          <Text style={styles.cardTitle}>{trend.period}</Text>
+          {volume.loading && !volume.data ? (
+            <View style={styles.volumeSkeleton} />
+          ) : (
+            <View style={styles.volume}>
+              {trend.bars.map((bar, index) => (
+                <View
+                  key={bar.month}
+                  style={[
+                    styles.chartCol,
+                    index < trend.bars.length - 1 && styles.volumeColGap,
+                  ]}
+                  accessible
+                  accessibilityLabel={`${bar.label}: ${bar.total} trips`}
+                >
+                  <Text style={styles.volumeCount}>{bar.total}</Text>
+                  <View style={styles.volumeTrack}>
+                    <View
+                      style={[styles.volumeBar, { height: `${bar.height}%` }]}
+                    />
+                  </View>
+                  <Text style={styles.chartLabel}>{bar.label}</Text>
+                </View>
+              ))}
+            </View>
+          )}
         </Card>
 
-        <Text style={styles.sectionLabel}>REPORTS</Text>
+        {/* Top customers · trips */}
+        <Card padding={12}>
+          <Text style={[styles.kicker, styles.kickerGap]}>
+            TOP CUSTOMERS · TRIPS
+          </Text>
+          {ranking.loading && !ranking.data ? (
+            <View style={styles.volumeSkeletonShort} />
+          ) : busiest.length === 0 ? (
+            <Text style={styles.empty}>No customer activity yet.</Text>
+          ) : (
+            busiest.map((c, index) => (
+              <Meter
+                key={c.id}
+                label={c.company || 'Unnamed customer'}
+                value={String(c.trips)}
+                width={c.width}
+                color={index === 0 ? palette.gold : palette.navy}
+              />
+            ))
+          )}
+        </Card>
+
+        {/* The tables */}
+        <View style={styles.sectionRow}>
+          <Text style={styles.sectionLabel}>REPORTS</Text>
+          <Button
+            label={exporting ? 'Building…' : 'Export all'}
+            variant="gold"
+            icon="download"
+            iconSize={12}
+            padding={7}
+            paddingHorizontal={12}
+            fontSize={10}
+            gap={5}
+            loading={exporting}
+            disabled={exporting}
+            onPress={exportAll}
+            accessibilityLabel="Export every report as one Excel workbook"
+          />
+        </View>
 
         {REPORT_DEFS.map(def => (
           <Card
@@ -123,34 +497,203 @@ export const ReportsScreen: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
-  cardHead: { flexDirection: 'row', alignItems: 'center' },
-  cardKicker: {
-    ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
-    marginLeft: s(6),
-  },
+/** One labelled bar of a ranked list — a customer, an expense heading. */
+const Meter: React.FC<{
+  label: string;
+  value: string;
+  width: number;
+  color: string;
+}> = ({ label, value, width, color }) => (
+  <View style={styles.meter}>
+    <View style={styles.meterHead}>
+      <Text style={styles.meterLabel} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text style={styles.meterValue}>{value}</Text>
+    </View>
+    <View style={styles.meterTrack}>
+      <View
+        style={[
+          styles.meterFill,
+          { width: `${width}%`, backgroundColor: color },
+        ]}
+      />
+    </View>
+  </View>
+);
 
-  kpiGrid: {
+const styles = StyleSheet.create({
+  tiles: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    marginTop: s(10),
+    marginBottom: s(4),
   },
-  kpiCell: { width: '50%', paddingVertical: s(6) },
-  kpiValue: font(17, '800'),
-  kpiLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.8 }),
-  kpiFoot: {
-    marginTop: s(8),
+  tile: {
+    width: '48.5%',
+    padding: s(11),
+    marginBottom: s(8),
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+    backgroundColor: palette.white,
+  },
+  tileLeft: { marginRight: '3%' },
+  tileHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: s(8),
+  },
+  tileIcon: {
+    width: s(26),
+    height: s(26),
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tileSub: { ...font(8, '800'), flexShrink: 1, marginLeft: s(6) },
+  tileValue: font(17, '800', { color: palette.navy }),
+  tileLabel: {
+    ...font(8, '800', { color: palette.slate500, letterSpacing: 0.6 }),
+    marginTop: s(2),
+  },
+
+  cardHeadRow: { flexDirection: 'row', alignItems: 'center' },
+  kicker: font(9, '800', { color: palette.red, letterSpacing: 1 }),
+  kickerGap: { marginBottom: s(10) },
+  cardTitle: {
+    ...font(12, '800', { color: palette.navy }),
+    marginTop: s(2),
+    marginBottom: s(8),
+  },
+  empty: {
+    ...font(10, '600', { color: palette.slate500 }),
+    textAlign: 'center',
+    paddingVertical: s(14),
+  },
+
+  legend: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(6),
+    marginBottom: s(10),
+  },
+  legendDot: { width: s(8), height: s(8), borderRadius: s(2) },
+  legendGap: { marginLeft: s(12) },
+  legendText: {
+    ...font(9, '700', { color: palette.slate500 }),
+    marginLeft: s(5),
+  },
+
+  chart: { flexDirection: 'row', height: s(130), alignItems: 'flex-end' },
+  chartCol: { flex: 1, height: '100%', alignItems: 'center' },
+  chartColGap: { marginRight: s(3) },
+  pair: {
+    flex: 1,
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  pairBar: {
+    width: s(6),
+    borderTopLeftRadius: s(2),
+    borderTopRightRadius: s(2),
+  },
+  pairBarGap: { marginRight: s(1) },
+  chartLabel: {
+    ...font(8, '700', { color: palette.slate500 }),
+    marginTop: s(4),
+  },
+
+  meter: { marginBottom: s(10) },
+  meterHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: s(4),
+  },
+  meterLabel: {
+    ...font(10, '800', { color: palette.navy }),
+    flex: 1,
+    minWidth: 0,
+    marginRight: s(8),
+  },
+  meterValue: font(10, '800', { color: palette.navy }),
+  meterTrack: {
+    height: s(7),
+    borderRadius: radius.full,
+    backgroundColor: palette.divider,
+    overflow: 'hidden',
+  },
+  meterFill: { height: '100%', borderRadius: radius.full },
+  totalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     paddingTop: s(8),
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: palette.border,
-    ...font(9, '700', { color: palette.slate500 }),
+  },
+  totalText: font(10, '800', { color: palette.navy }),
+
+  plRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(6),
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: palette.divider,
+  },
+  plHead: { paddingTop: 0 },
+  plHeadText: font(8, '800', { color: palette.slate500, letterSpacing: 0.4 }),
+  plFoot: {
+    borderBottomWidth: 0,
+    borderTopWidth: s(1.5),
+    borderTopColor: palette.gray200,
+  },
+  plMonth: { ...font(10, '800', { color: palette.navy }), width: '16%' },
+  plCell: {
+    ...font(10, '600', { color: palette.slate700 }),
+    width: '23%',
+    textAlign: 'right',
+  },
+  plTrips: {
+    ...font(10, '600', { color: palette.slate700 }),
+    width: '15%',
+    textAlign: 'right',
+  },
+  plStrong: font(10, '800', { color: palette.navy }),
+
+  volume: { flexDirection: 'row', height: s(130), alignItems: 'flex-end' },
+  volumeColGap: { marginRight: s(8) },
+  volumeCount: {
+    ...font(9, '800', { color: palette.navy }),
+    marginBottom: s(3),
+  },
+  volumeTrack: { flex: 1, width: '70%', justifyContent: 'flex-end' },
+  volumeBar: {
+    width: '100%',
+    backgroundColor: palette.gold,
+    borderTopLeftRadius: s(4),
+    borderTopRightRadius: s(4),
+  },
+  volumeSkeleton: {
+    height: s(130),
+    borderRadius: radius.md,
+    backgroundColor: palette.surfaceAlt,
+  },
+  volumeSkeletonShort: {
+    height: s(70),
+    borderRadius: radius.md,
+    backgroundColor: palette.surfaceAlt,
   },
 
-  sectionLabel: {
-    marginTop: s(14),
+  sectionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: s(6),
     marginBottom: s(8),
-    ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
   },
+  sectionLabel: font(9, '800', { color: palette.red, letterSpacing: 1 }),
 
   reportRow: { flexDirection: 'row', alignItems: 'center' },
   reportIcon: {

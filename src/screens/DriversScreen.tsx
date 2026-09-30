@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,7 +18,10 @@ import {
   ListState,
   PaperList,
   Screen,
+  Select,
 } from '@components/index';
+import { FilterChips } from '@components/fleet/FilterChips';
+import { LoadMoreFooter } from '@components/fleet/LoadMoreFooter';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -27,18 +30,34 @@ import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { driverService, vehicleService } from '@services/fleet.service';
 import type { AdminDriver } from '@services/fleet.service';
-import { useApi } from '@hooks/useApi';
+import { useDebounced } from '@hooks/useDebounced';
+import { useListExport } from '@hooks/useListExport';
+import { usePagedList } from '@hooks/usePagedList';
 import { driverPapers, type KeyPaper } from '@utils/fleetPapers';
+import {
+  DRIVER_SORTS,
+  DRIVER_TABS,
+  listParams,
+  type DriverStatus,
+} from '@utils/fleetLists';
+import { fetchAllPages, nearBottom, showingLine } from '@utils/paging';
+import { driverExportTable } from '@utils/fleetExport';
 
 /**
  * Screen 10 — Drivers List.
  *
- *   search · Online / On Trip / Offline segmented control · driver cards with
- *   a gradient avatar, presence dot, on-time score, the licence's Issued ·
- *   Valid till with its validity chip, vehicle line and an ONLINE / OFFLINE
- *   pill (or an Assign button when no vehicle) · gold FAB
+ *   search · All / Online / On Trip / Offline chips with the roster's counts ·
+ *   sort by name, rating or tenure · driver cards with a gradient avatar,
+ *   presence dot, rating, the licence's Issued · Valid till with its validity
+ *   chip, vehicle line and an ONLINE / OFFLINE pill (or an Assign button when
+ *   no vehicle) · the next page as the list nears its end · Export · gold FAB
+ *
+ * Status, sort, search (name, mobile or licence number) and the joined window
+ * all go to the server, and the roster is read a page at a time — it used to
+ * be one read of 100 sorted out on the phone, and the "Online" tab quietly
+ * included drivers on a trip, so its count never matched the web panel's.
  */
-type Tab = 'online' | 'on_trip' | 'offline';
+const PAGE = 30;
 
 type DriverRow = {
   id: string;
@@ -55,7 +74,6 @@ type DriverRow = {
   rail?: boolean;
   /** The driving licence — its dates and how long it has left, read today. */
   licence: KeyPaper[];
-  tabs: Tab[];
 };
 
 /**
@@ -119,7 +137,6 @@ function toRow(driver: AdminDriver, now: Date): DriverRow {
     // scroll of drivers before anyone reads a date.
     rail: licence.some(paper => paper.validity?.tone === 'bad'),
     licence,
-    tabs: onTrip ? ['online', 'on_trip'] : online ? ['online'] : ['offline'],
   };
 }
 
@@ -128,41 +145,45 @@ export const DriversScreen: React.FC = () => {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<Tab>('online');
+  const search = useDebounced(query.trim());
+  const [tab, setTab] = useState<'all' | DriverStatus>('all');
+  const [sort, setSort] = useState('name');
   const [range, setRange] = useState<DateRange>(ALL_TIME);
 
-  const { data, loading, error, refetch } = useApi(
-    () => driverService.page({ limit: 100, ...dateRangeParams(range) }),
-    [range.from, range.to],
+  const filters = useMemo(
+    () => ({ status: tab, sort, search, ...dateRangeParams(range) }),
+    [tab, sort, search, range],
   );
+
+  const list = usePagedList<AdminDriver>(
+    (page, limit) => driverService.page(listParams(page, limit, filters)),
+    [filters],
+    PAGE,
+  );
+  const refetch = list.refetch;
 
   const rows = useMemo(() => {
     const now = new Date();
-    return (data?.items ?? []).map(driver => toRow(driver, now));
-  }, [data]);
-
-  const visible = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return rows.filter(driver => {
-      const inTab = driver.tabs.includes(tab);
-      if (!term) {
-        return inTab;
-      }
-      return (
-        inTab &&
-        (driver.name.toLowerCase().includes(term) ||
-          driver.meta.toLowerCase().includes(term))
-      );
-    });
-  }, [query, rows, tab]);
+    return list.items.map(driver => toRow(driver, now));
+  }, [list.items]);
 
   // The API's own tally, which covers the whole roster rather than this page.
-  const counts = data?.meta?.counts;
-  const total = data?.meta?.total ?? rows.length;
-  const onlineCount =
-    counts !== undefined
-      ? (counts.online ?? 0) + (counts.onTrip ?? 0)
-      : rows.filter(r => r.online).length;
+  const counts = (list.meta?.counts ?? {}) as Record<string, number>;
+  const total = Number(list.meta?.total ?? rows.length);
+  const chips = DRIVER_TABS.map(t => ({
+    key: t.key,
+    label: t.label,
+    count: Number(counts[t.countKey] ?? 0),
+  }));
+
+  const exporter = useListExport({
+    title: 'Drivers',
+    fileBase: 'SMT-drivers',
+    buildTable: async () =>
+      driverExportTable(
+        await fetchAllPages((page, limit) => driverService.page(listParams(page, limit, filters))),
+      ),
+  });
 
   /*
    * Which driver is being given a lorry, if any.
@@ -222,9 +243,16 @@ export const DriversScreen: React.FC = () => {
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title="Drivers"
-        subtitle={`${total} total · ${onlineCount} online`}
+        subtitle={
+          exporter.busy
+            ? 'Preparing export…'
+            : `${counts.all ?? total} total · ${(counts.online ?? 0) + (counts.onTrip ?? 0)} on duty`
+        }
         showBack
         onBackPress={navigation.goBack}
+        rightIcon="download"
+        rightAccessibilityLabel="Export drivers"
+        onRightPress={exporter.start}
       />
 
       <View style={styles.searchWrap}>
@@ -237,57 +265,67 @@ export const DriversScreen: React.FC = () => {
             placeholderTextColor={palette.slate400}
             style={styles.searchInput}
             accessibilityLabel="Search drivers"
+            autoCorrect={false}
           />
+          {query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={s(6)}
+            >
+              <Icon name="x" size={14} color={palette.slate400} />
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
-      <View style={styles.tabs}>
-        {(
-          [
-            ['online', `Online ${onlineCount}`],
-            ['on_trip', `On Trip ${counts?.onTrip ?? rows.filter(r => r.onTrip).length}`],
-            [
-              'offline',
-              `Offline ${counts?.offline ?? rows.filter(r => !r.online).length}`,
-            ],
-          ] as Array<[Tab, string]>
-        ).map(([key, label], index, all) => (
-          <Pressable
-            key={key}
-            onPress={() => setTab(key)}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: tab === key }}
-            style={[
-              styles.tab,
-              index < all.length - 1 && styles.tabGap,
-              tab === key && styles.tabOn,
-            ]}
-          >
-            <Text style={tab === key ? styles.tabTextOn : styles.tabText}>
-              {label}
-            </Text>
-          </Pressable>
-        ))}
+      <View style={styles.chipRow}>
+        <FilterChips
+          chips={chips}
+          value={tab}
+          onChange={setTab}
+          label="Driver status"
+          style={styles.chipsFlex}
+        />
+        <Select
+          options={DRIVER_SORTS}
+          value={sort}
+          onChange={setSort}
+          marginBottom={0}
+          containerStyle={styles.sort}
+        />
       </View>
 
       <DateFilter range={range} onChange={setRange} label="Joined" />
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
+      <Content
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom
+        scrollEventThrottle={200}
+        onScroll={e => {
+          if (nearBottom(e.nativeEvent)) {
+            list.loadMore();
+          }
+        }}
+        refreshControl={<RefreshControl refreshing={list.refreshing} onRefresh={refetch} />}
+      >
         <ListState
-          loading={loading}
-          error={error}
-          empty={visible.length === 0}
+          loading={list.loading}
+          error={list.error}
+          empty={rows.length === 0}
           what="drivers"
           emptyIcon="user-plus"
           emptyHint={
-            query.trim()
-              ? 'Nothing matches that search.'
+            search || tab !== 'all' || range.preset !== 'all'
+              ? 'No drivers match these filters.'
               : 'Add a driver with the + button to get started.'
           }
           onRetry={refetch}
         />
 
-        {visible.map(driver => (
+        {rows.map(driver => (
           <Card
             key={driver.id}
             padding={11}
@@ -398,6 +436,15 @@ export const DriversScreen: React.FC = () => {
             </View>
           </Card>
         ))}
+
+        {!list.loading ? (
+          <LoadMoreFooter
+            caption={showingLine(rows.length, total, 'drivers')}
+            hasMore={list.hasMore}
+            loadingMore={list.loadingMore}
+            onLoadMore={list.loadMore}
+          />
+        ) : null}
       </Content>
 
       {/* FAB */}
@@ -464,27 +511,9 @@ const styles = StyleSheet.create({
     ...font(11, '600', { color: palette.navy }),
   },
 
-  tabs: {
-    flexDirection: 'row',
-    backgroundColor: palette.navyTint,
-    // Paired with `searchWrap.paddingBottom` above — the two together are the
-    // gap the eye actually sees.
-    marginTop: s(7),
-    marginHorizontal: s(12),
-    borderRadius: radius.lg,
-    padding: s(3),
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: s(6),
-    paddingHorizontal: s(4),
-    borderRadius: radius.md,
-    alignItems: 'center',
-  },
-  tabGap: { marginRight: s(2) },
-  tabOn: { backgroundColor: palette.navy },
-  tabText: font(9, '700', { color: palette.slate500 }),
-  tabTextOn: font(9, '800', { color: palette.white }),
+  chipRow: { flexDirection: 'row', alignItems: 'center', paddingRight: s(12) },
+  chipsFlex: { flex: 1, paddingRight: s(8) },
+  sort: { width: s(96), marginTop: s(10) },
 
   contentTop: { paddingTop: s(10) },
 

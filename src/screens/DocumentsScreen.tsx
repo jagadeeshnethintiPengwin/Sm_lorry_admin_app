@@ -1,9 +1,8 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
-  Share,
+  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
@@ -11,269 +10,227 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
-
-import {
-  documentService,
-  type AdminDocument,
-} from '@services/fleet.service';
-import { useApi } from '@hooks/useApi';
-import { openExternalUrl } from '@utils/openExternalUrl';
-import { isImageDoc } from '@utils/mediaUrl';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   AppHeader,
-  BlinkDot,
+  Button,
   Card,
+  Checkbox,
+  ConfirmDialog,
   Content,
+  Footer,
   Icon,
   IconWell,
   ImageViewerModal,
+  ListState,
   Screen,
+  Toast,
 } from '@components/index';
+import type { IconName } from '@components/common/Icon';
+import { FilterChips, type FilterChip } from '@components/fleet/FilterChips';
+import { LoadMoreFooter } from '@components/fleet/LoadMoreFooter';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
-import type { IconName } from '@components/common/Icon';
+import type { RootStackParamList } from '@navigation/types';
+import { usePagedList } from '@hooks/usePagedList';
+import { useDocumentOpener } from '@hooks/useDocumentOpener';
+import { archiveService } from '@services/fleetRecords.service';
+import {
+  DOCUMENT_KINDS,
+  KIND_CHIP,
+  dayOf,
+  deleteTitle,
+  formatSize,
+  groupByShipment,
+  kindCounts,
+  matchesArchiveSearch,
+  type ArchiveDocument,
+} from '@utils/documentsArchive';
+import { nearBottom, showingLine } from '@utils/paging';
 
 /**
  * Screen 24 — Documents.
  *
- *   search · In Transit / Delivered / Incomplete tabs · per-trip groups with a
- *   gold left rail, "n of 5 documents attached" progress rail, and the file
- *   rows on a `#f7f9fc` tray with view + download buttons
+ *   search · a chip per document type with its count · the documents grouped
+ *   by the shipment they belong to (trip, booking only, or not filed), each
+ *   group with its "n of m attached" rail · per file: open, share, delete ·
+ *   Select mode for deleting several at once
+ *
+ * The archive is read a page at a time and filtered by type on the server;
+ * it used to be one read of 100 rows, so anything older was simply not there.
+ * Tapping a file opens its own screen (preview, details, delete).
+ *
+ * The web panel's "Upload Documents" is deliberately not here: it records a
+ * file's name and size and stores no file, so it would only add rows nobody
+ * can open. Paperwork is filed against its trip, where the file is real.
  */
-type Tab = 'transit' | 'delivered' | 'incomplete';
+type Kind = 'all' | (typeof DOCUMENT_KINDS)[number];
 
-type DocFile = {
-  id: string;
-  name: string;
-  meta: string;
-  hasFile: boolean;
-  /** Whether the file is an image (opens in-app) rather than a PDF (opens out). */
-  isImage: boolean;
-  icon: IconName;
-  bg: string;
-  color: string;
-};
+const PAGE = 50;
+/** The bulk route takes at most 200 ids a call. */
+const BULK_MAX = 200;
 
-type TripGroup = {
-  id: string;
-  reference: string;
-  route: string;
-  status: string;
-  attached: number;
-  total: number;
-  tab: Tab;
-  files: DocFile[];
-};
-
-/** How each kind of paperwork is drawn. Keyed by the API's `kind`. */
-const DOC_STYLE: Record<string, { icon: IconName; bg: string; color: string }> = {
+const KIND_STYLE: Record<string, { icon: IconName; bg: string; color: string }> = {
   WAYBILL: { icon: 'file-text', bg: palette.navyTint, color: palette.navy },
   EWAY: { icon: 'scroll-text', bg: palette.goldTint, color: palette.gold },
   INVOICE: { icon: 'receipt', bg: palette.navyTint, color: palette.navy },
   LR: { icon: 'file-check', bg: palette.goldTint, color: palette.gold },
+  CHALLAN: { icon: 'file-check', bg: palette.goldTint, color: palette.gold },
   POD: { icon: 'package-check', bg: palette.redTint, color: palette.red },
-  OTHER: { icon: 'file-text', bg: palette.navyTint, color: palette.navy },
+  OTHER: { icon: 'folder-archive', bg: palette.navyTint, color: palette.navy },
 };
 
-/** `2004170` -> `2.0 MB`. The API stores bytes; nobody reads bytes. */
-function formatSize(bytes: number): string {
-  if (!bytes) {
-    return 'Unknown size';
-  }
-  return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** `2026-08-13T06:26:00Z` -> `13 Aug`. */
-function formatDay(iso?: string): string {
-  if (!iso) {
-    return '';
-  }
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? ''
-    : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-}
-
-/**
- * The archive, grouped by the shipment each document belongs to.
- *
- * `GROUPS` was three invented trips carrying eleven invented files — the same
- * "Waybill.pdf · 342 KB · Just now" shown to every office — while
- * `/documents` served the real archive the whole time. Documents filed
- * against nothing in particular are collected under one heading rather than
- * dropped, because an unattached scan is exactly the one somebody needs to
- * find and re-file.
- */
-function toGroups(documents: AdminDocument[]): TripGroup[] {
-  const byRef = new Map<string, TripGroup>();
-
-  for (const doc of documents) {
-    const trip = (doc.trip as { reference?: string } | null)?.reference;
-    const booking = (doc.booking as { reference?: string } | null)?.reference;
-    const reference = trip ?? booking ?? null;
-    const key = reference ?? '__unfiled__';
-
-    let group = byRef.get(key);
-    if (!group) {
-      group = {
-        id: key,
-        reference: reference ? `#${reference}` : 'Not filed against a trip',
-        route: reference
-          ? trip
-            ? 'Trip paperwork'
-            : 'Booking paperwork'
-          : 'Uploaded without a trip or booking',
-        status: trip ? 'TRIP' : booking ? 'BOOKING' : 'UNFILED',
-        attached: 0,
-        total: 0,
-        tab: trip ? 'transit' : booking ? 'delivered' : 'incomplete',
-        files: [],
-      };
-      byRef.set(key, group);
-    }
-
-    const kind = String(doc.kind ?? 'OTHER');
-    const style = DOC_STYLE[kind] ?? DOC_STYLE.OTHER;
-    group.files.push({
-      id: String(doc.id),
-      name: String(doc.name ?? kind),
-      meta: [formatSize(Number(doc.sizeBytes ?? 0)), formatDay(String(doc.createdAt ?? ''))]
-        .filter(Boolean)
-        .join(' · '),
-      icon: style.icon,
-      bg: style.bg,
-      color: style.color,
-      /* A row with no stored file cannot be opened — say so on the row. */
-      hasFile: Boolean(doc.fileUrl),
-      // An image opens in-app; a PDF (waybill, invoice) still hands off outside.
-      isImage: isImageDoc(String(doc.fileUrl ?? ''), doc.name),
-    });
-  }
-
-  for (const group of byRef.values()) {
-    group.attached = group.files.filter(f => f.hasFile).length;
-    group.total = group.files.length;
-  }
-
-  return [...byRef.values()];
-}
-
-const TABS: Array<[Tab, string, boolean]> = [
-  ['transit', 'In Transit', false],
-  ['delivered', 'Delivered', false],
-  // The count is appended live in the render — it was a fixed "8" that never
-  // reflected how many groups are actually incomplete.
-  ['incomplete', 'Incomplete', true],
-];
+const FILING_LABEL: Record<string, string> = {
+  TRIP: 'TRIP',
+  BOOKING: 'BOOKING',
+  UNFILED: 'NOT FILED',
+};
 
 export const DocumentsScreen: React.FC = () => {
-  const navigation = useNavigation();
-
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<Tab>('transit');
+  const [kind, setKind] = useState<Kind>('all');
 
-  /* The real archive. Re-read on focus so a fresh upload shows up. */
-  const archive = useApi(() => documentService.list({ limit: 100 }), []);
-  const groups = useMemo(
-    () => toGroups(archive.data ?? []),
-    [archive.data],
+  const list = usePagedList<ArchiveDocument>(
+    (page, limit) => archiveService.page({ page, limit, kind }),
+    [kind],
+    PAGE,
   );
 
-  const [openingDoc, setOpeningDoc] = useState<string | null>(null);
-
-  /** The file currently open in the in-app image viewer, if any. */
-  const [viewer, setViewer] = useState<{ uri: string; title: string } | null>(
-    null,
-  );
-  const closeViewer = useCallback(() => setViewer(null), []);
-
-  /**
-   * Opens one, through a signed link.
-   *
-   * Both buttons on every row were `Pressable`s with no `onPress` — they
-   * rendered, they pressed, and nothing happened, on a screen whose entire
-   * purpose is getting at the paperwork. An image opens in-app in the viewer
-   * below; a PDF, which has no in-app renderer, still hands off to the OS.
+  /*
+   * The chips' numbers. The server counts within the filter it was given, so
+   * a list narrowed to POD says there are no invoices. The whole archive's
+   * tally is kept from the last unfiltered read, and the picked kind's own
+   * count refreshed from each filtered one.
    */
-  const viewDocument = useCallback(
-    async (id: string, name: string, isImage: boolean) => {
-      setOpeningDoc(id);
-      try {
-        const url = await documentService.downloadUrl(id);
-        if (isImage) {
-          setViewer({ uri: url, title: name });
-        } else {
-          await openExternalUrl(url);
-        }
-      } catch (failure) {
-        Alert.alert(
-          'Could not open it',
-          failure instanceof Error
-            ? failure.message
-            : 'That document is not available.',
-        );
-      } finally {
-        setOpeningDoc(null);
-      }
-    },
-    [],
-  );
-
-  /**
-   * Hands the link to the system share sheet.
-   *
-   * Distinct from viewing on purpose: the two buttons used to be
-   * indistinguishable because neither did anything. Sharing is what "download"
-   * means on a phone — the sheet offers Save to Files, mail, WhatsApp — and it
-   * needs no extra library to do it.
-   */
-  const shareDocument = useCallback(async (id: string, name: string) => {
-    setOpeningDoc(id);
-    try {
-      const url = await documentService.downloadUrl(id);
-      await Share.share({ url, message: `${name}\n${url}` });
-    } catch (failure) {
-      Alert.alert(
-        'Could not share it',
-        failure instanceof Error
-          ? failure.message
-          : 'That document is not available.',
-      );
-    } finally {
-      setOpeningDoc(null);
+  const [tally, setTally] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    const counts = list.meta?.counts as Record<string, number> | undefined;
+    if (!counts) {
+      return;
     }
+    if (kind === 'all') {
+      setTally(counts);
+    } else {
+      setTally(prev => ({ ...(prev ?? {}), [kind]: Number(counts[kind] ?? 0) }));
+    }
+  }, [kind, list.meta]);
+  const counts = useMemo(() => kindCounts(tally), [tally]);
+
+  const chips = useMemo<Array<FilterChip<Kind>>>(
+    () => [
+      { key: 'all', label: 'All', count: counts.all },
+      ...DOCUMENT_KINDS.map(k => ({ key: k as Kind, label: KIND_CHIP[k], count: counts[k] })),
+    ],
+    [counts],
+  );
+
+  /*
+   * Search reads the name and the trip or booking a file is filed under — the
+   * office mostly searches by trip number, which the server's own search
+   * (file names only) cannot find. It runs over the rows loaded, and while a
+   * search is typed the rest of the archive keeps loading behind it, so a
+   * match on page six is found without scrolling to it.
+   */
+  const term = query.trim();
+  const { hasMore, loading, loadingMore, loadMore } = list;
+  useEffect(() => {
+    if (term && hasMore && !loading && !loadingMore) {
+      loadMore();
+    }
+  }, [term, hasMore, loading, loadingMore, loadMore, list.items.length]);
+
+  const visible = useMemo(
+    () => (term ? list.items.filter(d => matchesArchiveSearch(d, term)) : list.items),
+    [list.items, term],
+  );
+  const groups = useMemo(() => groupByShipment(visible), [visible]);
+
+  const opener = useDocumentOpener();
+
+  // ------------------------------------------------------------- selecting
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const toggle = useCallback((id: string) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+  const stopSelecting = useCallback(() => {
+    setSelecting(false);
+    setSelected(new Set());
+  }, []);
+  const allVisibleSelected =
+    visible.length > 0 && visible.every(d => selected.has(String(d.id)));
+
+  // --------------------------------------------------------------- deleting
+  const [pendingDelete, setPendingDelete] = useState<ArchiveDocument[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const askDelete = useCallback((docs: ArchiveDocument[]) => {
+    if (docs.length === 0) {
+      return;
+    }
+    setDeleteError(null);
+    setPendingDelete(docs);
   }, []);
 
-  const visible = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return groups.filter(group => {
-      const inTab = group.tab === tab;
-      if (!term) {
-        return inTab;
+  const confirmDelete = useCallback(async () => {
+    if (!pendingDelete) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const ids = pendingDelete.map(d => String(d.id));
+      if (ids.length === 1) {
+        await archiveService.remove(ids[0]);
+      } else {
+        for (let i = 0; i < ids.length; i += BULK_MAX) {
+          await archiveService.removeMany(ids.slice(i, i + BULK_MAX));
+        }
       }
-      return (
-        inTab &&
-        (group.reference.toLowerCase().includes(term) ||
-          group.route.toLowerCase().includes(term) ||
-          // Searching by file name matters more here than by trip: an
-          // operator hunting "e-way" does not know which trip it was on.
-          group.files.some(file => file.name.toLowerCase().includes(term)))
+      setToast(ids.length === 1 ? 'Document deleted.' : `${ids.length} documents deleted.`);
+      setPendingDelete(null);
+      stopSelecting();
+      list.refetch();
+    } catch (failure) {
+      setDeleteError(
+        failure instanceof Error ? failure.message : 'The documents could not be deleted.',
       );
-    });
-  }, [groups, query, tab]);
+    } finally {
+      setDeleting(false);
+    }
+  }, [list, pendingDelete, stopSelecting]);
+
+  const total = Number(list.meta?.total ?? list.items.length);
 
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
         title="Documents"
-        subtitle="Trip-wise archive"
+        subtitle={
+          selecting
+            ? `${selected.size} selected`
+            : `${counts.all || total} documents · trip-wise archive`
+        }
         showBack
         onBackPress={navigation.goBack}
+        showRightSlot
+        rightIcon={selecting ? 'x' : 'clipboard-check'}
+        rightAccessibilityLabel={selecting ? 'Stop selecting' : 'Select documents'}
+        onRightPress={selecting ? stopSelecting : () => setSelecting(true)}
       />
 
       <View style={styles.searchWrap}>
@@ -282,76 +239,76 @@ export const DocumentsScreen: React.FC = () => {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search by trip ID or route..."
+            placeholder="Search by trip ID or file name..."
             placeholderTextColor={palette.slate400}
             style={styles.searchInput}
             accessibilityLabel="Search documents"
+            autoCapitalize="characters"
+            autoCorrect={false}
           />
+          {query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={s(6)}
+            >
+              <Icon name="x" size={14} color={palette.slate400} />
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
-      <View style={styles.tabs}>
-        {TABS.map(([key, label, gold], index) => {
-          const on = tab === key;
-          // The live count of incomplete groups, appended to that tab only.
-          const count =
-            key === 'incomplete'
-              ? groups.filter(g => g.tab === 'incomplete').length
-              : 0;
-          const shown =
-            key === 'incomplete' && count > 0 ? `${label} ${count}` : label;
-          return (
-            <Pressable
-              key={key}
-              onPress={() => setTab(key)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: on }}
-              style={[
-                styles.tab,
-                index > 0 && styles.tabGap,
-                on && styles.tabOn,
-              ]}
-            >
-              <Text
-                style={
-                  on
-                    ? styles.tabTextOn
-                    : gold
-                    ? styles.tabTextGold
-                    : styles.tabText
-                }
-              >
-                {shown}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      <FilterChips chips={chips} value={kind} onChange={setKind} label="Document type" />
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
-        {visible.map(group => (
-          <Card
-            key={group.id}
-            padding={0}
-            clip
-            accentColor={palette.gold}
-            accentWidth={3}
-          >
+      <Content
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom={!selecting}
+        scrollEventThrottle={200}
+        onScroll={e => {
+          if (nearBottom(e.nativeEvent)) {
+            list.loadMore();
+          }
+        }}
+        refreshControl={
+          <RefreshControl refreshing={list.refreshing} onRefresh={list.refetch} />
+        }
+      >
+        <ListState
+          loading={list.loading}
+          error={list.error}
+          empty={groups.length === 0}
+          what="documents"
+          emptyIcon="folder-archive"
+          emptyHint={
+            term
+              ? list.hasMore
+                ? 'Still searching the rest of the archive…'
+                : 'Nothing matches that search.'
+              : kind === 'all'
+                ? 'Paperwork filed against trips lands here.'
+                : 'No documents of this type.'
+          }
+          onRetry={list.refetch}
+        />
+
+        {groups.map(group => (
+          <Card key={group.key} padding={0} clip accentColor={palette.gold} accentWidth={3}>
             <View style={styles.groupHead}>
               <View style={styles.groupTop}>
                 <View style={styles.groupTitleBlock}>
-                  <Text style={styles.groupRef}>{group.reference}</Text>
-                  <Text style={styles.groupRoute}>{group.route}</Text>
+                  <Text style={styles.groupRef}>{group.title}</Text>
+                  <Text style={styles.groupRoute}>{group.subtitle}</Text>
                 </View>
                 <View style={styles.statusChip}>
-                  <BlinkDot color={palette.gold} size={5} />
-                  <Text style={styles.statusText}>{group.status}</Text>
+                  <Text style={styles.statusText}>{FILING_LABEL[group.filing]}</Text>
                 </View>
               </View>
 
               <View style={styles.progressRow}>
                 <Text style={styles.progressText}>
-                  {group.attached} of {group.total} documents attached
+                  {group.attached} of {group.docs.length} with a file attached
                 </Text>
                 <View style={styles.track}>
                   <LinearGradient
@@ -360,7 +317,7 @@ export const DocumentsScreen: React.FC = () => {
                     end={{ x: 1, y: 0 }}
                     style={[
                       styles.fill,
-                      { width: `${(group.attached / group.total) * 100}%` },
+                      { width: `${(group.attached / Math.max(1, group.docs.length)) * 100}%` },
                     ]}
                   />
                 </View>
@@ -368,95 +325,192 @@ export const DocumentsScreen: React.FC = () => {
             </View>
 
             <View style={styles.tray}>
-              {group.files.map(file => (
-                <View key={file.id} style={styles.fileRow}>
-                  <View style={styles.fileLeft}>
-                    <IconWell
-                      icon={file.icon}
-                      size={26}
-                      iconSize={14}
-                      backgroundColor={file.bg}
-                      color={file.color}
-                      borderRadius={radius.md}
-                    />
-                    <View style={styles.fileBody}>
-                      <Text style={styles.fileName} numberOfLines={1}>
-                        {file.name}
-                      </Text>
-                      <Text style={styles.fileMeta}>{file.meta}</Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.fileActions}>
-                    {/*
-                      Dimmed rather than hidden when there is no stored file:
-                      the row is still a record that the paperwork is expected,
-                      and an operator needs to see that it is missing.
-                    */}
-                    <Pressable
-                      onPress={() =>
-                        viewDocument(file.id, file.name, file.isImage)
+              {group.docs.map(doc => {
+                const id = String(doc.id);
+                const k = String(doc.kind ?? 'OTHER').toUpperCase();
+                const look = KIND_STYLE[k] ?? KIND_STYLE.OTHER;
+                const hasFile = Boolean(doc.fileUrl);
+                const name = String(doc.name ?? k);
+                const checked = selected.has(id);
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() =>
+                      selecting
+                        ? toggle(id)
+                        : navigation.navigate('DocumentDetails', { documentId: id })
+                    }
+                    onLongPress={() => {
+                      if (!selecting) {
+                        setSelecting(true);
                       }
-                      disabled={!file.hasFile || openingDoc !== null}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        file.hasFile
-                          ? `View ${file.name}`
-                          : `${file.name} — no file stored`
-                      }
-                      accessibilityState={{
-                        disabled: !file.hasFile,
-                        busy: openingDoc === file.id,
-                      }}
-                      style={({ pressed }) => [
-                        styles.iconBtn,
-                        !file.hasFile && styles.iconBtnDisabled,
-                        pressed && file.hasFile && styles.pressed,
-                      ]}
-                    >
-                      {openingDoc === file.id ? (
-                        <ActivityIndicator size="small" color={palette.navy} />
-                      ) : (
-                        <Icon
-                          name="eye"
-                          size={13}
-                          color={file.hasFile ? palette.navy : palette.slate400}
+                      toggle(id);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={selecting ? `${checked ? 'Deselect' : 'Select'} ${name}` : `Open ${name}`}
+                    accessibilityState={selecting ? { selected: checked } : undefined}
+                    style={({ pressed }) => [
+                      styles.fileRow,
+                      checked && styles.fileRowOn,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={styles.fileLeft}>
+                      {selecting ? (
+                        <Checkbox
+                          checked={checked}
+                          onValueChange={() => toggle(id)}
+                          accessibilityLabel={`Select ${name}`}
+                          style={styles.check}
                         />
-                      )}
-                    </Pressable>
-                    <Pressable
-                      onPress={() => shareDocument(file.id, file.name)}
-                      disabled={!file.hasFile || openingDoc !== null}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Share ${file.name}`}
-                      accessibilityState={{ disabled: !file.hasFile }}
-                      style={({ pressed }) => [
-                        styles.iconBtn,
-                        styles.iconBtnGap,
-                        !file.hasFile && styles.iconBtnDisabled,
-                        pressed && file.hasFile && styles.pressed,
-                      ]}
-                    >
-                      <Icon
-                        name="download"
-                        size={13}
-                        color={file.hasFile ? palette.navy : palette.slate400}
+                      ) : null}
+                      <IconWell
+                        icon={look.icon}
+                        size={26}
+                        iconSize={14}
+                        backgroundColor={look.bg}
+                        color={look.color}
+                        borderRadius={radius.md}
                       />
-                    </Pressable>
-                  </View>
-                </View>
-              ))}
+                      <View style={styles.fileBody}>
+                        <Text style={styles.fileName} numberOfLines={1}>
+                          {name}
+                        </Text>
+                        <Text style={styles.fileMeta} numberOfLines={1}>
+                          {[KIND_CHIP[k] ?? k, hasFile ? formatSize(doc.sizeBytes) : 'No file', dayOf(doc.createdAt)]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {!selecting ? (
+                      <View style={styles.fileActions}>
+                        <Pressable
+                          onPress={() => opener.view(doc)}
+                          disabled={!hasFile || opener.openingId !== null}
+                          accessibilityRole="button"
+                          accessibilityLabel={hasFile ? `View ${name}` : `${name} — no file stored`}
+                          accessibilityState={{
+                            disabled: !hasFile,
+                            busy: opener.openingId === id,
+                          }}
+                          style={({ pressed }) => [
+                            styles.iconBtn,
+                            !hasFile && styles.iconBtnDisabled,
+                            pressed && hasFile && styles.pressed,
+                          ]}
+                        >
+                          {opener.openingId === id ? (
+                            <ActivityIndicator size="small" color={palette.navy} />
+                          ) : (
+                            <Icon name="eye" size={13} color={hasFile ? palette.navy : palette.slate400} />
+                          )}
+                        </Pressable>
+                        <Pressable
+                          onPress={() => opener.share(doc)}
+                          disabled={!hasFile || opener.openingId !== null}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Share ${name}`}
+                          accessibilityState={{ disabled: !hasFile }}
+                          style={({ pressed }) => [
+                            styles.iconBtn,
+                            styles.iconBtnGap,
+                            !hasFile && styles.iconBtnDisabled,
+                            pressed && hasFile && styles.pressed,
+                          ]}
+                        >
+                          <Icon name="share-2" size={13} color={hasFile ? palette.navy : palette.slate400} />
+                        </Pressable>
+                        <Pressable
+                          onPress={() => askDelete([doc])}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Delete ${name}`}
+                          style={({ pressed }) => [
+                            styles.iconBtn,
+                            styles.iconBtnGap,
+                            styles.iconBtnRed,
+                            pressed && styles.pressed,
+                          ]}
+                        >
+                          <Icon name="trash-2" size={13} color={palette.red} />
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
             </View>
           </Card>
         ))}
+
+        {!list.loading && !term ? (
+          <LoadMoreFooter
+            caption={showingLine(list.items.length, total, 'documents')}
+            hasMore={list.hasMore}
+            loadingMore={list.loadingMore}
+            onLoadMore={list.loadMore}
+          />
+        ) : null}
       </Content>
 
-      {/* An image document, read inside the app. */}
+      <Toast message={toast} onHide={() => setToast(null)} />
+
+      {selecting ? (
+        <Footer>
+          <View style={styles.footerRow}>
+            <Button
+              label={allVisibleSelected ? 'Clear' : 'Select all'}
+              variant="outline"
+              icon="clipboard-check"
+              padding={11}
+              fontSize={11.5}
+              flex={1}
+              borderColor={palette.border}
+              onPress={() =>
+                setSelected(
+                  allVisibleSelected ? new Set() : new Set(visible.map(d => String(d.id))),
+                )
+              }
+              style={styles.footerGap}
+            />
+            <Button
+              label={selected.size ? `Delete ${selected.size}` : 'Delete'}
+              variant="red"
+              icon="trash-2"
+              padding={11}
+              fontSize={11.5}
+              flex={1.3}
+              disabled={selected.size === 0}
+              onPress={() => askDelete(list.items.filter(d => selected.has(String(d.id))))}
+            />
+          </View>
+        </Footer>
+      ) : null}
+
+      <ConfirmDialog
+        visible={pendingDelete !== null}
+        tone="danger"
+        icon="trash-2"
+        title={deleteTitle((pendingDelete ?? []).map(d => String(d.name ?? 'document')))}
+        message={
+          deleteError ??
+          (pendingDelete && pendingDelete.length > 1
+            ? 'They are removed from the archive. This cannot be undone.'
+            : 'It is removed from the archive. This cannot be undone.')
+        }
+        confirmLabel={deleting ? 'Deleting…' : 'Delete'}
+        cancelLabel="Keep"
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => (deleting ? undefined : setPendingDelete(null))}
+      />
+
       <ImageViewerModal
-        visible={viewer !== null}
-        uri={viewer?.uri}
-        title={viewer?.title}
-        onClose={closeViewer}
+        visible={opener.viewer !== null}
+        uri={opener.viewer?.uri}
+        title={opener.viewer?.title}
+        onClose={opener.closeViewer}
       />
     </Screen>
   );
@@ -483,30 +537,9 @@ const styles = StyleSheet.create({
   searchInput: {
     flex: 1,
     padding: 0,
-    marginLeft: s(8),
+    marginHorizontal: s(8),
     ...font(11, '600', { color: palette.navy }),
   },
-
-  tabs: {
-    flexDirection: 'row',
-    backgroundColor: palette.navyTint,
-    marginTop: s(12),
-    marginHorizontal: s(12),
-    borderRadius: radius.lg,
-    padding: s(3),
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: s(6),
-    paddingHorizontal: s(4),
-    borderRadius: radius.md,
-    alignItems: 'center',
-  },
-  tabGap: { marginLeft: s(2) },
-  tabOn: { backgroundColor: palette.navy },
-  tabText: font(9, '700', { color: palette.slate500 }),
-  tabTextGold: font(9, '800', { color: palette.gold }),
-  tabTextOn: font(9, '800', { color: palette.white }),
 
   contentTop: { paddingTop: s(10) },
 
@@ -524,17 +557,12 @@ const styles = StyleSheet.create({
     marginTop: s(1),
   },
   statusChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: s(3),
     paddingHorizontal: s(8),
     backgroundColor: palette.goldTint,
     borderRadius: s(20),
   },
-  statusText: {
-    ...font(8, '800', { color: palette.goldText, letterSpacing: 0.5 }),
-    marginLeft: s(4),
-  },
+  statusText: font(8, '800', { color: palette.goldText, letterSpacing: 0.5 }),
 
   progressRow: { flexDirection: 'row', alignItems: 'center' },
   progressText: font(9, '800', { color: palette.navy }),
@@ -563,19 +591,24 @@ const styles = StyleSheet.create({
     backgroundColor: palette.white,
     borderRadius: radius.md,
     marginBottom: s(5),
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.white,
   },
+  fileRowOn: { borderColor: palette.navy, backgroundColor: palette.navyTint },
   fileLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
     minWidth: 0,
   },
+  check: { marginRight: s(8) },
   fileBody: { flex: 1, minWidth: 0, marginLeft: s(8) },
   fileName: font(10, '800', { color: palette.navy }),
   fileMeta: font(8, '400', { color: palette.slate500 }),
-  fileActions: { flexDirection: 'row' },
+  fileActions: { flexDirection: 'row', marginLeft: s(6) },
   iconBtnGap: { marginLeft: s(4) },
   iconBtnDisabled: { opacity: 0.45 },
+  iconBtnRed: { backgroundColor: palette.redTint, borderColor: palette.redSoft },
   iconBtn: {
     width: s(26),
     height: s(26),
@@ -588,4 +621,6 @@ const styles = StyleSheet.create({
   },
 
   pressed: { opacity: 0.75 },
+  footerRow: { flexDirection: 'row' },
+  footerGap: { marginRight: s(8) },
 });

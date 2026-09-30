@@ -110,10 +110,20 @@ export type VehicleTrail = {
   stops: Array<{ minutes: number }>;
 };
 
-/** `GET vehicles/trackers/trails?minutes=N`. */
+/**
+ * `GET vehicles/trackers/trails` — `?minutes=N` (up to 7 days) or
+ * `?from=&to=` (ISO, up to 7 days), with `&registration=` for one lorry.
+ */
 export type TrailsResponse = {
   from: string;
   to: string;
   minutes: number;
+  /** A picked range rather than "the last N minutes". */
+  custom?: boolean;
+  /**
+   * A long window's line is thinned (to ~1,500 points a lorry); distance,
+   * moving time and stops are still worked out from every reading.
+   */
+  thinned?: boolean;
   vehicles: VehicleTrail[];
 };

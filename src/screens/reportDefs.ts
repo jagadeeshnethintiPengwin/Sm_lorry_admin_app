@@ -62,6 +62,21 @@ export type ReportDef = {
    * what hides those buttons there.
    */
   tripRef?: (r: ReportRow) => string;
+  /**
+   * The date the date filter narrows on — Delivered, Joined, Added, Since —
+   * as the raw ISO string, and what the filter calls it. The web report screen
+   * filters on the same field of the same row.
+   */
+  date?: (r: ReportRow) => string | null;
+  dateLabel?: string;
+  /** The row's status, on the reports the web panel offers a status filter for. */
+  status?: (r: ReportRow) => string;
+};
+
+/** The raw ISO date at a path, or null — never a formatted one. */
+const isoAt = (record: ReportRow, path: string): string | null => {
+  const value = at(record, path);
+  return typeof value === 'string' && value ? value : null;
 };
 
 /** `2026-09-08T…` → `08 Sep 2026`, or a dash. */
@@ -118,6 +133,8 @@ export const REPORT_DEFS: ReportDef[] = [
       dateCol(at(r, 'deliveredAt')),
     ],
     tripRef: r => String(at(r, 'reference') ?? ''),
+    date: r => isoAt(r, 'deliveredAt'),
+    dateLabel: 'Delivered',
   },
   {
     kind: 'invoice',
@@ -142,6 +159,8 @@ export const REPORT_DEFS: ReportDef[] = [
       dateCol(at(r, 'deliveredAt')),
     ],
     tripRef: r => String(at(r, 'reference') ?? ''),
+    date: r => isoAt(r, 'deliveredAt'),
+    dateLabel: 'Delivered',
   },
   {
     kind: 'vehicles',
@@ -177,6 +196,9 @@ export const REPORT_DEFS: ReportDef[] = [
       text(at(r, 'status')),
       dateCol(at(r, 'createdAt')),
     ],
+    date: r => isoAt(r, 'createdAt'),
+    dateLabel: 'Added',
+    status: r => text(at(r, 'status')),
   },
   {
     kind: 'drivers',
@@ -212,6 +234,9 @@ export const REPORT_DEFS: ReportDef[] = [
       text(at(r, 'status')),
       dateCol(at(r, 'joinedAt')),
     ],
+    date: r => isoAt(r, 'joinedAt'),
+    dateLabel: 'Joined',
+    status: r => text(at(r, 'status')),
   },
   {
     kind: 'customers',
@@ -235,6 +260,8 @@ export const REPORT_DEFS: ReportDef[] = [
       rupee(at(r, 'revenue')),
       dateCol(at(r, 'since')),
     ],
+    date: r => isoAt(r, 'since'),
+    dateLabel: 'Since',
   },
 ];
 

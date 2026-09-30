@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
 
@@ -10,14 +10,19 @@ import {
   ConfirmDialog,
   Content,
   Footer,
-  Icon,
-  ImageSourceSheet,
   Input,
   Screen,
   Select,
 } from '@components/index';
 import { useApi } from '@hooks/useApi';
 import { authService } from '@services/auth.service';
+import {
+  companyBody,
+  companyFormFrom,
+  companyProblem,
+  type CompanyForm,
+} from '@utils/companyProfile';
+import { stateOptions } from '@utils/companyState';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -26,105 +31,71 @@ import { s } from '@theme/metrics';
 /**
  * Screen 26 — Business Details.
  *
- *   business logo card with a gold camera fab · BUSINESS INFO ·
- *   TAX & REGISTRATION (verified GSTIN chip, PAN, CIN) ·
- *   REGISTERED ADDRESS · CONTACT · gold Save Changes footer
+ *   business mark · BUSINESS INFO · TAX · REGISTERED ADDRESS · CONTACT ·
+ *   gold Save Changes footer
+ *
+ * The same seven fields the web panel's Company Profile edits, stored in the
+ * same place (`PUT /settings/company`). The mock also asked for a business
+ * type, a year established, a PAN, a CIN, a PIN code and a logo upload; the
+ * server keeps none of them, so each was typed, "saved" and silently thrown
+ * away. They are gone rather than kept as decoration — a field that loses what
+ * you put in it is worse than no field.
  */
-const BUSINESS_TYPES = [
-  { label: 'Transport & Logistics', value: 'transport' },
-  { label: 'Fleet Owner', value: 'fleet' },
-  { label: 'Cargo Services', value: 'cargo' },
-];
-
-const STATES = [
-  { label: 'Telangana', value: 'TS' },
-  { label: 'Andhra Pradesh', value: 'AP' },
-];
-
 export const BusinessDetailsScreen: React.FC = () => {
   const navigation = useNavigation();
 
   /*
    * The signed-in business's real profile, not the mock's.
    *
-   * Every field on this screen was a hardcoded default — "SMT Simhadri
-   * Transport Pvt Ltd", GSTIN "36AABCS1234H1Z5", "care@smtsimhadri.com" — so it
-   * showed the same invented company to every owner. `GET /owner/profile`
-   * returns the account and a nested `company` object; the fields are filled
-   * from it once it loads.
+   * `GET /owner/profile` returns the account and a nested `company` object;
+   * the form is filled from it once it loads, and only once — a background
+   * refetch must not undo what is being typed.
    */
   const profile = useApi(() => authService.getProfile(), []);
 
-  const [company, setCompany] = useState('');
-  const [type, setType] = useState('transport');
-  const [year, setYear] = useState('');
-  const [gstin, setGstin] = useState('');
-  const [pan, setPan] = useState('');
-  const [cin, setCin] = useState('');
-  const [address, setAddress] = useState('');
-  const [city, setCity] = useState('');
-  const [pin, setPin] = useState('');
-  const [state, setState] = useState('TS');
-  const [supportMobile, setSupportMobile] = useState('');
-  const [supportEmail, setSupportEmail] = useState('');
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [form, setForm] = useState<CompanyForm | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const p = profile.data as
-      | {
-          mobile?: string;
-          email?: string;
-          company?: {
-            name?: string;
-            gstin?: string;
-            address?: string;
-            city?: string;
-            state?: string;
-            mobile?: string;
-            email?: string;
-          } | null;
-        }
-      | null;
-    if (!p) {
-      return;
+    if (profile.data && form === null) {
+      setForm(
+        companyFormFrom(profile.data as Parameters<typeof companyFormFrom>[0]),
+      );
     }
-    const c = p.company ?? {};
-    setCompany(c.name ?? '');
-    setGstin(c.gstin ?? '');
-    setAddress(c.address ?? '');
-    setCity(c.city ?? '');
-    // Only adopt a state the picker actually offers; the live value is a free
-    // string that may be blank or a full name.
-    if (c.state && (c.state === 'TS' || c.state === 'AP')) {
-      setState(c.state);
-    }
-    setSupportMobile(c.mobile ?? p.mobile ?? '');
-    setSupportEmail(c.email ?? p.email ?? '');
-  }, [profile.data]);
+  }, [profile.data, form]);
 
-  const closePicker = useCallback(() => setPickerOpen(false), []);
+  const set = useCallback(
+    (field: keyof CompanyForm) => (value: string) =>
+      setForm(current => (current ? { ...current, [field]: value } : current)),
+    [],
+  );
 
   /*
-   * Saves the company profile — the fix for a "Save Changes" that only went
-   * back. The company details are a settings section, so they are written to
-   * `PUT /settings/company` (name, GSTIN, support contact, address), the same
-   * place `GET /owner/profile` reads them from and the web panel saves them to.
+   * The state list is the web panel's, by full name — and the stored state
+   * is offered even when it is not on that list, so opening and saving this
+   * form can never swap it for the first state on the list.
+   */
+  const states = useMemo(() => stateOptions(form?.state ?? ''), [form?.state]);
+
+  /*
+   * Saves the company profile to `PUT /settings/company` — the same place
+   * `GET /owner/profile` reads it from and the web panel saves it to — after
+   * the panel's own checks, so the phone cannot store what the panel refuses.
    */
   const save = useCallback(async () => {
+    if (!form) {
+      return;
+    }
+    const problem = companyProblem(form);
+    if (problem) {
+      setErrorMsg(problem);
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     try {
-      await authService.updateCompany({
-        name: company.trim(),
-        gstin: gstin.trim(),
-        email: supportEmail.trim(),
-        mobile: supportMobile.trim(),
-        address: address.trim(),
-        city: city.trim(),
-        state,
-      });
+      await authService.updateCompany(companyBody(form));
       navigation.goBack();
     } catch (failure) {
       setErrorMsg(
@@ -135,16 +106,7 @@ export const BusinessDetailsScreen: React.FC = () => {
     } finally {
       setSaving(false);
     }
-  }, [
-    company,
-    gstin,
-    supportEmail,
-    supportMobile,
-    address,
-    city,
-    state,
-    navigation,
-  ]);
+  }, [form, navigation]);
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -156,36 +118,29 @@ export const BusinessDetailsScreen: React.FC = () => {
       />
 
       <Content>
-        {/* Business logo */}
+        {/* The business mark — what the invoices and trip PDFs carry. */}
         <Card padding={14} style={styles.logoCard}>
-          <View>
-            <LinearGradient
-              colors={gradients.navyHero as unknown as string[]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.logoTile}
-            >
-              <Image
-                source={require('@assets/images/logo.png')}
-                style={styles.logo}
-                resizeMode="contain"
-                accessibilityLabel="SMT"
-              />
-            </LinearGradient>
-
-            <Pressable
-              onPress={() => setPickerOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Change business logo"
-              style={({ pressed }) => [styles.fab, pressed && styles.pressed]}
-            >
-              <Icon name="camera" size={12} color={palette.navy} />
-            </Pressable>
-          </View>
+          <LinearGradient
+            colors={gradients.navyHero as unknown as string[]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.logoTile}
+          >
+            <Image
+              source={require('@assets/images/logo.png')}
+              style={styles.logo}
+              resizeMode="contain"
+              accessibilityLabel="SMT"
+            />
+          </LinearGradient>
 
           <View style={styles.logoBody}>
-            <Text style={styles.logoTitle}>Business Logo</Text>
-            <Text style={styles.logoMeta}>JPG or PNG · Max 5 MB</Text>
+            <Text style={styles.logoTitle} numberOfLines={1}>
+              {form?.name || 'Your company'}
+            </Text>
+            <Text style={styles.logoMeta}>
+              Printed on invoices and trip papers
+            </Text>
           </View>
         </Card>
 
@@ -194,57 +149,27 @@ export const BusinessDetailsScreen: React.FC = () => {
         <Card padding={12}>
           <Input
             label="Company Name"
-            value={company}
-            onChangeText={setCompany}
-            marginBottom={10}
-          />
-          <Select
-            label="Business Type"
-            options={BUSINESS_TYPES}
-            value={type}
-            onChange={setType}
-            marginBottom={10}
-          />
-          <Input
-            label="Year Established"
-            value={year}
-            onChangeText={setYear}
-            keyboardType="number-pad"
-            maxLength={4}
+            required
+            value={form?.name ?? ''}
+            onChangeText={set('name')}
             marginBottom={0}
+            editable={form !== null}
           />
         </Card>
 
-        {/* TAX & REGISTRATION */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          TAX &amp; REGISTRATION
-        </Text>
+        {/* TAX */}
+        <Text style={[styles.section, styles.sectionGap]}>TAX</Text>
         <Card padding={12}>
           <Input
             label="GSTIN"
-            value={gstin}
-            onChangeText={setGstin}
+            value={form?.gstin ?? ''}
+            onChangeText={text => set('gstin')(text.toUpperCase())}
             autoCapitalize="characters"
             maxLength={15}
-            placeholder="15-character GSTIN"
-            marginBottom={10}
-            inputStyle={styles.gstin}
-          />
-          <Input
-            label="PAN Number"
-            value={pan}
-            onChangeText={setPan}
-            autoCapitalize="characters"
-            marginBottom={10}
-            inputStyle={styles.pan}
-          />
-          <Input
-            label="CIN (Company)"
-            value={cin}
-            onChangeText={setCin}
-            autoCapitalize="characters"
+            placeholder="15-character GSTIN, or blank"
             marginBottom={0}
-            inputStyle={styles.cin}
+            inputStyle={styles.gstin}
+            editable={form !== null}
           />
         </Card>
 
@@ -254,40 +179,29 @@ export const BusinessDetailsScreen: React.FC = () => {
         </Text>
         <Card padding={12}>
           <Input
-            value={address}
-            onChangeText={setAddress}
+            value={form?.address ?? ''}
+            onChangeText={set('address')}
             multiline
             numberOfLines={3}
             minHeight={56}
             marginBottom={10}
+            editable={form !== null}
           />
 
-          <View style={styles.row}>
-            <View style={[styles.col, styles.colGap]}>
-              <Input
-                label="City"
-                value={city}
-                onChangeText={setCity}
-                marginBottom={10}
-              />
-            </View>
-            <View style={styles.col}>
-              <Input
-                label="PIN"
-                value={pin}
-                onChangeText={setPin}
-                keyboardType="number-pad"
-                maxLength={6}
-                marginBottom={10}
-              />
-            </View>
-          </View>
+          <Input
+            label="City"
+            value={form?.city ?? ''}
+            onChangeText={set('city')}
+            marginBottom={10}
+            editable={form !== null}
+          />
 
           <Select
             label="State"
-            options={STATES}
-            value={state}
-            onChange={setState}
+            options={states}
+            value={form?.state ?? ''}
+            placeholder="Select a state"
+            onChange={set('state')}
             marginBottom={0}
           />
         </Card>
@@ -296,19 +210,22 @@ export const BusinessDetailsScreen: React.FC = () => {
         <Text style={[styles.section, styles.sectionGap]}>CONTACT</Text>
         <Card padding={12} marginBottom={0}>
           <Input
-            label="Support Mobile"
-            value={supportMobile}
-            onChangeText={setSupportMobile}
+            label="Contact Number"
+            value={form?.mobile ?? ''}
+            onChangeText={set('mobile')}
             keyboardType="phone-pad"
             marginBottom={10}
+            editable={form !== null}
           />
           <Input
-            label="Support Email"
-            value={supportEmail}
-            onChangeText={setSupportEmail}
+            label="Operations Email"
+            required
+            value={form?.email ?? ''}
+            onChangeText={set('email')}
             keyboardType="email-address"
             autoCapitalize="none"
             marginBottom={0}
+            editable={form !== null}
           />
         </Card>
       </Content>
@@ -321,7 +238,7 @@ export const BusinessDetailsScreen: React.FC = () => {
           padding={12}
           fontSize={13}
           loading={saving}
-          disabled={saving}
+          disabled={saving || form === null}
           onPress={save}
         />
       </Footer>
@@ -335,15 +252,6 @@ export const BusinessDetailsScreen: React.FC = () => {
         confirmLabel="Close"
         onConfirm={() => setErrorMsg(null)}
         onCancel={() => setErrorMsg(null)}
-      />
-
-      <ImageSourceSheet
-        visible={pickerOpen}
-        onClose={closePicker}
-        onCamera={closePicker}
-        onGallery={closePicker}
-        title="Business Logo"
-        subtitle="JPG or PNG · Max 5 MB"
       />
     </Screen>
   );
@@ -359,19 +267,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   logo: { width: s(44), height: s(30) },
-  fab: {
-    position: 'absolute',
-    bottom: s(-3),
-    right: s(-3),
-    width: s(24),
-    height: s(24),
-    backgroundColor: palette.gold,
-    borderWidth: s(2),
-    borderColor: palette.white,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   logoBody: { flex: 1, minWidth: 0, marginLeft: s(14) },
   logoTitle: font(12, '800', { color: palette.navy }),
   logoMeta: {
@@ -386,12 +281,4 @@ const styles = StyleSheet.create({
   sectionGap: { marginTop: s(14) },
 
   gstin: { letterSpacing: s(0.5) },
-  pan: { letterSpacing: s(1) },
-  cin: { letterSpacing: s(0.5) },
-
-  row: { flexDirection: 'row' },
-  col: { flex: 1, minWidth: 0 },
-  colGap: { marginRight: s(8) },
-
-  pressed: { opacity: 0.8 },
 });

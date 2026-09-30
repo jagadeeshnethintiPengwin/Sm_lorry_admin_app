@@ -203,6 +203,11 @@ type PaperSpec = {
   twoSided: boolean;
   /** The back is accepted but not expected (a PAN card's reverse). */
   backOptional?: boolean;
+  /**
+   * The whole paper is accepted but not expected — a driver's PAN card. Its
+   * empty slot is still listed, marked optional, so it can be uploaded.
+   */
+  optional?: boolean;
 };
 
 /**
@@ -230,6 +235,8 @@ const PAPERS: Record<string, PaperSpec> = {
     numberPlaceholder: 'e.g. ABCDE1234F',
     twoSided: true,
     backOptional: true,
+    // A driver without one is not short of a paper.
+    optional: true,
   },
   RC: {
     title: 'RC Book',
@@ -347,7 +354,8 @@ export function slotOf(kind: string | null | undefined): DocumentSlot {
     fullTitle: back ? `${title} (back)` : title,
     sideLabel: back ? 'Back side' : 'Front side',
     twoSided: Boolean(paper?.twoSided) || back,
-    optional: back && Boolean(paper?.backOptional),
+    optional:
+      Boolean(paper?.optional) || (back && Boolean(paper?.backOptional)),
     expiring: !back && carriesExpiry(base),
     hasDetails: !back && !photo,
     numberLabel: paper?.numberLabel ?? 'Document number',
@@ -399,7 +407,9 @@ export function missingSlots(
   return slotKindsOf(owner)
     .map(slotOf)
     .filter(slot => !onFile.has(slot.kind))
-    .filter(slot => !slot.optional || onFile.has(slot.base));
+    .filter(
+      slot => slot.side !== 'back' || !slot.optional || onFile.has(slot.base),
+    );
 }
 
 /* -------------------------------------------------------------- the form */

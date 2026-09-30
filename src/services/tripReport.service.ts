@@ -6,9 +6,15 @@ import * as XLSX from 'xlsx';
 
 import { apiClient } from './api.client';
 import { documentService, tripService } from './fleet.service';
+import { tripOpsService } from './tripOps.service';
 import type { AdminDocument, Halt, TripFinance } from './fleet.service';
 import type { LatLng } from '@components/common/TripMap';
 import { distanceOf, formatKm, formatPlanned } from '@utils/distance';
+import {
+  downloadErrorMessage,
+  isPdfBytes,
+  messageFromBody,
+} from '@utils/downloadError';
 
 /**
  * The trip's endpoints and halts, passed alongside the trip so the report can
@@ -509,7 +515,13 @@ export async function exportTripExcel(
 ): Promise<void> {
   const { photos, otherDocs } = splitTripDocs(docs);
   const sections = buildTripSections(trip, finance, photos, otherDocs, extras);
-  const title = `SMT Simhadri Transport — Trip #${trip.reference ?? trip.id ?? ''}`;
+  /*
+   * Headed with the company name the office set in Settings (`company`), as
+   * the web panel's workbook is — it was a hard-coded name, so a renamed
+   * business still mailed out sheets under the old one.
+   */
+  const company = await tripOpsService.companyName();
+  const title = `${company} — Trip #${trip.reference ?? trip.id ?? ''}`;
 
   const aoa: string[][] = [[title], []];
   for (const section of sections) {
@@ -571,6 +583,16 @@ function base64Of(bytes: Uint8Array): string {
 /** Which paper to ask the API for. */
 export type TripDocumentKind = 'report' | 'invoice' | 'pod';
 
+/** Each paper as a sentence names it. */
+const DOCUMENT_NAME: Record<TripDocumentKind, string> = {
+  report: 'trip report',
+  invoice: 'invoice',
+  pod: 'proof of delivery',
+};
+
+/** A rendered PDF — photos read out of storage and inlined — gets a minute. */
+const DOCUMENT_TIMEOUT_MS = 60_000;
+
 /**
  * One of the trip's papers, downloaded from the API and saved to the phone.
  *
@@ -590,14 +612,35 @@ export async function exportTripDocument(
   kind: TripDocumentKind,
 ): Promise<void> {
   const key = String(trip.id ?? trip.reference ?? '');
-  const { data, headers } = await apiClient.get<ArrayBuffer>(
-    `/trips/${encodeURIComponent(key)}/documents/${kind}.pdf`,
-    { responseType: 'arraybuffer' },
-  );
+  const what = DOCUMENT_NAME[kind];
 
-  const bytes = new Uint8Array(data);
+  /*
+   * A refusal arrives as bytes like the PDF would have (`arraybuffer`), so the
+   * client's error carries no readable message — `downloadErrorMessage`
+   * decodes the server's own words out of it. And a PDF with the delivery
+   * photos inlined can take longer to render than an ordinary call is given.
+   */
+  let response;
+  try {
+    response = await apiClient.get<ArrayBuffer>(
+      `/trips/${encodeURIComponent(key)}/documents/${kind}.pdf`,
+      { responseType: 'arraybuffer', timeout: DOCUMENT_TIMEOUT_MS },
+    );
+  } catch (failure) {
+    throw new Error(downloadErrorMessage(failure, what));
+  }
+  const { data, headers } = response;
+
+  const bytes = new Uint8Array(data ?? new ArrayBuffer(0));
   if (bytes.length === 0) {
-    throw new Error('The document came back empty.');
+    throw new Error(`The ${what} came back empty. Try again.`);
+  }
+  // A 200 that is not a PDF — a proxy's page, or JSON — says so instead of
+  // being saved as a file no viewer can open.
+  if (!isPdfBytes(bytes)) {
+    throw new Error(
+      messageFromBody(data) || `The server did not send a PDF for the ${what}. Try again.`,
+    );
   }
 
   /*
@@ -820,9 +863,23 @@ export async function exportTripDocumentByRef(
     return;
   }
 
-  const [finance, docs] = await Promise.all([
+  /*
+   * The halts and both ends as well, so a workbook taken from a list row is
+   * the one the trip screen would have made — it carried no halts before.
+   */
+  const [finance, docs, tracking] = await Promise.all([
     tripService.finance(String(trip.id)).catch(() => null),
-    documentService.list({ tripId: String(trip.id), limit: 50 }).catch(() => []),
+    documentService.list({ tripId: String(trip.id), limit: 100 }).catch(() => []),
+    tripService.tracking(String(trip.id)).catch(() => null),
   ]);
-  await exportTripExcel(trip, finance, docs, {});
+  const booking = (trip.booking ?? {}) as Record<string, unknown>;
+  const point = (lat: unknown, lng: unknown): LatLng | null =>
+    lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+      ? { latitude: Number(lat), longitude: Number(lng) }
+      : null;
+  await exportTripExcel(trip, finance, docs, {
+    halts: Array.isArray(tracking?.halts) ? tracking.halts : [],
+    pickup: point(booking.pickupLat, booking.pickupLng),
+    drop: point(booking.dropLat, booking.dropLng),
+  });
 }

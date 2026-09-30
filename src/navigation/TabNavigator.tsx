@@ -8,21 +8,36 @@ import { VehiclesScreen } from '@screens/VehiclesScreen';
 import { DriversScreen } from '@screens/DriversScreen';
 import { BookingsScreen } from '@screens/BookingsScreen';
 import { MenuScreen } from '@screens/MenuScreen';
+import { usePendingBookings } from '@hooks/useOfficeWatch';
+import { officeWatch } from '@services/officeWatch';
 import type { TabParamList } from './types';
 
 const Tab = createBottomTabNavigator<TabParamList>();
 
 /** `.tabs` in the mock — Home / Vehicles / Drivers / Bookings / Menu. */
 export const TabNavigator: React.FC = () => {
+  /*
+   * The Bookings dot is the live count of bookings awaiting approval — the
+   * web sidebar's badge, from the same `/reports/dashboard` figure. It was the
+   * literal 12, so the dot was lit on every device for ever and meant nothing.
+   * Read from the app's one background poller rather than a timer of its own.
+   */
+  const pending = usePendingBookings() ?? 0;
   const renderTabBar = useCallback(
-    (props: BottomTabBarProps) => <TabBar {...props} unreadCount={12} />,
-    [],
+    (props: BottomTabBarProps) => <TabBar {...props} unreadCount={pending} />,
+    [pending],
   );
 
   return (
     <Tab.Navigator
       screenOptions={{ headerShown: false, lazy: true }}
       tabBar={renderTabBar}
+      /*
+       * Moving between tabs re-reads the count, as the web sidebar does on
+       * every page change — so approving a booking and going back shows the
+       * dot gone, not a minute later.
+       */
+      screenListeners={{ focus: () => officeWatch.refreshCounts() }}
     >
       <Tab.Screen
         name="Home"

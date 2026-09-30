@@ -40,6 +40,11 @@ import type { PickedImage } from '@hooks/useImagePicker';
 import type { AdminDriver } from '@services/fleet.service';
 import { driverPapers } from '@utils/fleetPapers';
 import {
+  VEHICLE_STATUS_OPTIONS,
+  statusChange,
+  statusLocked,
+} from '@utils/fleetLists';
+import {
   isClean,
   packRegistration,
   validateCapacity,
@@ -204,6 +209,14 @@ export const AddVehicleScreen: React.FC = () => {
   const [engine, setEngine] = useState('');
   const [assignNow, setAssignNow] = useState(false);
   const [driverId, setDriverId] = useState('');
+  /*
+   * The lorry's state — Available, or laid up in Maintenance. The web panel
+   * sets it on create and edit; the app could not, so a truck going into the
+   * workshop stayed on offer for trips until someone reached a desk. The
+   * stored value is kept so an edit sends `status` only when it changed.
+   */
+  const [status, setStatus] = useState('AVAILABLE');
+  const storedStatus = useRef('');
 
   const [errors, setErrors] = useState<Errors<VehicleForm>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -350,6 +363,8 @@ export const AddVehicleScreen: React.FC = () => {
         setModel(prev => prev || String(v.model ?? ''));
         setChassis(prev => prev || String(v.chassisNumber ?? ''));
         setEngine(prev => prev || String(v.engineNumber ?? ''));
+        storedStatus.current = String(v.status ?? '').toUpperCase();
+        setStatus(storedStatus.current || 'AVAILABLE');
         setStoredType(String(v.type ?? ''));
         setStoredMake(String(v.make ?? ''));
 
@@ -529,6 +544,17 @@ export const AddVehicleScreen: React.FC = () => {
       ...(engine.trim() ? { engineNumber: engine.trim() } : {}),
       ...(assignNow && driverId ? { driverId } : {}),
     };
+    /*
+     * A new lorry starts Available unless it was put straight into the
+     * workshop; an edit sends the state only when it actually changed, since
+     * the server refuses any status write for a lorry on a live trip.
+     */
+    const nextStatus = editingId
+      ? statusChange(storedStatus.current, status)
+      : status === 'MAINTENANCE'
+        ? 'MAINTENANCE'
+        : undefined;
+    const withStatus = nextStatus ? { ...body, status: nextStatus } : body;
 
     setSaving(true);
     try {
@@ -536,12 +562,12 @@ export const AddVehicleScreen: React.FC = () => {
         // Edit: write the details and return to the vehicle. No Upload Document
         // handoff — that is the create-only "now file its papers" step, and the
         // scans are edited from the details screen instead.
-        await vehicleService.update(editingId, body);
+        await vehicleService.update(editingId, withStatus);
         navigation.goBack();
         return;
       }
 
-      const created = await vehicleService.create(body);
+      const created = await vehicleService.create(withStatus);
 
       /*
        * The scans, filed against the truck that now exists.
@@ -611,6 +637,7 @@ export const AddVehicleScreen: React.FC = () => {
     chassis,
     engine,
     registration,
+    status,
     type,
     typeOther,
     uploads,
@@ -802,6 +829,28 @@ export const AddVehicleScreen: React.FC = () => {
             marginBottom={0}
             error={errors.model}
           />
+        </Card>
+
+        {/* STATUS — Available or Maintenance; locked while on a trip. */}
+        <Text style={[styles.section, styles.sectionGap]}>STATUS</Text>
+        <Card padding={12}>
+          {statusLocked(storedStatus.current) ? (
+            <View style={styles.lockedRow}>
+              <Icon name="lock" size={13} color={palette.slate500} />
+              <Text style={styles.lockedText}>
+                In Trip — locked while the vehicle is on an active trip. It clears
+                when the trip is delivered or reassigned.
+              </Text>
+            </View>
+          ) : (
+            <Select
+              label="Vehicle Status"
+              options={[...VEHICLE_STATUS_OPTIONS]}
+              value={status}
+              onChange={setStatus}
+              marginBottom={0}
+            />
+          )}
         </Card>
 
         {/* IDENTIFIERS */}
@@ -1047,6 +1096,12 @@ const styles = StyleSheet.create({
   },
   sectionGap: { marginTop: s(14) },
   star: font(9, '800', { color: palette.red }),
+  lockedRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  lockedText: {
+    ...font(10, '600', { color: palette.slate500, lineHeight: 1.4 }),
+    flex: 1,
+    marginLeft: s(8),
+  },
 
   row: { flexDirection: 'row' },
   col: { flex: 1, minWidth: 0 },

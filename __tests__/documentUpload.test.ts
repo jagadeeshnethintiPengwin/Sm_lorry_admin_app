@@ -191,6 +191,14 @@ describe('slots', () => {
     expect(kinds([{ kind: 'PAN' }])).toContain('PAN_BACK');
   });
 
+  it('lists a missing PAN card as optional, the licence and Aadhaar as needed', () => {
+    const slots = missingSlots('driver', []);
+    const pan = slots.find(s => s.kind === 'PAN');
+    expect(pan?.optional).toBe(true);
+    expect(slots.find(s => s.kind === 'DL')?.optional).toBe(false);
+    expect(slots.find(s => s.kind === 'AADHAAR')?.optional).toBe(false);
+  });
+
   it('counts a legacy LICENCE row as the licence on file', () => {
     expect(missingSlots('driver', [{ kind: 'LICENCE' }]).map(s => s.kind)).not.toContain(
       'DL',

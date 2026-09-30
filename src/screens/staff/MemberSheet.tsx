@@ -2,6 +2,7 @@ import React, { memo, useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -11,6 +12,7 @@ import LinearGradient from 'react-native-linear-gradient';
 import { BottomSheet, Button, Icon, IconWell } from '@components/index';
 import type { IconName } from '@components/common/Icon';
 import { staffService, type StaffRow } from '@services/staff.service';
+import { handoverMessage } from '@utils/staffHandover';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -388,6 +390,29 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
           {password}
         </Text>
       </View>
+
+      {/* The web panel copies these; the share sheet offers Copy and the rest. */}
+      <Button
+        label="Copy / share"
+        variant="outline"
+        icon="share-2"
+        iconSize={14}
+        padding={11}
+        fontSize={12}
+        borderColor={palette.gray200}
+        onPress={() =>
+          Share.share({
+            message: handoverMessage({
+              name: member.name,
+              email: member.email,
+              mobile: member.mobile,
+              password,
+              reset: true,
+            }),
+          }).catch(() => undefined)
+        }
+        style={styles.primary}
+      />
 
       <Button
         label="Done"

@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -6,8 +6,10 @@ import type { RouteProp } from '@react-navigation/native';
 
 import {
   AppHeader,
+  Button,
   Card,
   Content,
+  Footer,
   Icon,
   ListState,
   PulseGlow,
@@ -23,6 +25,7 @@ import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { documentService, tripService } from '@services/fleet.service';
+import { exportTripPod } from '@services/tripReport.service';
 import { resolveMediaUrl } from '@utils/mediaUrl';
 import { distanceOf, formatPlanned } from '@utils/distance';
 import { useApi } from '@hooks/useApi';
@@ -71,7 +74,37 @@ export const PodViewerScreen: React.FC = () => {
 
   const reference: string = record?.reference ?? '—';
   const deliveredAt: string | null = record?.deliveredAt ?? null;
-  const delivered = record?.status === 'DELIVERED';
+  // Handed over is delivered: under the three-way close a trip stays
+  // IN_TRANSIT with `deliveredAt` set until the customer and the office sign
+  // off, and that load has still been delivered.
+  const delivered = Boolean(deliveredAt) || record?.status === 'DELIVERED';
+
+  /*
+   * The proof of delivery as the PDF the server renders — the same file the
+   * web panel's View POD and the trip screen's Delivery Proof hand over:
+   * previewed on iOS, saved to Downloads and opened on Android. A refusal is
+   * said in the server's own words, under the button.
+   */
+  const [podOpening, setPodOpening] = useState(false);
+  const [podError, setPodError] = useState('');
+  const openPodPdf = useCallback(async () => {
+    if (!record || podOpening) {
+      return;
+    }
+    setPodOpening(true);
+    setPodError('');
+    try {
+      await exportTripPod(record);
+    } catch (failure) {
+      setPodError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : 'The proof of delivery could not be opened. Try again.',
+      );
+    } finally {
+      setPodOpening(false);
+    }
+  }, [record, podOpening]);
 
   /*
    * On time against the date the customer was promised.
@@ -144,7 +177,8 @@ export const PodViewerScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content safeBottom>
+      {/* The footer below clears the home indicator once the PDF is offered. */}
+      <Content safeBottom={!(record && delivered)}>
         <ListState
           loading={trip.loading}
           error={trip.error}
@@ -372,6 +406,29 @@ export const PodViewerScreen: React.FC = () => {
         </>
         ) : null}
       </Content>
+
+      {record && delivered ? (
+        <Footer>
+          {podError ? (
+            <Text style={styles.podError} accessibilityRole="alert">
+              {podError}
+            </Text>
+          ) : null}
+          <Button
+            label={podOpening ? 'Opening…' : 'Open POD PDF'}
+            variant="gold"
+            icon="file-text"
+            iconSize={14}
+            padding={11}
+            fontSize={12}
+            gap={6}
+            loading={podOpening}
+            disabled={podOpening}
+            accessibilityHint="Opens the proof of delivery PDF — photos, receiver and the customer's confirmation"
+            onPress={openPodPdf}
+          />
+        </Footer>
+      ) : null}
     </Screen>
   );
 };
@@ -512,6 +569,11 @@ const styles = StyleSheet.create({
   infoValue: {
     ...font(10, '800', { color: palette.navy }),
     marginTop: s(2),
+  },
+
+  podError: {
+    ...font(10, '700', { color: palette.redDark, lineHeight: 1.4 }),
+    marginBottom: s(8),
   },
 
   pressed: { opacity: 0.85 },

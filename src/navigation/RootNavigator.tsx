@@ -11,6 +11,13 @@ import { TabNavigator } from './TabNavigator';
 import { VehicleDetailsScreen } from '@screens/VehicleDetailsScreen';
 import { AddVehicleScreen } from '@screens/AddVehicleScreen';
 import { UploadDocumentScreen } from '@screens/UploadDocumentScreen';
+import { FleetExpensesScreen } from '@screens/FleetExpensesScreen';
+import { FleetTripsScreen } from '@screens/FleetTripsScreen';
+import { VehicleRevenueScreen } from '@screens/VehicleRevenueScreen';
+import { VehicleTrailScreen } from '@screens/VehicleTrailScreen';
+import { DocumentDetailsScreen } from '@screens/DocumentDetailsScreen';
+import { CustomerShipmentsScreen } from '@screens/CustomerShipmentsScreen';
+import { CustomerWalletScreen } from '@screens/CustomerWalletScreen';
 import { DriverDetailsScreen } from '@screens/DriverDetailsScreen';
 import { AddDriverScreen } from '@screens/AddDriverScreen';
 import { CustomersScreen } from '@screens/CustomersScreen';
@@ -22,11 +29,14 @@ import { VehicleRequestsScreen } from '@screens/VehicleRequestsScreen';
 import { VehicleRequestDetailsScreen } from '@screens/VehicleRequestDetailsScreen';
 import { TripsScreen } from '@screens/TripsScreen';
 import { NewTripScreen } from '@screens/NewTripScreen';
+import { NewBookingScreen } from '@screens/NewBookingScreen';
 import { TripDetailsScreen } from '@screens/TripDetailsScreen';
 import { ReassignTripScreen } from '@screens/ReassignTripScreen';
 import { UpdateTripStatusScreen } from '@screens/UpdateTripStatusScreen';
 import { TripTimelineScreen } from '@screens/TripTimelineScreen';
 import { LiveTripTrackScreen } from '@screens/LiveTripTrackScreen';
+import { TripReplayScreen } from '@screens/TripReplayScreen';
+import { TripTrailScreen } from '@screens/TripTrailScreen';
 import { LiveFleetMapScreen } from '@screens/LiveFleetMapScreen';
 import { GeoMapScreen } from '@screens/GeoMapScreen';
 import { PodViewerScreen } from '@screens/PodViewerScreen';
@@ -42,6 +52,11 @@ import { DeleteAccountScreen } from '@screens/DeleteAccountScreen';
 import { LogoutConfirmScreen } from '@screens/LogoutConfirmScreen';
 import { ReportsScreen } from '@screens/ReportsScreen';
 import { ReportViewScreen } from '@screens/ReportViewScreen';
+import { SearchScreen } from '@screens/SearchScreen';
+import { OperationsSettingsScreen } from '@screens/OperationsSettingsScreen';
+import { SecuritySettingsScreen } from '@screens/SecuritySettingsScreen';
+import { IntegrationsScreen } from '@screens/IntegrationsScreen';
+import { SmsLogScreen } from '@screens/SmsLogScreen';
 import { TripFinanceScreen } from '@screens/TripFinanceScreen';
 import { useTheme } from '@theme/ThemeProvider';
 import { palette } from '@theme/colors';
@@ -120,6 +135,15 @@ export const RootNavigator: React.FC = () => {
         <Stack.Screen name="AddVehicle" component={AddVehicleScreen} />
         <Stack.Screen name="UploadDocument" component={UploadDocumentScreen} />
 
+        {/* Fleet records — a lorry's, driver's or customer's ledgers and history */}
+        <Stack.Screen name="FleetExpenses" component={FleetExpensesScreen} />
+        <Stack.Screen name="FleetTrips" component={FleetTripsScreen} />
+        <Stack.Screen name="VehicleRevenue" component={VehicleRevenueScreen} />
+        <Stack.Screen name="VehicleTrail" component={VehicleTrailScreen} />
+        <Stack.Screen name="DocumentDetails" component={DocumentDetailsScreen} />
+        <Stack.Screen name="CustomerShipments" component={CustomerShipmentsScreen} />
+        <Stack.Screen name="CustomerWallet" component={CustomerWalletScreen} />
+
         {/* People */}
         <Stack.Screen name="DriverDetails" component={DriverDetailsScreen} />
         <Stack.Screen
@@ -148,6 +172,7 @@ export const RootNavigator: React.FC = () => {
         />
         <Stack.Screen name="Trips" component={TripsScreen} />
         <Stack.Screen name="NewTrip" component={NewTripScreen} />
+        <Stack.Screen name="NewBooking" component={NewBookingScreen} />
         <Stack.Screen name="TripDetails" component={TripDetailsScreen} />
         <Stack.Screen name="ReassignTrip" component={ReassignTripScreen} />
         <Stack.Screen
@@ -157,6 +182,8 @@ export const RootNavigator: React.FC = () => {
         <Stack.Screen name="TripFinance" component={TripFinanceScreen} />
         <Stack.Screen name="TripTimeline" component={TripTimelineScreen} />
         <Stack.Screen name="LiveTripTrack" component={LiveTripTrackScreen} />
+        <Stack.Screen name="TripReplay" component={TripReplayScreen} />
+        <Stack.Screen name="TripTrail" component={TripTrailScreen} />
         <Stack.Screen name="LiveFleetMap" component={LiveFleetMapScreen} />
         <Stack.Screen name="GeoMap" component={GeoMapScreen} />
         <Stack.Screen name="PodViewer" component={PodViewerScreen} />
@@ -168,6 +195,21 @@ export const RootNavigator: React.FC = () => {
         {/* Account */}
         <Stack.Screen name="Reports" component={ReportsScreen} />
         <Stack.Screen name="ReportView" component={ReportViewScreen} />
+        <Stack.Screen
+          name="Search"
+          component={SearchScreen}
+          options={{ animation: 'fade' }}
+        />
+        <Stack.Screen
+          name="OperationsSettings"
+          component={OperationsSettingsScreen}
+        />
+        <Stack.Screen
+          name="SecuritySettings"
+          component={SecuritySettingsScreen}
+        />
+        <Stack.Screen name="Integrations" component={IntegrationsScreen} />
+        <Stack.Screen name="SmsLog" component={SmsLogScreen} />
         <Stack.Screen name="Documents" component={DocumentsScreen} />
         <Stack.Screen name="Notifications" component={NotificationsScreen} />
         <Stack.Screen

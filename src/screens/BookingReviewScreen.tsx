@@ -62,6 +62,10 @@ import { isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
 import { distanceOf, formatPlanned, type DistanceSource } from '@utils/distance';
 import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
 import { useApi } from '@hooks/useApi';
+import { BookingActivity } from '@components/bookings/BookingActivity';
+import { RejectBookingSheet } from '@components/bookings/RejectBookingSheet';
+import { bookingsOpsService } from '@services/bookings.service';
+import { poolLabel } from '@utils/driverPool';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import type { IconName } from '@components/common/Icon';
 
@@ -257,7 +261,13 @@ export const BookingReviewScreen: React.FC = () => {
       ),
     [requestedType, showAllTypes],
   );
-  const roster = useApi(() => driverService.available(), []);
+  /*
+   * Free drivers, then the off-duty ones, tagged — the web panel lists both,
+   * and approving an off-duty one sends `assignOffDuty` because the office
+   * chose them knowingly. `/drivers/available` alone hid every signed-off
+   * driver, so an evening dispatch found nobody to send.
+   */
+  const roster = useApi(() => bookingsOpsService.assignableDrivers(), []);
 
   /**
    * The paperwork actually filed against this shipment.
@@ -324,9 +334,7 @@ export const BookingReviewScreen: React.FC = () => {
       const user = (row.user ?? {}) as { name?: string };
       return {
         value: String(row.id),
-        label: [user.name ?? 'Driver', row.status === 'ON_TRIP' ? '— On Trip' : '— Online']
-          .filter(Boolean)
-          .join(' '),
+        label: poolLabel(user.name ?? 'Driver', row),
         detail: <PaperList papers={driverPapers(row, now)} />,
       };
     });
@@ -410,7 +418,7 @@ export const BookingReviewScreen: React.FC = () => {
         await bookingService.approve(bookingId, {
           vehicleId: vehicle,
           driverId: driver,
-          ...(assignOffDuty ? { assignOffDuty: true } : {}),
+          ...(assignOffDuty || chosenDriver?.offDuty ? { assignOffDuty: true } : {}),
           trackingSource,
           ...haltBody(halt, fleetHaltMinutes),
         });
@@ -479,42 +487,20 @@ export const BookingReviewScreen: React.FC = () => {
         setBusy(false);
       }
     },
-    [bookingId, closeDialog, driver, finish, fleet, fleetHaltMinutes, halt, roster, trackingSource, vehicle],
+    [bookingId, chosenDriver, closeDialog, driver, finish, fleet, fleetHaltMinutes, halt, roster, trackingSource, vehicle],
   );
 
-  const reject = useCallback(() => {
-    setDialog({
-      tone: 'danger',
-      icon: 'alert-triangle',
-      title: 'Reject this booking?',
-      message: 'The customer is told it was declined. This cannot be undone.',
-      confirmLabel: 'Reject booking',
-      cancelLabel: 'Keep it',
-      onConfirm: async () => {
-        setBusy(true);
-        try {
-          await bookingService.reject(bookingId, 'Rejected by the office');
-          finish(
-            'Booking rejected',
-            'The customer has been notified.',
-            'rejected',
-          );
-        } catch (error) {
-          setDialog({
-            tone: 'danger',
-            icon: 'alert-circle',
-            title: 'Could not reject',
-            message:
-              error instanceof Error ? error.message : 'Please try again',
-            confirmLabel: 'Close',
-            onConfirm: closeDialog,
-          });
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
-  }, [bookingId, closeDialog, finish]);
+  /*
+   * Rejecting asks for the reason the customer is sent (3–300 characters) —
+   * it used to send "Rejected by the office" behind a yes/no, so nobody was
+   * ever told why. The sheet does the call; this reports where it landed.
+   */
+  const [rejecting, setRejecting] = useState(false);
+  const reject = useCallback(() => setRejecting(true), []);
+  const onRejected = useCallback(() => {
+    setRejecting(false);
+    finish('Booking rejected', 'The customer has been told why.', 'rejected');
+  }, [finish]);
 
   /*
    * The booking's own details, for the hero, locations and package grid — every
@@ -1251,6 +1237,11 @@ export const BookingReviewScreen: React.FC = () => {
         ) : null}
         </>
         )}
+
+        {/* Why it was turned down, the trip's papers, and its whole story. */}
+        {booking.data ? (
+          <BookingActivity booking={booking.data as Record<string, unknown>} />
+        ) : null}
       </Content>
 
       {isPending ? (
@@ -1301,6 +1292,18 @@ export const BookingReviewScreen: React.FC = () => {
           />
         </Footer>
       ) : null}
+
+      <RejectBookingSheet
+        visible={rejecting}
+        bookingId={bookingId}
+        reference={reference}
+        customerName={
+          (customer?.company as string | undefined) ||
+          (customer?.contactName as string | undefined)
+        }
+        onClose={() => setRejecting(false)}
+        onRejected={onRejected}
+      />
 
       <ConfirmDialog
         visible={dialog !== null}

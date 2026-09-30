@@ -36,6 +36,19 @@ import {
   Toast,
 } from '@components/index';
 import type { DocumentUploadTarget } from '@components/index';
+import { MetricGrid, RecordLink, type Metric } from '@components/fleet/RecordPanel';
+import { RejectReasonSheet } from '@components/fleet/RejectReasonSheet';
+import { TrackingLinkCard } from '@components/fleet/TrackingLinkCard';
+import { expenseService, recordService } from '@services/fleetRecords.service';
+import {
+  lapsedLine,
+  lapsedPapers,
+  revenueOf,
+  timelineTrip,
+  tripCountsOf,
+} from '@utils/fleetRecords';
+import { rupeesShort } from '@utils/money';
+import { rejectionReason, reviewLine } from '@utils/docReview';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -104,6 +117,9 @@ function specsOf(vehicle: AdminVehicle | null): Array<{ label: string; value: st
       // is what the record actually carries and what an operator needs here.
       value: String(vehicle.status ?? '—').replace('_', ' '),
     },
+    // The two identifiers the edit form has always saved and nothing showed.
+    { label: 'CHASSIS NO.', value: String(vehicle.chassisNumber || '—') },
+    { label: 'ENGINE NO.', value: String(vehicle.engineNumber || '—') },
   ];
 }
 
@@ -139,6 +155,10 @@ type DocRow = {
   blocker: string | null;
   /** A paper that should carry an expiry and has none on file yet. */
   missingExpiry: boolean;
+  /** `Approved by Ravi · 12 Sep 2026` — who gave the verdict, and when. */
+  verdict: string | null;
+  /** The reason recorded with a rejection. */
+  reason: string | null;
 };
 
 /** A pending decision or outcome shown by the dialog at the foot of the screen. */
@@ -248,6 +268,8 @@ function docsOf(vehicle: AdminVehicle | null, now: Date = new Date()): DocRow[] 
         expiresAt,
         blocker: approvalBlocker({ kind, expiresAt }, now),
         missingExpiry: needsExpiry(kind, expiresAt),
+        verdict: reviewLine(doc),
+        reason: rejectionReason(doc),
       };
     })
     .sort((a, b) => slotOrder('vehicle', a.kind) - slotOrder('vehicle', b.kind));
@@ -286,6 +308,26 @@ export const VehicleDetailsScreen: React.FC = () => {
   );
   // The board row's distance summary — the figures every other screen shows.
   const tripDist = useMemo(() => distanceOf(trip), [trip]);
+
+  /*
+   * The record behind the lorry — the web profile's metric strip and its
+   * Trips / Revenue / Expenses tabs. One page of history is enough here: the
+   * server sends the lorry's lifetime counts and revenue with every page, and
+   * its newest trip is the one the Timeline row opens.
+   */
+  const history = useApi(
+    () => recordService.tripHistory('vehicle', vehicleId, { page: 1, limit: 5 }),
+    [vehicleId],
+  );
+  const ledger = useApi(() => expenseService.ledger('vehicle', vehicleId), [vehicleId]);
+  const tripCounts = useMemo(() => tripCountsOf(history.data?.meta), [history.data]);
+  const revenue = revenueOf(history.data?.meta);
+  const latestTrip = useMemo(
+    () => timelineTrip(history.data?.items ?? []),
+    [history.data],
+  );
+  // Papers that have run out or are about to — the banner under the hero.
+  const lapsed = useMemo(() => lapsedPapers(data?.documents), [data]);
 
   const specs = useMemo(() => specsOf(data), [data]);
   const docs = useMemo(() => docsOf(data), [data]);
@@ -363,13 +405,18 @@ export const VehicleDetailsScreen: React.FC = () => {
   /*
    * The lorry and its driver on one map.
    *
-   * A vehicle has no tracker of its own — the driver's phone reports where it
-   * is while a trip runs — so the fix comes from the live board. Off a trip the
-   * board carries no position and the map reads "not reported" rather than
-   * guessing. The driver rides in the cab, so both sit at that one point and
-   * the map spreads them side by side.
+   * While a trip runs the fix comes from the live board — the driver's phone
+   * in the cab, so both sit at that one point and the map spreads them side
+   * by side. Off a trip, the lorry falls back to its GPS box's own last fix:
+   * a lorry fitted with one reports all day, parked or not, which the web
+   * panel shows and this map used to ignore. With neither, the map reads "not
+   * reported" rather than guessing.
    */
-  const liveLoc = trip?.location ?? null;
+  const trackerLat = typeof data?.lastLat === 'number' ? data.lastLat : null;
+  const trackerLng = typeof data?.lastLng === 'number' ? data.lastLng : null;
+  const liveLoc =
+    trip?.location ??
+    (trackerLat !== null && trackerLng !== null ? { lat: trackerLat, lng: trackerLng } : null);
   const geoVehicle =
     liveLoc && registration
       ? {
@@ -381,9 +428,9 @@ export const VehicleDetailsScreen: React.FC = () => {
   // vehicle's roster assignment, which can differ from who is behind the wheel.
   const tripDriverName = trip?.driver || driverName;
   const geoDriver =
-    liveLoc && tripDriverName
+    trip?.location && tripDriverName
       ? {
-          position: { latitude: liveLoc.lat, longitude: liveLoc.lng },
+          position: { latitude: trip.location.lat, longitude: trip.location.lng },
           name: tripDriverName,
           onTrip: true,
         }
@@ -445,6 +492,42 @@ export const VehicleDetailsScreen: React.FC = () => {
     [navigation, vehicleId],
   );
 
+  /*
+   * The metric cells, each opening its section — the web profile's strip:
+   * trips by state, what the lorry has earned, and what it has cost.
+   */
+  const metrics = useMemo<Metric[]>(() => {
+    const openTrips = () =>
+      navigation.navigate('FleetTrips', { owner: 'vehicle', id: vehicleId, label: registration });
+    return [
+      { label: 'Total', value: String(tripCounts.all), icon: 'package-search', onPress: openTrips },
+      { label: 'Delivered', value: String(tripCounts.delivered), icon: 'check-circle-2', color: palette.green, onPress: openTrips },
+      { label: 'In Transit', value: String(tripCounts.inTransit), icon: 'activity', color: palette.gold, onPress: openTrips },
+      { label: 'Cancelled', value: String(tripCounts.cancelled), icon: 'x', color: palette.red, onPress: openTrips },
+      {
+        label: 'Revenue',
+        value: rupeesShort(revenue),
+        icon: 'credit-card',
+        color: palette.green,
+        onPress: () => navigation.navigate('VehicleRevenue', { vehicleId, label: registration }),
+      },
+      {
+        label: 'Expenses',
+        value: rupeesShort(ledger.data?.total ?? 0),
+        icon: 'receipt',
+        onPress: () =>
+          navigation.navigate('FleetExpenses', { owner: 'vehicle', id: vehicleId, label: registration }),
+      },
+    ];
+  }, [ledger.data, navigation, registration, revenue, tripCounts, vehicleId]);
+
+  /** The paper whose rejection is being written, if any. */
+  const [rejectFor, setRejectFor] = useState<{
+    id: string;
+    name: string;
+    blocker: string | null;
+  } | null>(null);
+
   const [openingDoc, setOpeningDoc] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const closeDialog = useCallback(() => setDialog(null), []);
@@ -463,10 +546,10 @@ export const VehicleDetailsScreen: React.FC = () => {
    * paper that silently stays pending.
    */
   const reviewDoc = useCallback(
-    async (documentId: string, status: 'APPROVED' | 'REJECTED') => {
+    async (documentId: string, status: 'APPROVED' | 'REJECTED', note?: string) => {
       setReviewingId(documentId);
       try {
-        await vehicleService.reviewDocument(documentId, status);
+        await vehicleService.reviewDocument(documentId, status, note);
         await refetch();
       } catch (failure) {
         setDialog({
@@ -486,6 +569,22 @@ export const VehicleDetailsScreen: React.FC = () => {
     },
     [refetch],
   );
+  /*
+   * A rejection, with its reason, from the reason sheet. Unlike `reviewDoc` it
+   * lets a refusal through, so the sheet can show it where the reason was
+   * being written instead of closing on a dialog.
+   */
+  const rejectDoc = useCallback(
+    async (note: string | undefined) => {
+      if (!rejectFor) {
+        return;
+      }
+      await vehicleService.reviewDocument(rejectFor.id, 'REJECTED', note);
+      await refetch();
+    },
+    [refetch, rejectFor],
+  );
+
   /*
    * Approve all, then say what it did. Expired papers are left pending by the
    * server and counted, so a partial result is reported as one — the truck
@@ -823,6 +922,17 @@ export const VehicleDetailsScreen: React.FC = () => {
           </View>
         </LinearGradient>
 
+        {/* Papers that have run out or are about to — read from their dates,
+            so the banner and the rows below always agree. */}
+        {lapsed.length > 0 ? (
+          <View style={styles.lapsed} accessibilityRole="alert">
+            <Icon name="alert-triangle" size={14} color={palette.redDark} />
+            <Text style={styles.lapsedText}>
+              {lapsedLine(lapsed)}. Review the papers under DOCUMENTS.
+            </Text>
+          </View>
+        ) : null}
+
         {/* Assigned driver */}
         <Text style={styles.section}>ASSIGNED DRIVER</Text>
         <Card padding={11}>
@@ -881,9 +991,9 @@ export const VehicleDetailsScreen: React.FC = () => {
           <PaperList papers={licence} style={styles.driverPapers} />
         </Card>
 
-        {/* Geo location — the lorry and its driver on one map while a trip runs;
-            "not reported" otherwise (a lorry has no tracker of its own — the
-            driver's phone in the cab is its position). */}
+        {/* Geo location — the lorry and its driver on one map while a trip
+            runs; the GPS box's last fix off a trip; "not reported" with
+            neither. */}
         <Text style={[styles.section, styles.sectionGap]}>GEO LOCATION</Text>
         <DriverGeoMap
           driver={geoDriver}
@@ -896,6 +1006,17 @@ export const VehicleDetailsScreen: React.FC = () => {
               vehicle: geoVehicle,
             })
           }
+        />
+
+        {/* The GPS box — its last fix and the provider's live-location link. */}
+        <Text style={[styles.section, styles.sectionGap]}>GPS TRACKING</Text>
+        <TrackingLinkCard
+          vehicleId={vehicleId}
+          trackingUrl={typeof data.trackingUrl === 'string' ? data.trackingUrl : null}
+          lastLat={trackerLat}
+          lastLng={trackerLng}
+          lastPingAt={typeof data.lastPingAt === 'string' ? data.lastPingAt : null}
+          onSaved={refetch}
         />
 
         {/* Current trip — only when this lorry is actually on one. */}
@@ -949,6 +1070,88 @@ export const VehicleDetailsScreen: React.FC = () => {
               ) : null}
             </Card>
           </>
+        ) : null}
+
+        {/*
+          RECORDS — the web profile's metric strip and its Trips, Revenue,
+          Expenses, Geo and Timeline tabs, each a screen of its own here. The
+          counts and revenue are the lorry's lifetime figures.
+        */}
+        <Text style={[styles.section, styles.sectionGap]}>RECORDS</Text>
+        <MetricGrid metrics={metrics} />
+        <Card padding={0} clip marginBottom={0} style={styles.records}>
+          <RecordLink
+            icon="clipboard-list"
+            title="Trip history"
+            subtitle="Every trip this lorry has run, with dates"
+            value={`${tripCounts.all}`}
+            onPress={() =>
+              navigation.navigate('FleetTrips', { owner: 'vehicle', id: vehicleId, label: registration })
+            }
+            divider
+          />
+          <RecordLink
+            icon="credit-card"
+            title="Revenue"
+            subtitle="Fares on delivered trips, by month"
+            value={rupeesShort(revenue)}
+            tint={palette.greenTint}
+            color={palette.green}
+            onPress={() =>
+              navigation.navigate('VehicleRevenue', { vehicleId, label: registration })
+            }
+            divider
+          />
+          <RecordLink
+            icon="receipt"
+            title="Expenses"
+            subtitle="Fuel, tolls, maintenance — add one here"
+            value={rupeesShort(ledger.data?.total ?? 0)}
+            tint={palette.goldTint}
+            color={palette.gold}
+            onPress={() =>
+              navigation.navigate('FleetExpenses', { owner: 'vehicle', id: vehicleId, label: registration })
+            }
+            divider
+          />
+          <RecordLink
+            icon="route"
+            title="Day trail"
+            subtitle="Where it went on any day, on the map"
+            onPress={() =>
+              navigation.navigate('VehicleTrail', {
+                vehicleId,
+                registration,
+                lastLat: trackerLat,
+                lastLng: trackerLng,
+              })
+            }
+            divider
+          />
+          <RecordLink
+            icon="history"
+            title="Timeline"
+            subtitle={
+              latestTrip
+                ? `${trip ? 'Live' : 'Latest'} trip #${latestTrip.reference} — its milestones`
+                : 'No trips to trace yet'
+            }
+            disabled={!latestTrip}
+            onPress={() =>
+              latestTrip && navigation.navigate('TripTimeline', { tripId: latestTrip.id })
+            }
+          />
+        </Card>
+        {String(data.status ?? '').toUpperCase() === 'AVAILABLE' && !trip ? (
+          <Button
+            label="Assign New Trip"
+            variant="gold"
+            icon="package-plus"
+            padding={11}
+            fontSize={12}
+            onPress={() => navigation.navigate('NewTrip', { vehicleId })}
+            style={styles.assignTrip}
+          />
         ) : null}
 
         {/* Specs */}
@@ -1066,6 +1269,11 @@ export const VehicleDetailsScreen: React.FC = () => {
                   />
                   <View style={styles.docBody}>
                     <Text style={styles.docName}>{doc.name}</Text>
+                    {doc.hasFile && doc.reviewStatus === 'REJECTED' ? (
+                      <View style={styles.rejectedPill}>
+                        <Text style={styles.rejectedText}>REJECTED</Text>
+                      </View>
+                    ) : null}
                     {/* A paper with nothing on file says so, rather than a blank. */}
                     {!doc.hasFile && !recorded ? (
                       <Text style={styles.docMeta}>Not uploaded yet</Text>
@@ -1108,7 +1316,9 @@ export const VehicleDetailsScreen: React.FC = () => {
                           <Icon name="check" size={13} color={palette.green} />
                         </Pressable>
                         <Pressable
-                          onPress={() => reviewDoc(doc.id, 'REJECTED')}
+                          onPress={() =>
+                            setRejectFor({ id: doc.id, name: doc.name, blocker: doc.blocker })
+                          }
                           accessibilityRole="button"
                           accessibilityLabel={`Reject ${doc.name}`}
                           style={({ pressed }) => [
@@ -1172,6 +1382,12 @@ export const VehicleDetailsScreen: React.FC = () => {
                     is still to be given — why it cannot or should not be yet.
                     Then the file action: Upload with no scan, Replace with one. */}
                 <View style={styles.docDetail}>
+                  {doc.verdict ? (
+                    <Text style={styles.verdict}>
+                      {doc.verdict}
+                      {doc.reason ? ` — “${doc.reason}”` : ''}
+                    </Text>
+                  ) : null}
                   {datesShown ? (
                     <DocumentDates
                       kind={doc.kind}
@@ -1300,6 +1516,16 @@ export const VehicleDetailsScreen: React.FC = () => {
           onUploaded={uploaded}
         />
       ) : null}
+
+      {/* Rejecting asks why — the owner reads the reason. */}
+      {rejectFor ? (
+        <RejectReasonSheet
+          paperName={rejectFor.name}
+          blocker={rejectFor.blocker}
+          onClose={() => setRejectFor(null)}
+          onReject={rejectDoc}
+        />
+      ) : null}
     </Screen>
   );
 };
@@ -1372,6 +1598,36 @@ const styles = StyleSheet.create({
     marginBottom: s(8),
   },
   sectionGap: { marginTop: s(14) },
+
+  lapsed: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: s(4),
+    paddingVertical: s(8),
+    paddingHorizontal: s(10),
+    borderRadius: radius.md,
+    backgroundColor: palette.redTint,
+  },
+  lapsedText: {
+    ...font(9.5, '700', { color: palette.redDark, lineHeight: 1.4 }),
+    flex: 1,
+    marginLeft: s(7),
+  },
+  records: { marginTop: s(8) },
+  assignTrip: { marginTop: s(10) },
+  rejectedPill: {
+    alignSelf: 'flex-start',
+    marginTop: s(2),
+    paddingVertical: s(1),
+    paddingHorizontal: s(5),
+    borderRadius: radius.xs,
+    backgroundColor: palette.redTint,
+  },
+  rejectedText: font(7.5, '800', { color: palette.red, letterSpacing: 0.4 }),
+  verdict: {
+    ...font(8.5, '600', { color: palette.slate500, lineHeight: 1.4 }),
+    marginBottom: s(4),
+  },
 
   driverCard: { flexDirection: 'row', alignItems: 'center' },
   driverPapers: { marginTop: s(9) },

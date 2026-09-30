@@ -25,11 +25,17 @@ export const trackingApi = {
     return data;
   },
 
-  /** Every unit's recorded path over the last `minutes`, for the replay. */
-  trails: async (minutes: number): Promise<TrailsResponse> => {
+  /**
+   * Every unit's recorded path over a window, for the replay. `params` is
+   * `trailsParams(...)` from `./replayWindows`: `{ minutes }` for the last N
+   * minutes, `{ from, to }` for a day or a picked range, and `registration`
+   * for one lorry alone. A refused range throws with the server's message
+   * ("Pick a range of 7 days or less").
+   */
+  trails: async (params: Record<string, string>): Promise<TrailsResponse> => {
     const { data } = await apiClient.get<TrailsResponse>(
       '/vehicles/trackers/trails',
-      { params: { minutes } },
+      { params },
     );
     return data;
   },
