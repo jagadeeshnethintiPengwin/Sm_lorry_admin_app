@@ -486,6 +486,18 @@ export const NotificationsScreen: React.FC = () => {
         case 'PodViewer':
           navigation.navigate('PodViewer', target.params);
           break;
+        case 'VehicleRequestDetails':
+          navigation.navigate('VehicleRequestDetails', target.params);
+          break;
+        case 'Trips':
+          navigation.navigate('Trips');
+          break;
+        case 'Staff':
+          navigation.navigate('Staff');
+          break;
+        case 'SignInCodes':
+          navigation.navigate('SignInCodes');
+          break;
       }
     },
     [markRead, navigation],

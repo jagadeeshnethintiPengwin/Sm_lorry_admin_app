@@ -16,7 +16,7 @@ import type { LiveTrip } from '@services/fleet.service';
 export type Motion = 'moving' | 'idling' | 'parked' | 'not_reporting';
 
 /**
- * What a lorry is doing, as drawn: the puck's fill, the card's rail, the pill.
+ * What a lorry is doing, as drawn: the truck's fill, the card's rail, the pill.
  *
  * The GPS unit's motions, with `not_reporting` read as `no_signal` (which the
  * phone feed can also reach, by going quiet), plus `delivered`: the load is
@@ -51,13 +51,24 @@ export type PillKind = FleetTone | 'at_pickup' | 'off_trip';
 export const GREEN_TEXT = '#15803d';
 
 /**
+ * The GPS unit's motions in colour — the web panel's `MOTION_META`, hex for
+ * hex: green on the move, amber idling with the engine on, red parked and grey
+ * when the unit has gone quiet. The colours the office already reads on the
+ * WheelsEye map, so the trucks, the tabs and the badges all agree.
+ */
+export const MOTION_COLOURS: Record<Motion, { colour: string; tint: string }> = {
+  moving: { colour: '#16a34a', tint: '#dcfce7' },
+  idling: { colour: '#d97706', tint: '#fef3c7' },
+  parked: { colour: '#dc2626', tint: '#fee2e2' },
+  not_reporting: { colour: '#6b7280', tint: '#f3f4f6' },
+};
+
+/**
  * How each tone is drawn on the map and named in the legend.
  *
- * The same two-colour scheme as the web panel's map — navy on the road, red at
- * a stop — so an operator who uses both reads one the way they read the other.
- * Idling and parked are both "at stop" on the map; the pill beside the plate
- * says which. The marker and the legend both read this table, so the key
- * cannot drift from the pucks.
+ * The truck's fill on every map, the rail on each card and the legend's key
+ * all read this table, so the key cannot drift from the trucks. The motions
+ * take `MOTION_COLOURS`; a lorry standing in the yard is parked, so red too.
  */
 export const FLEET_TONE: Record<
   FleetTone,
@@ -65,41 +76,39 @@ export const FLEET_TONE: Record<
 > = {
   moving: {
     label: 'Moving',
-    legend: 'Vehicle · On Route',
-    color: palette.navy,
-    tint: palette.navyTint,
+    legend: 'Moving',
+    color: MOTION_COLOURS.moving.colour,
+    tint: MOTION_COLOURS.moving.tint,
   },
   idling: {
     label: 'Idling',
-    legend: 'Vehicle · At Stop',
-    color: palette.red,
-    tint: palette.redTint,
+    legend: 'Idling',
+    color: MOTION_COLOURS.idling.colour,
+    tint: MOTION_COLOURS.idling.tint,
   },
   parked: {
     label: 'Parked',
-    legend: 'Vehicle · At Stop',
-    color: palette.red,
-    tint: palette.redTint,
+    legend: 'Parked',
+    color: MOTION_COLOURS.parked.colour,
+    tint: MOTION_COLOURS.parked.tint,
   },
-  /*
-   * Slate: standing still with no trip against it — in the yard, between
-   * jobs. Red is kept for a stop *during* a run, which is the one somebody may
-   * need to chase; painting the idle fleet the same alarm colour taught the
-   * eye to ignore it.
-   */
   yard: {
     label: 'Parked',
-    legend: 'Vehicle · Parked (no trip)',
-    color: palette.slate500,
-    tint: palette.border,
+    legend: 'Parked · no trip',
+    color: MOTION_COLOURS.parked.colour,
+    tint: MOTION_COLOURS.parked.tint,
   },
   // Grey: a lorry we have stopped hearing from is not a lorry at a stop.
   no_signal: {
     label: 'No signal',
     legend: 'No signal',
-    color: palette.slate400,
-    tint: palette.border,
+    color: MOTION_COLOURS.not_reporting.colour,
+    tint: MOTION_COLOURS.not_reporting.tint,
   },
+  /*
+   * A trip state, not a motion: the card and its pill say "delivered" in
+   * green, while the truck on the map takes its motion (see `mapTone`).
+   */
   delivered: {
     label: 'Delivered',
     legend: 'Delivered · awaiting completion',
@@ -113,11 +122,14 @@ export const PILL_STYLE: Record<
   PillKind,
   { bg: string; fg: string; border?: string }
 > = {
-  moving: { bg: palette.greenTint, fg: GREEN_TEXT },
-  idling: { bg: palette.goldTint, fg: palette.goldText },
-  parked: { bg: palette.border, fg: palette.slate700 },
-  yard: { bg: palette.border, fg: palette.slate700 },
-  no_signal: { bg: palette.redTint, fg: palette.red },
+  moving: { bg: MOTION_COLOURS.moving.tint, fg: GREEN_TEXT },
+  idling: { bg: MOTION_COLOURS.idling.tint, fg: MOTION_COLOURS.idling.colour },
+  parked: { bg: MOTION_COLOURS.parked.tint, fg: MOTION_COLOURS.parked.colour },
+  yard: { bg: MOTION_COLOURS.parked.tint, fg: MOTION_COLOURS.parked.colour },
+  no_signal: {
+    bg: MOTION_COLOURS.not_reporting.tint,
+    fg: MOTION_COLOURS.not_reporting.colour,
+  },
   delivered: { bg: palette.greenTint, fg: GREEN_TEXT },
   at_pickup: { bg: palette.navyTint, fg: palette.navy },
   // Outlined rather than filled: not a state of the lorry, a state of the day.
@@ -148,7 +160,7 @@ export function motionTone(
 
 /**
  * A GPS unit's tone on the units map. A unit is not a trip, so a parked one
- * is in the yard (slate), not at a stop on a run (red).
+ * is in the yard rather than at a stop on a run (the same red on the map).
  */
 export function unitTone(
   motion: Motion | string | null | undefined,
@@ -159,8 +171,26 @@ export function unitTone(
 }
 
 /**
+ * The tone a lorry's truck is drawn in on the map.
+ *
+ * The truck is coloured by what the lorry is doing, as the web panel draws
+ * it; "delivered" is a state of the trip, kept for the card and its pill. A
+ * delivered lorry takes its unit's motion, or — placed by the phone, with no
+ * verdict — reads as standing at the drop, which is where it is.
+ */
+export function mapTone(
+  tone: FleetTone,
+  motion: Motion | string | null | undefined,
+): FleetTone {
+  if (tone !== 'delivered') {
+    return tone;
+  }
+  return motion ? motionTone(motion) : 'parked';
+}
+
+/**
  * Which feed placed the lorry, in the office's words — the web panel's names
- * and colours, which are also the colours of the badge on each puck.
+ * and colours, which are also the colours of the badge on each truck.
  */
 export const SOURCE_META: Record<
   NonNullable<LiveTrip['source']>,
@@ -327,6 +357,30 @@ export function toneOf(row: LiveTrip, now: number = Date.now()): FleetTone {
     return 'no_signal';
   }
   return row.status === 'IN_TRANSIT' ? 'moving' : 'parked';
+}
+
+/**
+ * What a board row says about its lorry's truck on a map outside Live
+ * Tracking (a trip's or a vehicle's detail map): the tone it is drawn in,
+ * which way it faces and which feed placed it. All null without a row — the
+ * map then draws a fix nobody has said anything about, in grey.
+ */
+export function truckOf(
+  row: LiveTrip | null | undefined,
+  now: number = Date.now(),
+): {
+  tone: FleetTone | null;
+  heading: number | null;
+  source: NonNullable<LiveTrip['source']> | null;
+} {
+  if (!row) {
+    return { tone: null, heading: null, source: null };
+  }
+  return {
+    tone: mapTone(toneOf(row, now), row.motion),
+    heading: typeof row.heading === 'number' ? row.heading : null,
+    source: row.source ?? null,
+  };
 }
 
 /** The one filter a row belongs to. */

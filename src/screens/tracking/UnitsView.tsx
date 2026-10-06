@@ -3,7 +3,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 import { Card, Icon, ListState } from '@components/index';
-import type { FleetVehicle, MapLine, MapPin } from '@components/common/FleetMap';
+import type { FleetVehicle, MapLine, MapPath, MapPin } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import { RouteLegend } from '@components/common/TwoToneRoute';
 import { useRouteSplit } from '@hooks/useTripRoute';
@@ -14,6 +14,7 @@ import { s } from '@theme/metrics';
 import {
   FLEET_TONE,
   GREEN_TEXT,
+  MOTION_COLOURS,
   MOTION_TEXT,
   clockTime,
   describeDuration,
@@ -21,21 +22,43 @@ import {
   type PillKind,
 } from '@utils/liveFleet';
 import { formatKm } from '@utils/distance';
+import {
+  GAP_GREY,
+  PATH_BLUE,
+  STOP_COLOURS,
+  stopLabel,
+  stopNumbers,
+  type PathPoint,
+} from '@utils/mapGraphics';
+import {
+  historyStops,
+  type MapStop,
+  type RouteHistoryStop,
+  type TripHaltLike,
+} from '@utils/routeHistory';
+
+import { HistorySheetBody, HistorySheetHeader } from '../routeHistory/HistorySheet';
+import { StopDetailCard } from '../routeHistory/StopDetailCard';
+import { useRouteHistory, type RouteHistorySubject } from '../routeHistory/useRouteHistory';
 
 import {
   UNIT_FILTERS,
   UNIT_TRAIL_COLOUR,
   UNIT_TRAIL_FAINT,
+  boundsOf,
   dayLabel,
   dayOf,
   istToday,
   shiftDay,
   unitCounts,
   unitMatches,
+  narrowToSolo,
   unitSpeed,
   type UnitFilter,
 } from './helpers';
 import { useAreaName, useTripTracking } from './hooks';
+import { historyFacts, historyLegend } from './legend';
+import { SoloChip } from './ReplayPicker';
 import { trackingApi } from './trackingApi';
 import { NoMatch } from './TripsView';
 import type { TrackerDevice, TrackerTrail, TrackersResponse } from './types';
@@ -55,10 +78,24 @@ import type { TrackingContext, TrackingViewModel } from './viewModel';
  * its lorry is on a trip, and — for the one picked — the day's recorded path
  * with its stops, for today or any past day. The web panel's `GpsUnits`.
  *
- * A picked unit whose lorry is on a trip also shows that trip the way "On the
- * road" does: the planned road in two colours (dark blue driven, yellow to go) with
- * its covered / remaining / total legend, and a chip that opens the trip.
+ * A picked unit whose lorry is on a trip also shows that trip the way "Trips
+ * on the road" does: the planned road in two colours (dark blue driven, yellow
+ * to go) with its covered / remaining / total legend, and a chip that opens
+ * the trip.
+ *
+ * Picking a unit narrows the map to it ("Showing X only · Show all
+ * lorries") and opens its route history for the day, as the web panel does:
+ * the driven line (dashed where guessed, grey dots across a hole, arrows
+ * along it) with numbered stops over the trip road faded, the totals and
+ * lists in the sheet, and a tapped stop's card in place of the unit's.
+ * Closed, the map shows the day's raw trail again.
  */
+
+/** A unit draws no planned road of its own — its trip's comes as `route`. */
+const NO_LINES: MapLine[] = [];
+/** A unit's day has no driver-logged halts to read reasons from. */
+const NO_HALTS: TripHaltLike[] = [];
+const NO_STOPS: MapStop[] = [];
 
 /** The units report about once a minute; half that keeps the list honest. */
 const POLL_MS = 30_000;
@@ -176,32 +213,16 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
     () => (tripPath ? [tripPath[0], tripPath[tripPath.length - 1]] : []),
     [tripPath],
   );
-  /*
-   * The trip road's bounding box as two corners — enough to frame all of it
-   * (a road can bulge well past the line between its ends) without handing
-   * the map every vertex of a 600 km route.
-   */
-  const tripBounds = useMemo<LatLng[]>(() => {
-    if (!tripPath || tripPath.length < 2) {
-      return [];
-    }
-    let south = Infinity;
-    let west = Infinity;
-    let north = -Infinity;
-    let east = -Infinity;
-    tripPath.forEach(p => {
-      south = Math.min(south, p.latitude);
-      north = Math.max(north, p.latitude);
-      west = Math.min(west, p.longitude);
-      east = Math.max(east, p.longitude);
-    });
-    return [
-      { latitude: south, longitude: west },
-      { latitude: north, longitude: east },
-    ];
-  }, [tripPath]);
+  /* The trip road's bounding box — enough to frame all of it. */
+  const tripBounds = useMemo<LatLng[]>(() => boundsOf(tripPath), [tripPath]);
 
-  const markers = useMemo<FleetVehicle[]>(
+  /*
+   * Solo: picking a unit narrows the map to it — the web panel's "Showing X
+   * only · Show all lorries". "Show all" brings the others back and leaves
+   * the picked unit's card open.
+   */
+  const [soloPlate, setSoloPlate] = useState<string | null>(null);
+  const allMarkers = useMemo<FleetVehicle[]>(
     () =>
       visible.map(d => ({
         id: d.registration,
@@ -214,26 +235,118 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       })),
     [visible],
   );
+  const { items: markers, solo: soloMarker } = useMemo(
+    () => narrowToSolo(allMarkers, soloPlate),
+    [allMarkers, soloPlate],
+  );
 
-  const trailPath = useMemo<LatLng[]>(
-    () => (trail?.points ?? []).map(p => ({ latitude: p.lat, longitude: p.lng })),
+  /*
+   * The picked unit's route history for the day — every drive and numbered
+   * stop, the movement log a trip's history uses — open by default, as on
+   * the web panel; re-read once a minute while it is still running. Closed,
+   * the map goes back to the day's raw trail.
+   */
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const historySubject = useMemo<RouteHistorySubject | null>(
+    () =>
+      active && historyOpen && plate ? { kind: 'unit', registration: plate, day } : null,
+    [active, historyOpen, plate, day],
+  );
+  const routeHistory = useRouteHistory(historySubject);
+  const history = routeHistory.history;
+  const historyKey = plate ? `${plate}:${day}` : null;
+  const showHistory = historyOpen && plate !== null;
+  const historyDrawn = showHistory && history !== null && history.path.length > 1;
+  const historyMapStops = useMemo<MapStop[]>(
+    () => (showHistory && history ? historyStops(history.stops, NO_HALTS, Date.now()) : NO_STOPS),
+    [showHistory, history],
+  );
+
+  /* The stop whose card is open — remembered with its unit and day, numbered per pick. */
+  const [pick, setPick] = useState<{ key: string; stop: string; seq: number } | null>(null);
+  const pickSeq = useRef(0);
+  const pickedStop = useMemo(
+    () =>
+      pick && pick.key === historyKey
+        ? (historyMapStops.find(st => st.key === pick.stop) ?? null)
+        : null,
+    [pick, historyKey, historyMapStops],
+  );
+  const pickedIndex = pickedStop ? historyMapStops.indexOf(pickedStop) : -1;
+  const pickStop = useCallback(
+    (stop: MapStop) => {
+      if (!historyKey) {
+        return;
+      }
+      pickSeq.current += 1;
+      setPick({ key: historyKey, stop: stop.key, seq: pickSeq.current });
+      setSnap('peek');
+    },
+    [historyKey, setSnap],
+  );
+  const pickHistoryStop = useCallback(
+    (stop: RouteHistoryStop) => {
+      const found = historyMapStops.find(
+        st => st.number === stop.number && st.startedAt === stop.startedAt,
+      );
+      if (found) {
+        pickStop(found);
+      }
+    },
+    [historyMapStops, pickStop],
+  );
+  const onPinPress = useCallback(
+    (pin: MapPin) => {
+      const stop = historyMapStops.find(st => st.key === pin.id);
+      if (stop) {
+        pickStop(stop);
+      }
+    },
+    [historyMapStops, pickStop],
+  );
+  const closeStop = useCallback(() => setPick(null), []);
+
+  /* The day's readings, timed — so a silence reads as a hole, not a road. */
+  const trailPath = useMemo<PathPoint[]>(
+    () =>
+      (trail?.points ?? []).map(p => ({
+        latitude: p.lat,
+        longitude: p.lng,
+        t: Date.parse(p.at),
+      })),
     [trail],
   );
-  const lines = useMemo<MapLine[]>(
-    () =>
-      trailPath.length > 1
-        ? [
-            {
-              id: `trail:${trailKey}`,
-              coordinates: trailPath,
-              // Under a trip's road the day's trail steps back — thin and
-              // see-through — so the two colours stay the line to read.
-              color: onTripLine ? UNIT_TRAIL_FAINT : UNIT_TRAIL_COLOUR,
-              width: onTripLine ? 2.5 : 3.5,
-            },
-          ]
-        : [],
-    [trailPath, trailKey, onTripLine],
+  const paths = useMemo<MapPath[]>(() => {
+    if (historyDrawn && history) {
+      return [
+        {
+          id: `history:${historyKey}`,
+          points: history.path,
+          breaks: history.breaks,
+          color: PATH_BLUE,
+          gapColor: GAP_GREY,
+          arrows: true,
+        },
+      ];
+    }
+    return trailPath.length > 1
+      ? [
+          {
+            id: `trail:${trailKey}`,
+            points: trailPath,
+            // Under a trip's road the day's trail steps back — thin and
+            // see-through — so the two colours stay the line to read.
+            faint: onTripLine ? { color: UNIT_TRAIL_FAINT, width: 2.5 } : null,
+            gapColor: GAP_GREY,
+            arrows: !onTripLine,
+          },
+        ]
+      : [];
+  }, [historyDrawn, history, historyKey, trailPath, trailKey, onTripLine]);
+  /* The stops numbered in the order they happened — the list says the same. */
+  const stopNos = useMemo(
+    () => stopNumbers(trail?.stops ?? [], stop => stop.startedAt),
+    [trail],
   );
   const pins = useMemo<MapPin[]>(() => {
     const list: MapPin[] = [];
@@ -244,6 +357,19 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
         { id: `drop:${unitTripId}`, position: tripEnds[1], kind: 'drop' },
       );
     }
+    // The history's numbered stops — they match the list in the sheet.
+    if (historyDrawn) {
+      for (const stop of historyMapStops) {
+        list.push({
+          id: stop.key,
+          position: { latitude: stop.lat, longitude: stop.lng },
+          kind: stop.ongoing ? 'stopLive' : 'stop',
+          number: stop.number,
+          label: stopLabel(stop),
+        });
+      }
+      return list;
+    }
     if (!trail || !trailPath.length) {
       return list;
     }
@@ -253,7 +379,7 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       kind: 'trailStart',
       color: UNIT_TRAIL_COLOUR,
     });
-    // Today the puck marks where it is now; a past day needs its own end.
+    // Today the truck marks where it is now; a past day needs its own end.
     if (day !== today && trailPath.length > 1) {
       list.push({
         id: `end:${trailKey}`,
@@ -262,27 +388,53 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
         color: UNIT_TRAIL_COLOUR,
       });
     }
-    trail.stops.forEach(stop => {
+    trail.stops.forEach((stop, index) => {
       list.push({
         id: `stop:${trailKey}:${stop.startedAt}`,
         position: { latitude: stop.lat, longitude: stop.lng },
         kind: stop.ongoing ? 'stopLive' : 'stop',
+        number: stopNos[index],
         label: `${describeDuration(stop.minutes * 60)}${stop.ongoing ? ' · now' : ''}`,
       });
     });
     return list;
-  }, [trail, trailPath, trailKey, day, today, tripEnds, unitTripId]);
+  }, [
+    trail,
+    trailPath,
+    trailKey,
+    day,
+    today,
+    tripEnds,
+    unitTripId,
+    stopNos,
+    historyDrawn,
+    historyMapStops,
+  ]);
 
   /*
-   * Frame the units on show; once one is picked and its day has loaded, frame
-   * that day's path instead — the thing the office picked it to look at. A
-   * unit on a trip frames the day's path and the whole trip road together,
-   * as soon as the road is in (and again once the day's path joins it).
+   * Frame the units on show; once one is picked, frame its route history
+   * when drawn (the driven line and its stops — the trip road only faded
+   * under it), else the day's path. A unit on a trip without a history frames
+   * the day's path and the whole trip road together, as soon as the road is
+   * in (and again once the day's path joins it).
    */
   const hasTrail = Boolean(trail) && trailPath.length > 1;
   const onTripFrame = selected !== null && tripBounds.length === 2;
+  const historyFrame = useMemo<LatLng[] | undefined>(
+    () =>
+      historyDrawn && history
+        ? [
+            ...boundsOf(history.path),
+            ...history.stops.map(st => ({ latitude: st.lat, longitude: st.lng })),
+          ]
+        : undefined,
+    [historyDrawn, history],
+  );
   const fitKey = useMemo(() => {
     if (selected) {
+      if (historyDrawn) {
+        return `units:history:${historyKey}`;
+      }
       if (onTripFrame) {
         return `units:trip:${unitTripId}:${trailKey}:${hasTrail ? 'trail' : 'road'}`;
       }
@@ -296,20 +448,25 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       .map(m => m.id)
       .sort()
       .join('|')}`;
-  }, [selected, onTripFrame, unitTripId, hasTrail, trailKey, markers]);
+  }, [selected, historyDrawn, historyKey, onTripFrame, unitTripId, hasTrail, trailKey, markers]);
   const fitCoordinates = useMemo<LatLng[] | undefined>(() => {
     if (!selected) {
       return undefined;
+    }
+    if (historyFrame) {
+      return historyFrame;
     }
     if (onTripFrame) {
       return [...trailPath, ...tripBounds];
     }
     return trailPath.length > 1 ? trailPath : undefined;
-  }, [selected, onTripFrame, trailPath, tripBounds]);
+  }, [selected, historyFrame, onTripFrame, trailPath, tripBounds]);
 
   const select = useCallback(
     (device: TrackerDevice, fromList: boolean) => {
       setSelectedPlate(device.registration);
+      setSoloPlate(device.registration);
+      setPick(null);
       setSnap('peek');
       setTimeout(
         () =>
@@ -322,6 +479,19 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
     },
     [mapRef, setSnap],
   );
+  const clearSelection = useCallback(() => {
+    setSelectedPlate(null);
+    setSoloPlate(null);
+    setPick(null);
+  }, []);
+
+  /* "Show all lorries": the other units back on the map, framed with what is drawn. */
+  const frameAll = useRef<LatLng[]>([]);
+  frameAll.current = [...allMarkers.map(m => m.position), ...(historyFrame ?? [])];
+  const showAll = useCallback(() => {
+    setSoloPlate(null);
+    setTimeout(() => mapRef.current?.fitTo(frameAll.current), 120);
+  }, [mapRef]);
 
   const area = useAreaName(selected?.location ?? null);
 
@@ -336,6 +506,21 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
     setQuery('');
   }, []);
 
+  const legend = useMemo(
+    () =>
+      historyDrawn && history
+        ? historyLegend(historyFacts(history, onTripLine, historyMapStops.length))
+        : undefined,
+    [historyDrawn, history, onTripLine, historyMapStops.length],
+  );
+
+  // "Play route": the fleet replay on this lorry alone, for this day — pushed,
+  // so this screen keeps its own picture behind it.
+  const onPlay = useMemo(
+    () => (plate ? () => navigation.push('LiveFleetMap', { view: 'replay', plate, day }) : null),
+    [plate, day, navigation],
+  );
+
   return {
     subtitle: summary
       ? `${summary.total} units · ${summary.moving} moving${
@@ -344,12 +529,28 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       : 'Loading trackers…',
     live: !data ? 'loading' : loadError ? 'offline' : 'live',
     markers,
-    lines,
+    lines: NO_LINES,
+    paths,
     route: tripRoute,
+    routeMuted: historyDrawn,
     pins,
+    onPinPress: historyDrawn ? onPinPress : undefined,
+    highlightedPinId: pickedStop?.key ?? null,
+    focusStop:
+      pickedStop && pick
+        ? {
+            key: `${pickedStop.key}#${pick.seq}`,
+            position: { latitude: pickedStop.lat, longitude: pickedStop.lng },
+          }
+        : null,
+    legend,
     fitKey,
     fitCoordinates,
-    allCoordinates: [...markers.map(m => m.position), ...trailPath, ...tripBounds],
+    allCoordinates: [
+      ...allMarkers.map(m => m.position),
+      ...(historyFrame ?? trailPath),
+      ...tripBounds,
+    ],
     selectedId: selected?.registration ?? null,
     onSelectMarker: id => {
       const device = devices.find(d => d.registration === id);
@@ -359,10 +560,22 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
     },
 
     // A picked unit on a trip: the trip's covered / remaining / total legend
-    // floats under the bar, as on "On the road".
+    // floats under the bar, as on "Trips on the road" — and the way back to
+    // every unit while the map shows this one alone.
     topExtras: selected ? (
-      tripRoute && unitTracking.distance ? (
-        <RouteLegend distance={unitTracking.distance} style={styles.routeLegend} />
+      (tripRoute && unitTracking.distance) || soloMarker ? (
+        <>
+          {tripRoute && unitTracking.distance ? (
+            <RouteLegend distance={unitTracking.distance} style={styles.routeLegend} />
+          ) : null}
+          {soloMarker ? (
+            <SoloChip
+              label={soloMarker.registration}
+              onShowAll={showAll}
+              style={tripRoute && unitTracking.distance ? styles.soloSpaced : null}
+            />
+          ) : null}
+        </>
       ) : null
     ) : (
       <>
@@ -376,73 +589,118 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
       </>
     ),
 
-    sheetHeader: <UnitsHeader data={data} />,
-
-    sheetBody: (
-      <>
-        {loadError && data ? (
-          <View style={styles.alert} accessibilityRole="alert">
-            <Icon name="alert-triangle" size={12} color={palette.redDark} />
-            <Text style={styles.alertText}>{loadError}</Text>
-          </View>
-        ) : null}
-
-        {data && !data.configured ? (
-          <View style={styles.warn}>
-            <Text style={styles.warnText}>
-              No GPS account is set up. Add the WheelsEye token in Settings → Integrations on the
-              web panel, or paste a unit’s tracking link on a vehicle.
-            </Text>
-          </View>
-        ) : null}
-
-        {selected ? (
-          <StopsSection plate={selected.registration} day={day} today={today} trail={trail} loading={trailLoading} />
-        ) : null}
-
-        <Text style={styles.section}>{`UNITS · ${visible.length}`}</Text>
-
-        <ListState
-          loading={!data && !loadError}
-          error={data ? null : loadError}
-          empty={Boolean(data) && devices.length === 0}
-          what="GPS units"
-          emptyIcon="signal"
-          emptyHint="Units appear here once the tracking account reports them."
-          onRetry={refresh}
+    sheetHeader:
+      showHistory && selected ? (
+        <HistorySheetHeader
+          subject={`${selected.registration} · ${dayLabel(day, today)}`}
+          history={history}
+          loading={routeHistory.loading}
+          onClose={() => {
+            setHistoryOpen(false);
+            setPick(null);
+          }}
         />
+      ) : (
+        <UnitsHeader data={data} />
+      ),
 
-        {data && devices.length > 0 && visible.length === 0 ? (
-          <NoMatch onClear={clearFilters} what="units" />
-        ) : null}
-
-        {visible.map(device => (
-          <UnitCard
-            key={device.registration}
-            device={device}
-            selected={device.registration === selectedPlate}
-            onPress={() => select(device, true)}
-          />
-        ))}
-
-        {data && data.untracked.length > 0 ? (
-          <View style={styles.untracked}>
-            <Text style={styles.untrackedTitle}>
-              {`FLEET VEHICLES WITH NO GPS UNIT (${data.untracked.length})`}
-            </Text>
-            <View style={styles.untrackedRow}>
-              {data.untracked.map(v => (
-                <View key={v.id} style={styles.untrackedChip}>
-                  <Text style={styles.untrackedText}>{v.registration}</Text>
-                </View>
-              ))}
+    sheetBody:
+      showHistory && selected ? (
+        <HistorySheetBody
+          history={history}
+          loading={routeHistory.loading}
+          error={routeHistory.error}
+          missing={routeHistory.missing}
+          onRetry={routeHistory.retry}
+          kind="unit"
+          picked={pickedStop ? pickedStop.number : null}
+          onPickStop={pickHistoryStop}
+          onPlay={onPlay}
+          hasRoad={onTripLine}
+        />
+      ) : (
+        <>
+          {loadError && data ? (
+            <View style={styles.alert} accessibilityRole="alert">
+              <Icon name="alert-triangle" size={12} color={palette.redDark} />
+              <Text style={styles.alertText}>{loadError}</Text>
             </View>
-          </View>
-        ) : null}
-      </>
-    ),
+          ) : null}
 
-    card: selected ? (
+          {data && !data.configured ? (
+            <View style={styles.warn}>
+              <Text style={styles.warnText}>
+                No GPS account is set up. Add the WheelsEye token in Settings → Integrations on
+                the web panel, or paste a unit’s tracking link on a vehicle.
+              </Text>
+            </View>
+          ) : null}
+
+          {selected ? (
+            <StopsSection
+              plate={selected.registration}
+              day={day}
+              today={today}
+              trail={trail}
+              loading={trailLoading}
+            />
+          ) : null}
+
+          <Text style={styles.section}>{`UNITS · ${visible.length}`}</Text>
+
+          <ListState
+            loading={!data && !loadError}
+            error={data ? null : loadError}
+            empty={Boolean(data) && devices.length === 0}
+            what="GPS units"
+            emptyIcon="signal"
+            emptyHint="Units appear here once the tracking account reports them."
+            onRetry={refresh}
+          />
+
+          {data && devices.length > 0 && visible.length === 0 ? (
+            <NoMatch onClear={clearFilters} what="units" />
+          ) : null}
+
+          {visible.map(device => (
+            <UnitCard
+              key={device.registration}
+              device={device}
+              selected={device.registration === selectedPlate}
+              onPress={() => select(device, true)}
+            />
+          ))}
+
+          {data && data.untracked.length > 0 ? (
+            <View style={styles.untracked}>
+              <Text style={styles.untrackedTitle}>
+                {`FLEET VEHICLES WITH NO GPS UNIT (${data.untracked.length})`}
+              </Text>
+              <View style={styles.untrackedRow}>
+                {data.untracked.map(v => (
+                  <View key={v.id} style={styles.untrackedChip}>
+                    <Text style={styles.untrackedText}>{v.registration}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+        </>
+      ),
+
+    card: pickedStop ? (
+      <StopDetailCard
+        stop={pickedStop}
+        total={historyMapStops.length}
+        onPrev={pickedIndex > 0 ? () => pickStop(historyMapStops[pickedIndex - 1]) : null}
+        onNext={
+          pickedIndex >= 0 && pickedIndex < historyMapStops.length - 1
+            ? () => pickStop(historyMapStops[pickedIndex + 1])
+            : null
+        }
+        onClose={closeStop}
+      />
+    ) : selected ? (
       <SelectedUnitCard
         device={selected}
         area={area}
@@ -452,6 +710,8 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
         trail={trail}
         trailLoading={trailLoading}
         history={data?.history !== false}
+        historyOpen={showHistory}
+        historyStops={history ? history.stops.length : null}
         onStops={() => setSnap('half')}
         trip={unitTrip}
         onTrip={
@@ -464,15 +724,28 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
             ? () => navigation.navigate('VehicleDetails', { vehicleId: selected.vehicleId as string })
             : undefined
         }
-        onClose={() => setSelectedPlate(null)}
+        onRouteHistory={() => {
+          setPick(null);
+          setHistoryOpen(open => !open);
+        }}
+        onClose={clearSelection}
       />
     ) : null,
 
-    refreshing,
-    onRefresh: refresh,
+    refreshing: showHistory ? routeHistory.refreshing || refreshing : refreshing,
+    onRefresh: showHistory
+      ? () => {
+          refresh();
+          routeHistory.refresh();
+        }
+      : refresh,
     onBack: () => {
+      if (pickedStop) {
+        closeStop();
+        return true;
+      }
       if (selectedPlate) {
-        setSelectedPlate(null);
+        clearSelection();
         return true;
       }
       return false;
@@ -485,9 +758,9 @@ export function useUnitsView(ctx: TrackingContext): TrackingViewModel {
 
 const SUMMARY: Array<{ key: keyof TrackersResponse['summary']; label: string; color: string }> = [
   { key: 'moving', label: 'Moving', color: GREEN_TEXT },
-  { key: 'idling', label: 'Idling', color: palette.goldText },
-  { key: 'parked', label: 'Parked', color: palette.slate700 },
-  { key: 'notReporting', label: 'No signal', color: palette.red },
+  { key: 'idling', label: 'Idling', color: MOTION_COLOURS.idling.colour },
+  { key: 'parked', label: 'Parked', color: MOTION_COLOURS.parked.colour },
+  { key: 'notReporting', label: 'No signal', color: MOTION_COLOURS.not_reporting.colour },
 ];
 
 const UnitsHeader: React.FC<{ data: TrackersResponse | null }> = memo(({ data }) => (
@@ -564,11 +837,17 @@ const SelectedUnitCard: React.FC<{
   trail: TrackerTrail | null;
   trailLoading: boolean;
   history: boolean;
+  /** The day's route history is open — the sheet has it, so the trail block steps aside. */
+  historyOpen: boolean;
+  /** How many stops the open history has (null while it loads). */
+  historyStops: number | null;
   onStops: () => void;
   /** The trip on this lorry now — a chip that opens it. */
   trip?: TrackerDevice['trip'];
   onTrip?: () => void;
   onVehicle?: () => void;
+  /** Opens or closes the day's route history on the map and in the sheet. */
+  onRouteHistory: () => void;
   onClose: () => void;
 }> = memo(
   ({
@@ -580,10 +859,13 @@ const SelectedUnitCard: React.FC<{
     trail,
     trailLoading,
     history,
+    historyOpen,
+    historyStops: historyStopCount,
     onStops,
     trip,
     onTrip,
     onVehicle,
+    onRouteHistory,
     onClose,
   }) => {
     const [picking, setPicking] = useState(false);
@@ -703,7 +985,11 @@ const SelectedUnitCard: React.FC<{
           />
         ) : null}
 
-        {trailLoading ? (
+        {historyOpen ? (
+          <Text style={styles.trailNote}>
+            The day’s route history is on the map — its drives and stops are in the list below.
+          </Text>
+        ) : trailLoading ? (
           <Text style={styles.trailNote}>Loading trail…</Text>
         ) : trail && points.length > 0 ? (
           <>
@@ -727,11 +1013,31 @@ const SelectedUnitCard: React.FC<{
         )}
 
         <View style={styles.actions}>
+          {historyOpen ? (
+            <CardAction
+              icon="pause"
+              label={
+                historyStopCount === null
+                  ? 'Stops'
+                  : `${historyStopCount} ${historyStopCount === 1 ? 'stop' : 'stops'}`
+              }
+              onPress={onStops}
+              disabled={!historyStopCount}
+            />
+          ) : (
+            <CardAction
+              icon="pause"
+              label={trail ? `${trail.stops.length} ${trail.stops.length === 1 ? 'stop' : 'stops'}` : 'Stops'}
+              onPress={onStops}
+              disabled={!trail || trail.stops.length === 0}
+            />
+          )}
           <CardAction
-            icon="pause"
-            label={trail ? `${trail.stops.length} ${trail.stops.length === 1 ? 'stop' : 'stops'}` : 'Stops'}
-            onPress={onStops}
-            disabled={!trail || trail.stops.length === 0}
+            icon="history"
+            label={historyOpen ? 'Hide history' : 'Show route history'}
+            variant={historyOpen ? 'navy' : 'outline'}
+            onPress={onRouteHistory}
+            style={styles.actionSpacer}
           />
           <CardAction
             icon="truck"
@@ -774,31 +1080,44 @@ const StopsSection: React.FC<{
   today: string;
   trail: TrackerTrail | null;
   loading: boolean;
-}> = memo(({ plate, day, today, trail, loading }) => (
-  <Card padding={12}>
-    <Text style={styles.stopsTitle}>{`STOPS · ${plate} · ${dayLabel(day, today).toUpperCase()}`}</Text>
-    {loading ? (
-      <Text style={styles.trailNote}>Loading trail…</Text>
-    ) : !trail || trail.stops.length === 0 ? (
-      <Text style={styles.trailNote}>No stops recorded for this day.</Text>
-    ) : (
-      trail.stops.map((stop, index) => (
-        <View key={stop.startedAt} style={[styles.stopRow, index > 0 ? styles.stopRowRule : null]}>
-          <Text style={styles.stopTime}>
-            {`${clockTime(stop.startedAt)}${stop.ongoing ? ' – now' : ` – ${clockTime(stop.endedAt)}`}`}
-          </Text>
-          <Text style={[styles.stopLength, stop.engineOn ? styles.stopEngine : null]}>
-            {`${describeDuration(stop.minutes * 60)}${stop.engineOn ? ' · engine on' : ''}`}
-          </Text>
-        </View>
-      ))
-    )}
-  </Card>
-));
+}> = memo(({ plate, day, today, trail, loading }) => {
+  const numbers = stopNumbers(trail?.stops ?? [], stop => stop.startedAt);
+  return (
+    <Card padding={12}>
+      <Text style={styles.stopsTitle}>{`STOPS · ${plate} · ${dayLabel(day, today).toUpperCase()}`}</Text>
+      {loading ? (
+        <Text style={styles.trailNote}>Loading trail…</Text>
+      ) : !trail || trail.stops.length === 0 ? (
+        <Text style={styles.trailNote}>No stops recorded for this day.</Text>
+      ) : (
+        trail.stops.map((stop, index) => (
+          <View key={stop.startedAt} style={[styles.stopRow, index > 0 ? styles.stopRowRule : null]}>
+            {/* The same number, in the same colour, as the stop's pin on the map. */}
+            <View
+              style={[
+                styles.stopNo,
+                { backgroundColor: stop.ongoing ? STOP_COLOURS.ongoing : STOP_COLOURS.done },
+              ]}
+            >
+              <Text style={styles.stopNoText}>{numbers[index]}</Text>
+            </View>
+            <Text style={styles.stopTime}>
+              {`${clockTime(stop.startedAt)}${stop.ongoing ? ' – now' : ` – ${clockTime(stop.endedAt)}`}`}
+            </Text>
+            <Text style={[styles.stopLength, stop.engineOn ? styles.stopEngine : null]}>
+              {`${describeDuration(stop.minutes * 60)}${stop.engineOn ? ' · engine on' : ''}`}
+            </Text>
+          </View>
+        ))
+      )}
+    </Card>
+  );
+});
 
 const styles = StyleSheet.create({
   chipRow: { marginTop: s(8) },
   routeLegend: { marginHorizontal: s(12) },
+  soloSpaced: { marginTop: s(8) },
   pressed: { opacity: 0.8 },
   tripChip: {
     flexDirection: 'row',
@@ -961,7 +1280,16 @@ const styles = StyleSheet.create({
     paddingVertical: s(7),
   },
   stopRowRule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.divider },
-  stopTime: font(10, '700', { color: palette.navy }),
+  stopNo: {
+    width: s(18),
+    height: s(18),
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: s(8),
+  },
+  stopNoText: font(8.5, '800', { color: palette.white }),
+  stopTime: { ...font(10, '700', { color: palette.navy }), flex: 1 },
   stopLength: font(9.5, '800', { color: palette.slate500 }),
   stopEngine: { color: palette.goldText },
 });

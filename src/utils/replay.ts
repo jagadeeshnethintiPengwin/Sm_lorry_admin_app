@@ -12,7 +12,8 @@
  *     parked across a `hold` (`positionAt`),
  *   - which way it faces (`buildTrack` → `headings`),
  *   - the driven line cut at the replay position, cheaply (`playedBody`,
- *     `headLine`, `remainingFrom`, `nextBodyIndex`),
+ *     `headLine`, `remainingFrom`, `nextBodyIndex`) — the screen now draws the
+ *     whole road in one colour, but the clock still keeps the cut,
  *   - distance so far (`distanceSoFar`),
  *   - "skip stops": the replay clock stepping over stopped time (`advance`),
  *   - the speed presets, the IST clock and the summary chips.
@@ -42,6 +43,11 @@ export type ReplayPoint = {
    * one was, until `t`. The marker stays put across it.
    */
   hold?: true;
+  /**
+   * On the road the server guessed across a GPS silence — not a reading. The
+   * line is dashed there and the lorry fades and says "no GPS".
+   */
+  est?: true;
 };
 
 /** A stoppage, as the movement log found it. */
@@ -96,7 +102,16 @@ export type TripReplay = {
   /** Where the track came from (`live`, `archive`, …), as the server says. */
   source: string | null;
   window: { from: number; to: number };
+  /**
+   * The track to draw and play. Road-snapped when `snapped`: each reading put
+   * on the road it was on, the road's own shape between them, and GPS
+   * silences routed (`est`) — so there are more points than readings.
+   */
   points: ReplayPoint[];
+  /** Whether `points` are on the road (the server snapped them). */
+  snapped: boolean;
+  /** How many real GPS readings are behind the line; null when not said. */
+  readings: number | null;
   stops: ReplayStop[];
   summary: ReplaySummary | null;
 };
@@ -182,6 +197,9 @@ export function readPoints(raw: unknown): ReplayPoint[] {
     };
     if (p.hold === true) {
       point.hold = true;
+    }
+    if (p.est === true) {
+      point.est = true;
     }
     parsed.push({ point, order });
   });
@@ -355,9 +373,34 @@ export function readReplay(raw: unknown): TripReplay | null {
     source: textOf(r.source),
     window: { from, to },
     points,
+    snapped: r.snapped === true,
+    readings: readingsOf(r.readings),
     stops,
     summary: readSummary(r.summary),
   };
+}
+
+function readingsOf(value: unknown): number | null {
+  const n = toNumber(value);
+  return n !== null && n >= 0 ? Math.round(n) : null;
+}
+
+/**
+ * How many positions the replay was built from — the GPS readings, never the
+ * road points drawn between them. An older server sends no count, and then
+ * its (unsnapped) points are the readings; a snapped track without one has
+ * no honest figure.
+ */
+export function positionsCount(
+  replay: Pick<TripReplay, 'readings' | 'snapped' | 'points'> | null,
+): number | null {
+  if (!replay) {
+    return null;
+  }
+  if (replay.readings !== null) {
+    return replay.readings;
+  }
+  return replay.snapped ? null : replay.points.length;
 }
 
 /* ================================================================ geometry */
@@ -939,7 +982,7 @@ export function formatReplayKm(km: number): string {
 
 export type SummaryChip = { key: string; label: string; value: string };
 
-/** The trip in a row of chips: distance, time, driving, stopped, stops, speeds. */
+/** The trip in a row of chips — the web replay's: distance, time, driving, stopped, stoppages, speeds. */
 export function summaryChips(summary: ReplaySummary | null): SummaryChip[] {
   if (!summary) {
     return [];
@@ -949,19 +992,27 @@ export function summaryChips(summary: ReplaySummary | null): SummaryChip[] {
     { key: 'duration', label: 'Duration', value: formatMinutes(summary.durationMinutes) },
     { key: 'driving', label: 'Driving', value: formatMinutes(summary.drivingMinutes) },
     { key: 'stopped', label: 'Stopped', value: formatMinutes(summary.stoppedMinutes) },
+    { key: 'stoppages', label: 'Stoppages', value: String(summary.stoppages) },
+    // The web replay's words; a speed it does not know reads as a dash.
     {
-      key: 'stoppages',
-      label: 'Stops',
-      value: String(summary.stoppages),
+      key: 'avg',
+      label: 'Avg moving',
+      value: summary.avgMovingKph > 0 ? `${Math.round(summary.avgMovingKph)} km/h` : '—',
+    },
+    {
+      key: 'max',
+      label: 'Top speed',
+      value: summary.maxKph > 0 ? `${Math.round(summary.maxKph)} km/h` : '—',
     },
   ];
-  if (summary.avgMovingKph > 0) {
-    chips.push({ key: 'avg', label: 'Avg', value: `${Math.round(summary.avgMovingKph)} km/h` });
-  }
-  if (summary.maxKph > 0) {
-    chips.push({ key: 'max', label: 'Max', value: `${Math.round(summary.maxKph)} km/h` });
-  }
   return chips;
+}
+
+/** `Positions 1,204` — the readings behind the replay, when known and any. */
+export function positionsChip(count: number | null): SummaryChip | null {
+  return count !== null && count > 0
+    ? { key: 'positions', label: 'Positions', value: count.toLocaleString('en-IN') }
+    : null;
 }
 
 /** The corners of everything worth framing — two points for `fitToCoordinates`. */

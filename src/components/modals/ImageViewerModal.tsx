@@ -66,6 +66,8 @@ export type ViewerImage = {
   isPdf?: boolean;
   /** Gallery mode: a second line under the name in the bar (type · date). */
   caption?: string;
+  /** Gallery mode, with `onReplace`: this photo can be replaced from the viewer. */
+  replaceable?: boolean;
 };
 
 export type ImageViewerModalProps = {
@@ -94,6 +96,14 @@ export type ImageViewerModalProps = {
    * the phone's own viewer, where it can be zoomed, saved or shared.
    */
   onOpenOriginal?: (index: number) => void;
+  /**
+   * Gallery mode: offers "Replace photo" under a photo marked `replaceable` —
+   * the office correcting a blurred or wrong delivery snap. The caller closes
+   * the viewer and starts the replacement.
+   */
+  onReplace?: (index: number) => void;
+  /** Called once the viewer has fully gone (iOS) — to open another modal after it. */
+  onDismissed?: () => void;
   onClose: () => void;
 };
 
@@ -341,8 +351,10 @@ const SwipeGallery: React.FC<{
   startIndex?: number;
   visible: boolean;
   onOpenOriginal?: (index: number) => void;
+  onReplace?: (index: number) => void;
   onClose: () => void;
-}> = ({ images, title, startIndex = 0, visible, onOpenOriginal, onClose }) => {
+}> = ({ images, title, startIndex = 0, visible, onOpenOriginal, onReplace, onClose }) => {
+  const insets = useSafeAreaInsets();
   const count = images.length;
   const [stage, setStage] = useState({ width: 0, height: 0 });
   const [index, setIndex] = useState(() => wrapIndex(startIndex, count));
@@ -526,6 +538,29 @@ const SwipeGallery: React.FC<{
           </>
         ) : null}
       </View>
+
+      {/*
+        "Replace photo" under the picture. The strip stays while paging past a
+        photo that cannot be replaced, so the stage keeps its height and the
+        pager does not jump.
+      */}
+      {onReplace ? (
+        <View style={[styles.galleryFoot, { paddingBottom: insets.bottom + s(14) }]}>
+          {current?.replaceable ? (
+            <Pressable
+              onPress={() => onReplace(active)}
+              accessibilityRole="button"
+              accessibilityLabel={`Replace photo ${heading}`}
+              style={({ pressed }) => [styles.replace, pressed && styles.pressed]}
+            >
+              <Icon name="refresh-cw" size={13} color={palette.navy} />
+              <Text style={styles.replaceText}>Replace photo</Text>
+            </Pressable>
+          ) : (
+            <View style={styles.replacePlaceholder} />
+          )}
+        </View>
+      ) : null}
     </>
   );
 };
@@ -544,6 +579,7 @@ const ViewerBody: React.FC<ImageViewerModalProps> = ({
   paging = 'sides',
   startIndex,
   onOpenOriginal,
+  onReplace,
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
@@ -584,6 +620,7 @@ const ViewerBody: React.FC<ImageViewerModalProps> = ({
           startIndex={startIndex}
           visible={visible}
           onOpenOriginal={onOpenOriginal}
+          onReplace={onReplace}
           onClose={onClose}
         />
       ) : gallery ? (
@@ -654,6 +691,7 @@ const ImageViewerModalComponent: React.FC<ImageViewerModalProps> = props => (
     transparent
     animationType="fade"
     onRequestClose={props.onClose}
+    onDismiss={props.onDismissed}
     statusBarTranslucent
   >
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
@@ -707,6 +745,18 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
   originalText: { ...font(10.5, '800', { color: palette.white }), marginLeft: s(5) },
+  // "Replace photo" — a gold pill centred under the picture.
+  galleryFoot: { alignItems: 'center', paddingTop: s(12) },
+  replace: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: s(36),
+    paddingHorizontal: s(16),
+    borderRadius: radius.full,
+    backgroundColor: palette.gold,
+  },
+  replaceText: { ...font(11, '800', { color: palette.navy }), marginLeft: s(6) },
+  replacePlaceholder: { height: s(36) },
   galleryList: { alignSelf: 'stretch' },
   // ‹ › over the picture, vertically centred on the stage.
   arrow: {

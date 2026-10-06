@@ -24,6 +24,7 @@ import { CustomersScreen } from '@screens/CustomersScreen';
 import { CustomerDetailsScreen } from '@screens/CustomerDetailsScreen';
 import { AddCustomerScreen } from '@screens/AddCustomerScreen';
 import { BookingReviewScreen } from '@screens/BookingReviewScreen';
+import { EditBookingScreen } from '@screens/EditBookingScreen';
 import { VehicleTypesScreen } from '@screens/VehicleTypesScreen';
 import { VehicleRequestsScreen } from '@screens/VehicleRequestsScreen';
 import { VehicleRequestDetailsScreen } from '@screens/VehicleRequestDetailsScreen';
@@ -37,6 +38,7 @@ import { TripTimelineScreen } from '@screens/TripTimelineScreen';
 import { LiveTripTrackScreen } from '@screens/LiveTripTrackScreen';
 import { TripReplayScreen } from '@screens/TripReplayScreen';
 import { TripTrailScreen } from '@screens/TripTrailScreen';
+import { RouteHistoryScreen } from '@screens/RouteHistoryScreen';
 import { LiveFleetMapScreen } from '@screens/LiveFleetMapScreen';
 import { GeoMapScreen } from '@screens/GeoMapScreen';
 import { PodViewerScreen } from '@screens/PodViewerScreen';
@@ -47,6 +49,7 @@ import { SendNotificationScreen } from '@screens/SendNotificationScreen';
 import { BusinessDetailsScreen } from '@screens/BusinessDetailsScreen';
 import { StaffScreen } from '@screens/StaffScreen';
 import { StaffFormScreen } from '@screens/StaffFormScreen';
+import { SignInCodesScreen } from '@screens/SignInCodesScreen';
 import { ChangePasswordScreen } from '@screens/ChangePasswordScreen';
 import { DeleteAccountScreen } from '@screens/DeleteAccountScreen';
 import { LogoutConfirmScreen } from '@screens/LogoutConfirmScreen';
@@ -161,6 +164,11 @@ export const RootNavigator: React.FC = () => {
 
         {/* Bookings & trips */}
         <Stack.Screen name="BookingReview" component={BookingReviewScreen} />
+        <Stack.Screen
+          name="EditBooking"
+          component={EditBookingScreen}
+          options={{ animation: 'slide_from_bottom' }}
+        />
         <Stack.Screen name="VehicleTypes" component={VehicleTypesScreen} />
         <Stack.Screen
           name="VehicleRequests"
@@ -184,6 +192,7 @@ export const RootNavigator: React.FC = () => {
         <Stack.Screen name="LiveTripTrack" component={LiveTripTrackScreen} />
         <Stack.Screen name="TripReplay" component={TripReplayScreen} />
         <Stack.Screen name="TripTrail" component={TripTrailScreen} />
+        <Stack.Screen name="RouteHistory" component={RouteHistoryScreen} />
         <Stack.Screen name="LiveFleetMap" component={LiveFleetMapScreen} />
         <Stack.Screen name="GeoMap" component={GeoMapScreen} />
         <Stack.Screen name="PodViewer" component={PodViewerScreen} />
@@ -218,6 +227,7 @@ export const RootNavigator: React.FC = () => {
         />
         <Stack.Screen name="BusinessDetails" component={BusinessDetailsScreen} />
         <Stack.Screen name="Staff" component={StaffScreen} />
+        <Stack.Screen name="SignInCodes" component={SignInCodesScreen} />
         <Stack.Screen
           name="StaffForm"
           component={StaffFormScreen}

@@ -67,6 +67,7 @@ import { useApi } from '@hooks/useApi';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { isImageDoc } from '@utils/mediaUrl';
 import { distanceOf, kmProgress } from '@utils/distance';
+import { truckOf } from '@utils/liveFleet';
 import {
   approvalBlocker,
   approveAllSummary,
@@ -417,11 +418,14 @@ export const VehicleDetailsScreen: React.FC = () => {
   const liveLoc =
     trip?.location ??
     (trackerLat !== null && trackerLng !== null ? { lat: trackerLat, lng: trackerLng } : null);
+  // On a trip the board row colours, turns and badges the truck; the GPS box's
+  // own last fix says nothing more, so it is drawn grey.
   const geoVehicle =
     liveLoc && registration
       ? {
           position: { latitude: liveLoc.lat, longitude: liveLoc.lng },
           reg: registration,
+          ...truckOf(trip?.location ? trip : null),
         }
       : null;
   // The person actually on this trip — the live board's driver, not the

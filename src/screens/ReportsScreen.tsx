@@ -30,15 +30,15 @@ import {
   rupeesShort,
   volumeBars,
 } from '@utils/financialYear';
-import { REPORT_DEFS } from './reportDefs';
+import { VISIBLE_REPORT_DEFS } from './reportDefs';
 
 /**
  * Reports — the web panel's `/reports`, laid out for a phone.
  *
  *   financial-year picker · six headline figures · monthly revenue vs
  *   expenses · where the money went · profit & loss by month · top customers
- *   by revenue · six-month trip volume · top customers by trips · the five
- *   report tables, and all five in one workbook
+ *   by revenue · six-month trip volume · top customers by trips · the four
+ *   report tables, and all four in one workbook
  *
  * Everything above the tables is one answer — `GET /reports/financial-year` —
  * which this screen used to read for four numbers and throw the rest away. The
@@ -469,7 +469,7 @@ export const ReportsScreen: React.FC = () => {
           />
         </View>
 
-        {REPORT_DEFS.map(def => (
+        {VISIBLE_REPORT_DEFS.map(def => (
           <Card
             key={def.kind}
             padding={12}

@@ -45,6 +45,7 @@ import {
   Toast,
 } from '@components/index';
 import type { DocumentUploadTarget } from '@components/index';
+import { BlockAccountSheet } from '@components/accounts/BlockAccountSheet';
 import { LastLocationCard } from '@components/fleet/LastLocationCard';
 import { MetricGrid, RecordLink, type Metric } from '@components/fleet/RecordPanel';
 import { RejectReasonSheet } from '@components/fleet/RejectReasonSheet';
@@ -52,6 +53,13 @@ import { expenseService, recordService } from '@services/fleetRecords.service';
 import { timelineTrip, tripCountsOf } from '@utils/fleetRecords';
 import { rupeesShort } from '@utils/money';
 import { rejectionReason, reviewLine } from '@utils/docReview';
+import {
+  blockDoneMessage,
+  blockedBanner,
+  driverBlockAction,
+  driverOnLiveTrip,
+  isBlocked,
+} from '@utils/accountAccess';
 import { formatDate } from '@utils/documentDates';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -617,44 +625,23 @@ export const DriverDetailsScreen: React.FC = () => {
   }, []);
 
   /*
-   * Removing a driver — the same delete the web panel has. The API refuses it
-   * while trips still reference them, so a failure is surfaced through the same
-   * dialog rather than swallowed, and the whole thing sits behind a confirm.
+   * Blocking, not deleting: the driver is signed out of the driver app, set
+   * off duty and offered no work, and keeps their roster record and every trip
+   * they drove — unblocked, they are back as they were. The sheet asks first
+   * and holds the server's refusal (a driver on a trip is a 409).
    */
-  const [deleting, setDeleting] = useState(false);
-  const removeDriver = useCallback(async () => {
-    setDialog(null);
-    setDeleting(true);
-    try {
-      await driverService.remove(driverId);
-      navigation.goBack();
-    } catch (failure) {
-      setDialog({
-        tone: 'danger',
-        icon: 'alert-circle',
-        title: 'Could not remove',
-        message:
-          failure instanceof Error
-            ? failure.message
-            : 'This driver could not be removed. They may still have trips on file.',
-        confirmLabel: 'Close',
-        onConfirm: () => setDialog(null),
-      });
-    } finally {
-      setDeleting(false);
-    }
-  }, [driverId, navigation]);
-  const confirmRemove = useCallback(() => {
-    setDialog({
-      tone: 'danger',
-      icon: 'trash-2',
-      title: 'Delete this driver?',
-      message:
-        'Their profile will be removed. This cannot be undone, and is refused while they still have trips on file.',
-      confirmLabel: 'Delete',
-      onConfirm: removeDriver,
-    });
-  }, [removeDriver]);
+  const accountBlocked = isBlocked(data);
+  const [blockOpen, setBlockOpen] = useState(false);
+  const openBlock = useCallback(() => setBlockOpen(true), []);
+  const closeBlock = useCallback(() => setBlockOpen(false), []);
+  const blockDone = useCallback(
+    (_updated: Record<string, unknown> | null, nowBlocked: boolean) => {
+      setBlockOpen(false);
+      setToast(blockDoneMessage('driver', name !== '—' ? name : '', nowBlocked));
+      refetch();
+    },
+    [name, refetch],
+  );
 
   /** How long they have been with the firm, from `joinedAt`. */
   const tenure = (() => {
@@ -703,6 +690,15 @@ export const DriverDetailsScreen: React.FC = () => {
     () => (live.data ?? []).find(t => t.registration === vehicle?.registration) ?? null,
     [live.data, vehicle?.registration],
   );
+
+  /*
+   * Block only off a trip: blocking mid-run would strand a live load on a
+   * driver who can no longer open it (the API refuses it too). The API says
+   * so with `liveTrip`; before that field, the ON_TRIP status or the trip on
+   * the live board. Unblock is always there.
+   */
+  const onLiveTrip = driverOnLiveTrip(data, trip !== null);
+  const blockAction = driverBlockAction(accountBlocked, onLiveTrip);
 
   /*
    * The driver on the map, and their lorry beside them.
@@ -863,11 +859,20 @@ export const DriverDetailsScreen: React.FC = () => {
                 The driver's real state. This chip said VERIFIED · ONLINE for
                 everyone, including drivers who were off duty or suspended.
               */}
-              <View style={styles.verifiedChip}>
-                <Icon name="badge-check" size={10} color={palette.navy} />
-                <Text style={styles.verifiedText}>
-                  {String(data?.status ?? '—').replace(/_/g, ' ')}
-                </Text>
+              <View style={styles.chipRow}>
+                <View style={styles.verifiedChip}>
+                  <Icon name="badge-check" size={10} color={palette.navy} />
+                  <Text style={styles.verifiedText}>
+                    {String(data?.status ?? '—').replace(/_/g, ' ')}
+                  </Text>
+                </View>
+                {/* Signed out and kept out — said where the name is. */}
+                {accountBlocked ? (
+                  <View style={styles.blockedChip}>
+                    <Icon name="ban" size={10} color={palette.white} />
+                    <Text style={styles.blockedChipText}>BLOCKED</Text>
+                  </View>
+                ) : null}
               </View>
             </View>
 
@@ -927,6 +932,34 @@ export const DriverDetailsScreen: React.FC = () => {
             </View>
           </View>
         </View>
+
+        {/* Blocked — what it means, and the way back. */}
+        {accountBlocked ? (
+          <View style={styles.block}>
+            <View style={styles.blockedBanner} accessibilityLiveRegion="polite">
+              <View style={styles.blockedRow}>
+                <Icon name="ban" size={15} color={palette.redDark} />
+                <Text style={styles.blockedText}>
+                  {blockedBanner('driver', name !== '—' ? name : '')}
+                </Text>
+              </View>
+              <Button
+                label="Unblock"
+                variant="outline"
+                icon="shield-check"
+                iconSize={13}
+                padding={8}
+                fontSize={11}
+                gap={5}
+                color={palette.green}
+                borderColor={palette.green}
+                accessibilityLabel={`Unblock ${name !== '—' ? name : 'this driver'}`}
+                onPress={openBlock}
+                style={styles.bannerBtn}
+              />
+            </View>
+          </View>
+        ) : null}
 
         {/* Availability — the office's Online / Offline / In Trip status, the
             same three-value the web panel sets, as a dropdown. */}
@@ -1421,22 +1454,44 @@ export const DriverDetailsScreen: React.FC = () => {
             icon="edit-3"
             onPress={editDriver}
           />
-          <Button
-            label={deleting ? 'Removing…' : 'Delete Driver'}
-            variant="outline"
-            icon="trash-2"
-            color={palette.red}
-            borderColor={palette.redSoft}
-            loading={deleting}
-            disabled={deleting}
-            onPress={confirmRemove}
-            style={styles.deleteBtn}
-          />
+          {/* Block in place of Delete — nothing is lost, and it can be undone.
+              Off a trip only, and simply absent on one, as on the web; Unblock
+              always. Not before the record is read. */}
+          {data && blockAction ? (
+            <Button
+              label={blockAction === 'unblock' ? 'Unblock Driver' : 'Block Driver'}
+              variant="outline"
+              icon={blockAction === 'unblock' ? 'shield-check' : 'ban'}
+              color={blockAction === 'unblock' ? palette.green : palette.red}
+              borderColor={blockAction === 'unblock' ? palette.green : palette.redSoft}
+              accessibilityHint={
+                blockAction === 'unblock'
+                  ? 'Let this driver sign in to the app again'
+                  : 'Stop this driver signing in or taking trips — nothing is deleted'
+              }
+              onPress={openBlock}
+              style={styles.blockBtn}
+            />
+          ) : null}
         </View>
       </Content>
 
       {/* "Driving License uploaded — pending your review." */}
       <Toast message={toast} onHide={hideToast} safeBottom />
+
+      {/* Block or unblock — mounted per opening, so it never shows the other
+          state's words while it closes. */}
+      {blockOpen && data ? (
+        <BlockAccountSheet
+          visible
+          owner="driver"
+          accountId={driverId}
+          name={name !== '—' ? name : ''}
+          blocked={accountBlocked}
+          onClose={closeBlock}
+          onDone={blockDone}
+        />
+      ) : null}
 
       <ConfirmDialog
         visible={dialog !== null}
@@ -1537,16 +1592,45 @@ const styles = StyleSheet.create({
     opacity: 0.75,
     marginTop: s(1),
   },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
   verifiedChip: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: s(5),
+    marginRight: s(5),
     paddingVertical: s(2),
     paddingHorizontal: s(8),
     backgroundColor: palette.gold,
     borderRadius: radius.pill,
   },
+  blockedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: s(5),
+    paddingVertical: s(2),
+    paddingHorizontal: s(8),
+    backgroundColor: palette.red,
+    borderRadius: radius.pill,
+  },
+  blockedChipText: {
+    ...font(8, '800', { color: palette.white, letterSpacing: 0.5 }),
+    marginLeft: s(3),
+  },
+  blockedBanner: {
+    padding: s(11),
+    borderRadius: radius.md,
+    backgroundColor: palette.redTint,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.redSoft,
+  },
+  blockedRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  blockedText: {
+    ...font(10.5, '700', { color: palette.redDark, lineHeight: 1.4 }),
+    flex: 1,
+    marginLeft: s(8),
+  },
+  bannerBtn: { marginTop: s(9), backgroundColor: palette.white },
   verifiedText: {
     ...font(8, '800', { color: palette.navy, letterSpacing: 0.5 }),
     marginLeft: s(3),
@@ -1754,7 +1838,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(12),
     paddingBottom: s(20),
   },
-  deleteBtn: { marginTop: s(8) },
+  blockBtn: { marginTop: s(8) },
 
   assignBtn: { marginTop: s(10) },
 

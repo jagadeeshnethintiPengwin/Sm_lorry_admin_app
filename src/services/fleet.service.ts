@@ -87,6 +87,9 @@ export type AdminVehicleRequest = Record<string, unknown> & {
   neededAt?: string | null;
   note?: string | null;
   status: string;
+  /** `COMPANY` when the customer filed it on a company's behalf. */
+  bookedFor?: 'SELF' | 'COMPANY' | null;
+  companyName?: string | null;
   createdAt: string;
   company?: string | null;
   contactName?: string | null;
@@ -97,6 +100,11 @@ export type AdminVehicleRequest = Record<string, unknown> & {
 
 /** One request in full — adds the booking it became and that booking's papers. */
 export type AdminVehicleRequestDetail = AdminVehicleRequest & {
+  companyGstin?: string | null;
+  companyAddress?: string | null;
+  /** The company's person handing the load over — set on COMPANY requests. */
+  senderName?: string | null;
+  senderPhone?: string | null;
   customerMobile?: string | null;
   customerEmail?: string | null;
   customerAddress?: string | null;
@@ -385,8 +393,6 @@ export const driverService = {
     );
     return data;
   },
-
-  remove: (id: string) => apiClient.delete(`/drivers/${id}`),
 };
 
 export const vehicleService = {
@@ -574,8 +580,6 @@ export const customerService = {
     );
     return data;
   },
-  /** Remove a customer account — refused by the API while trips reference it. */
-  remove: (id: string) => apiClient.delete(`/customers/${id}`),
   /**
    * The office's KYC verdict on an account. A customer who signed up in the app
    * is unverified until this is set, and a trip cannot be assigned to their

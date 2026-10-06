@@ -21,6 +21,8 @@ export type FilterChip<K extends string> = {
   label: string;
   /** Omitted for a chip that is not a count (a section tab). */
   count?: number;
+  /** A status colour dot before the label (the Fleet screen's motions). */
+  dot?: string;
 };
 
 export type FilterChipsProps<K extends string> = {
@@ -65,6 +67,9 @@ function FilterChipsComponent<K extends string>({
                 pressed && styles.pressed,
               ]}
             >
+              {chip.dot ? (
+                <View style={[styles.dot, { backgroundColor: chip.dot }]} />
+              ) : null}
               <Text style={on ? styles.textOn : styles.text}>{chip.label}</Text>
               {chip.count !== undefined ? (
                 <View style={[styles.count, on && styles.countOn]}>
@@ -99,6 +104,7 @@ const styles = StyleSheet.create({
   chipGap: { marginLeft: s(6) },
   chipOn: { backgroundColor: palette.navy, borderColor: palette.navy },
   pressed: { opacity: 0.8 },
+  dot: { width: s(7), height: s(7), borderRadius: radius.full, marginRight: s(5) },
   text: font(9.5, '700', { color: palette.slate500 }),
   textOn: font(9.5, '800', { color: palette.white }),
   count: {

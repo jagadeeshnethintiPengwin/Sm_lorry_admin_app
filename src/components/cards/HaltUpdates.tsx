@@ -7,6 +7,7 @@ import { Card } from '../common/Card';
 import { Icon } from '../common/Icon';
 import { IconWell } from '../common/IconWell';
 import type { Halt } from '@services/fleet.service';
+import { STOP_COLOURS, stopNumbers } from '@utils/mapGraphics';
 import { authedImageSource } from '@utils/mediaUrl';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -21,7 +22,8 @@ import { s } from '@theme/metrics';
  *
  * Self-contained so it reads the same on the Live Trip Track screen and on the
  * Trip Details screen — the office sees the same halt log whether the trip is
- * still on the road or already delivered. Renders nothing when there are no
+ * still on the road or already delivered. Each halt carries the number and
+ * colour of its pin on the map above (`stopNumbers`), so the two read as one. Renders nothing when there are no
  * halts. Halt photos are stored/signed images, so they load through
  * `authedImageSource` (URL + session token), not `resolveMediaUrl`.
  */
@@ -68,6 +70,7 @@ const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
   // whether any stop is still ongoing right now.
   const totalHaltMinutes = halts.reduce((sum, h) => sum + (h.minutes || 0), 0);
   const anyOngoingHalt = halts.some(h => h.ongoing);
+  const numbers = stopNumbers(halts, h => h.startedAt);
 
   return (
     <>
@@ -111,16 +114,20 @@ const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
               style={[styles.haltRow, i > 0 && styles.haltDivider]}
             >
               <View style={styles.haltHead}>
-                <IconWell
-                  icon="pause"
-                  size={38}
-                  iconSize={16}
-                  backgroundColor={
-                    h.ongoing ? palette.redTint : palette.goldTint
-                  }
-                  color={h.ongoing ? palette.red : palette.gold}
-                  borderRadius={radius.md}
-                />
+                {/* The halt's pin on the map: its number, orange or red. */}
+                <View
+                  style={[
+                    styles.haltNo,
+                    {
+                      backgroundColor: h.ongoing
+                        ? STOP_COLOURS.ongoing
+                        : STOP_COLOURS.done,
+                    },
+                  ]}
+                  accessibilityLabel={`Halt ${numbers[i]}`}
+                >
+                  <Text style={styles.haltNoText}>{numbers[i]}</Text>
+                </View>
                 <View style={styles.haltBody}>
                   <Text style={styles.haltReason} numberOfLines={1}>
                     {reason}
@@ -290,6 +297,17 @@ const styles = StyleSheet.create({
     borderTopColor: palette.border,
   },
   haltHead: { flexDirection: 'row', alignItems: 'center' },
+  haltNo: {
+    width: s(30),
+    height: s(30),
+    borderRadius: radius.full,
+    borderWidth: s(2),
+    borderColor: palette.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.subtle,
+  },
+  haltNoText: font(12, '800', { color: palette.white }),
   haltBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
   haltReason: font(12, '800', { color: palette.navy }),
   haltMetaRow: {

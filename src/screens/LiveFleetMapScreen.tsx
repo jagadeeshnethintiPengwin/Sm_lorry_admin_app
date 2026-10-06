@@ -11,15 +11,19 @@ import {
   useFocusEffect,
   useIsFocused,
   useNavigation,
+  useRoute,
+  type RouteProp,
 } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import { FleetMap, Screen } from '@components/index';
 import type { FleetMapHandle } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
+import { MapTypeToggle } from '@components/map';
 import { palette } from '@theme/colors';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
+import { STOP_ZOOM_DELTA } from '@utils/routeHistory';
 
 import { BottomSheet, SHEET_HANDLE, type SheetSnap } from './tracking/BottomSheet';
 import { trackingLayout } from './tracking/helpers';
@@ -48,7 +52,7 @@ import { useUnitsView } from './tracking/UnitsView';
  */
 
 const SEGMENTS: SegmentOption<TrackingView>[] = [
-  { key: 'trips', label: 'On the road' },
+  { key: 'trips', label: 'Trips on the road' },
   { key: 'units', label: 'GPS units' },
   { key: 'replay', label: 'Replay' },
 ];
@@ -58,6 +62,8 @@ const SPACING = s(10);
 const MIN_MAP = s(140);
 /** The controls column's footprint on the right edge, kept clear of fits. */
 const CONTROLS_WIDTH = s(12) + s(40) + s(8);
+/** The Map | Satellite pill under the column, and the gap above it. */
+const TYPE_PILL_ROOM = s(30) + SPACING;
 
 export const LiveFleetMapScreen: React.FC = () => {
   const navigation =
@@ -67,17 +73,22 @@ export const LiveFleetMapScreen: React.FC = () => {
   const { height: windowHeight } = useWindowDimensions();
   const mapRef = useRef<FleetMapHandle | null>(null);
 
-  const [view, setView] = useState<TrackingView>('trips');
+  // Opened on the replay — one lorry's day — from a unit's route history.
+  const { params } = useRoute<RouteProp<RootStackParamList, 'LiveFleetMap'>>();
+  const [view, setView] = useState<TrackingView>(params?.view ?? 'trips');
   const [snap, setSnap] = useState<SheetSnap>('peek');
 
   /*
    * All three views stay mounted so each keeps its filters and selection;
-   * only the one on show (on a focused screen) polls. "On the road" is the
+   * only the one on show (on a focused screen) polls. "Trips on the road" is the
    * only one on the three-second board.
    */
   const trips = useTripsView({ active: isFocused && view === 'trips', mapRef, setSnap, navigation });
   const units = useUnitsView({ active: isFocused && view === 'units', mapRef, setSnap, navigation });
-  const replay = useReplayView({ active: isFocused && view === 'replay', mapRef, setSnap, navigation });
+  const replay = useReplayView(
+    { active: isFocused && view === 'replay', mapRef, setSnap, navigation },
+    params?.view === 'replay' ? { plate: params.plate, day: params.day } : undefined,
+  );
   const vm = view === 'trips' ? trips : view === 'units' ? units : replay;
 
   /* ---------------------------------------------------------- map options */
@@ -166,12 +177,18 @@ export const LiveFleetMapScreen: React.FC = () => {
       });
     }
     list.push(
+      // The web map's zoom pair; Map | Satellite is the pill under the column.
       {
-        key: 'type',
-        icon: 'layers',
-        label: mapType === 'standard' ? 'Switch to satellite view' : 'Switch to map view',
-        active: mapType !== 'standard',
-        onPress: () => setMapType(t => (t === 'standard' ? 'hybrid' : 'standard')),
+        key: 'zoom-in',
+        icon: 'plus',
+        label: 'Zoom in',
+        onPress: () => mapRef.current?.zoomBy(1),
+      },
+      {
+        key: 'zoom-out',
+        icon: 'minus',
+        label: 'Zoom out',
+        onPress: () => mapRef.current?.zoomBy(-1),
       },
       {
         key: 'legend',
@@ -189,7 +206,29 @@ export const LiveFleetMapScreen: React.FC = () => {
       },
     );
     return list;
-  }, [vm.allCoordinates, locationAllowed, mapType, legendOpen, traffic]);
+  }, [vm.allCoordinates, locationAllowed, legendOpen, traffic]);
+
+  /* ---------------------------------------------------------- a picked stop */
+  /*
+   * A stop picked in a view keeps the middle of the map left above its card:
+   * flown to when picked, and re-aimed once the card (taller or shorter than
+   * the one it replaced) has been measured and the map's insets follow it.
+   */
+  const focusStop = vm.focusStop ?? null;
+  const focusStopRef = useRef(focusStop);
+  focusStopRef.current = focusStop;
+  const focusStopKey = focusStop?.key ?? null;
+  useEffect(() => {
+    const target = focusStopRef.current;
+    if (!focusStopKey || !target) {
+      return;
+    }
+    const timer = setTimeout(
+      () => mapRef.current?.focusOn(target.position, true, STOP_ZOOM_DELTA),
+      120,
+    );
+    return () => clearTimeout(timer);
+  }, [focusStopKey, cardHeight, layout.bottomCover]);
 
   /* ---------------------------------------------------------- back */
   /*
@@ -234,10 +273,19 @@ export const LiveFleetMapScreen: React.FC = () => {
         ref={mapRef}
         vehicles={vm.markers}
         lines={vm.lines}
+        paths={vm.paths}
         route={vm.route ?? null}
         pins={vm.pins}
+        routeMuted={vm.routeMuted}
+        onPinPress={vm.onPinPress}
+        highlightedPinId={vm.highlightedPinId ?? null}
         selectedId={vm.selectedId}
         onSelect={vm.onSelectMarker}
+        // The web live map: crowded lorries fold into numbered bubbles, and
+        // only the picked lorry carries its plate — except on the replay,
+        // where every plate keys its lorry's trail.
+        cluster
+        plates={view === 'replay' ? 'all' : 'selected'}
         insets={mapInsets}
         mapType={mapType}
         showsTraffic={traffic}
@@ -257,11 +305,21 @@ export const LiveFleetMapScreen: React.FC = () => {
 
       <MapControls
         top={controlsTop}
-        available={controlsBottom - controlsTop}
+        available={controlsBottom - controlsTop - TYPE_PILL_ROOM}
         controls={controls}
         legendOpen={legendOpen}
-        legend={LEGENDS[view]}
+        legend={vm.legend ?? LEGENDS[view]}
       />
+
+      {/* Map | Satellite, bottom-right as on the web map — just above the card or sheet. */}
+      {controlsBottom - controlsTop > TYPE_PILL_ROOM ? (
+        <View
+          style={[styles.typePill, { bottom: windowHeight - controlsBottom }]}
+          pointerEvents="box-none"
+        >
+          <MapTypeToggle value={mapType} onChange={setMapType} />
+        </View>
+      ) : null}
 
       {showCard ? (
         <View
@@ -313,5 +371,6 @@ export const LiveFleetMapScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   card: { position: 'absolute', left: s(12), right: s(12) },
+  typePill: { position: 'absolute', right: s(12) },
   unmeasured: { opacity: 0 },
 });

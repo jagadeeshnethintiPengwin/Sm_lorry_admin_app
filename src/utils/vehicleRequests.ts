@@ -104,3 +104,42 @@ export function requestCounts(
   }
   return tally;
 }
+
+/**
+ * The company a request was filed for, when the customer filed it on a
+ * company's behalf (`bookedFor: 'COMPANY'`) — whose load it is, whose GSTIN
+ * the paperwork carries, and the company's person handing the load over.
+ * Null for a request the customer filed for themselves.
+ */
+export type RequestCompany = {
+  companyName: string;
+  gstin: string;
+  address: string;
+  senderName: string;
+  senderPhone: string;
+};
+
+const text = (v: unknown): string => (v == null ? '' : String(v).trim());
+
+export function requestCompanyOf(
+  request: Record<string, unknown> | null | undefined,
+): RequestCompany | null {
+  if (!request || text(request.bookedFor).toUpperCase() !== 'COMPANY') {
+    return null;
+  }
+  return {
+    companyName: text(request.companyName),
+    gstin: text(request.companyGstin),
+    address: text(request.companyAddress),
+    senderName: text(request.senderName),
+    senderPhone: text(request.senderPhone),
+  };
+}
+
+/** `Company · Sri Sai Traders` — the list card's badge; null on a SELF request. */
+export function companyBadge(
+  request: Record<string, unknown> | null | undefined,
+): string | null {
+  const company = requestCompanyOf(request);
+  return company ? `Company · ${company.companyName || 'name not given'}` : null;
+}

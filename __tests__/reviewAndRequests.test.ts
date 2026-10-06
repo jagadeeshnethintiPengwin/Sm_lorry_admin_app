@@ -17,7 +17,9 @@ import {
   answerBody,
   answersFor,
   canAnswer,
+  companyBadge,
   defaultAnswer,
+  requestCompanyOf,
   requestCounts,
   statusLabel,
 } from '../src/utils/vehicleRequests';
@@ -96,5 +98,38 @@ describe('answering a vehicle request', () => {
     expect(requestCounts(items)).toEqual({ ALL: 3, OPEN: 2, QUOTED: 1 });
     expect(requestCounts(items, { OPEN: 5 })).toEqual({ OPEN: 5, ALL: 3 });
     expect(statusLabel('CONFIRMED')).toBe('Confirmed');
+  });
+});
+
+describe('a request filed for a company', () => {
+  const filed = {
+    bookedFor: 'COMPANY',
+    companyName: ' Sri Sai Traders ',
+    companyGstin: '36ABCDE1234F1Z5',
+    companyAddress: 'Plot 12, Kukatpally, Hyderabad',
+    senderName: 'Ravi',
+    senderPhone: '9876543210',
+  };
+
+  it('maps the company and the person handing the load over', () => {
+    expect(requestCompanyOf(filed)).toEqual({
+      companyName: 'Sri Sai Traders',
+      gstin: '36ABCDE1234F1Z5',
+      address: 'Plot 12, Kukatpally, Hyderabad',
+      senderName: 'Ravi',
+      senderPhone: '9876543210',
+    });
+    expect(companyBadge(filed)).toBe('Company · Sri Sai Traders');
+  });
+
+  it('says nothing for a request the customer filed for themselves', () => {
+    expect(requestCompanyOf({ ...filed, bookedFor: 'SELF' })).toBeNull();
+    expect(requestCompanyOf({ companyName: 'Stale' })).toBeNull();
+    expect(companyBadge({ bookedFor: 'SELF' })).toBeNull();
+    expect(companyBadge(null)).toBeNull();
+  });
+
+  it('badges a company request even when the name is missing', () => {
+    expect(companyBadge({ bookedFor: 'COMPANY' })).toBe('Company · name not given');
   });
 });

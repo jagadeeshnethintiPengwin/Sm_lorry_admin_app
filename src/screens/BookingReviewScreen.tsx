@@ -1,15 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Image,
-  Linking,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { CommonActions, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -36,6 +28,7 @@ import {
   TrackingSourcePicker,
   TrackingEditChip,
   TrackingSourceSheet,
+  Toast,
   canChangeTracking,
   HaltAlertsPicker,
   haltBody,
@@ -54,16 +47,17 @@ import {
   documentService,
   driverService,
   vehicleService,
-  type AdminDocument,
   type TrackingSource,
 } from '@services/fleet.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
-import { isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
 import { distanceOf, formatPlanned, type DistanceSource } from '@utils/distance';
 import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
 import { useApi } from '@hooks/useApi';
 import { BookingActivity } from '@components/bookings/BookingActivity';
+import { BookingChangeHistory } from '@components/bookings/BookingChangeHistory';
+import { BookingDocuments } from '@components/bookings/BookingDocuments';
 import { RejectBookingSheet } from '@components/bookings/RejectBookingSheet';
+import type { TripDocumentRow } from '@utils/tripDocuments';
 import { bookingsOpsService } from '@services/bookings.service';
 import { poolLabel } from '@utils/driverPool';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
@@ -96,36 +90,6 @@ type Dialog = {
  * names — not ids. Approving could never have worked against the API, which
  * takes a `vehicleId` and a `driverId`.
  */
-
-/**
- * How each kind of paperwork is labelled and coloured.
- *
- * Keyed by the API's `kind`, so a document is drawn as what it actually is.
- * The screen used to hardcode exactly two cards — an e-way bill and an
- * invoice — regardless of what had been filed, which meant a booking carrying
- * a lorry receipt showed neither it nor the truth about the other two.
- */
-const DOC_STYLE: Record<
-  string,
-  { label: string; icon: IconName; bg: string; color: string }
-> = {
-  EWAY: { label: 'E-way Bill', icon: 'scroll-text', bg: palette.navyTint, color: palette.navy },
-  INVOICE: { label: 'Invoice', icon: 'receipt', bg: palette.goldTint, color: palette.gold },
-  WAYBILL: { label: 'Waybill', icon: 'file-text', bg: palette.navyTint, color: palette.navy },
-  LR: { label: 'Lorry Receipt', icon: 'file-check', bg: palette.goldTint, color: palette.gold },
-  POD: { label: 'Proof of Delivery', icon: 'package-check', bg: palette.redTint, color: palette.red },
-  OTHER: { label: 'Document', icon: 'file-text', bg: palette.navyTint, color: palette.navy },
-};
-
-/** `12326` -> `12 KB`. Bytes are what the API stores; nobody reads bytes. */
-function formatSize(bytes: number): string {
-  if (!bytes) {
-    return '—';
-  }
-  return bytes < 1024 * 1024
-    ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
 
 /** `2026-09-01T…` -> `01 Sep 2026`, and anything unparseable -> `—`. */
 function formatDate(iso?: unknown): string {
@@ -161,47 +125,11 @@ const STATUS_CHIP: Record<
   CANCELLED: { label: 'CANCELLED', tint: 'rgba(255,255,255,0.14)', text: palette.white, blink: false },
 };
 
-/**
- * The paper itself, shown small — a customer's e-way bill or invoice as the
- * actual image rather than a generic file icon. The URL is the signed one the
- * API now returns; if it still fails to load, it falls back to the kind icon so
- * a card is never blank.
- */
-const DocThumb: React.FC<{
-  fileUrl?: string | null;
-  name?: string | null;
-  icon: IconName;
-  bg: string;
-  color: string;
-}> = ({ fileUrl, name, icon, bg, color }) => {
-  const [broken, setBroken] = useState(false);
-  if (fileUrl && !broken && isImageDoc(fileUrl, name)) {
-    return (
-      <Image
-        source={{ uri: resolveMediaUrl(fileUrl) ?? fileUrl }}
-        style={styles.docThumb}
-        onError={() => setBroken(true)}
-        accessibilityLabel="Document preview"
-      />
-    );
-  }
-  return (
-    <IconWell
-      icon={icon}
-      size={26}
-      iconSize={14}
-      backgroundColor={bg}
-      color={color}
-      borderRadius={radius.md}
-    />
-  );
-};
-
 export const BookingReviewScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'BookingReview'>>();
-  const { bookingId } = route.params;
+  const { bookingId, saved } = route.params;
 
   const [vehicle, setVehicle] = useState('');
   const [driver, setDriver] = useState('');
@@ -268,19 +196,6 @@ export const BookingReviewScreen: React.FC = () => {
    * driver, so an evening dispatch found nobody to send.
    */
   const roster = useApi(() => bookingsOpsService.assignableDrivers(), []);
-
-  /**
-   * The paperwork actually filed against this shipment.
-   *
-   * Ordered so the two the office looks for — the e-way bill and the invoice —
-   * come first, then everything else in the order it was filed.
-   */
-  const documents = useMemo(() => {
-    const rows = (booking.data?.documents ?? []) as AdminDocument[];
-    const rank = (kind: string) =>
-      kind === 'EWAY' ? 0 : kind === 'INVOICE' ? 1 : 2;
-    return [...rows].sort((a, b) => rank(String(a.kind)) - rank(String(b.kind)));
-  }, [booking.data]);
 
   const [openingDoc, setOpeningDoc] = useState<string | null>(null);
 
@@ -613,6 +528,57 @@ export const BookingReviewScreen: React.FC = () => {
   }, [trackingNote]);
 
   const refetchBooking = booking.refetch;
+
+  /*
+   * The booking's own papers, managed in place — Add, Replace, Rename, Change
+   * type, Delete — through the same section and sheet as Trip Details. After
+   * a change the booking is read again and the toast says what happened.
+   */
+  const [toast, setToast] = useState<string | null>(null);
+  const hideToast = useCallback(() => setToast(null), []);
+  /*
+   * Edit Booking's confirmation, handed back on this route — "Booking #SMB214
+   * updated — Weight. The customer and driver have been told." — said in the
+   * toast for seven seconds, as the web panel's notice is, then taken off the
+   * route so the same words can come back after the next save.
+   */
+  const [savedToast, setSavedToast] = useState<string | null>(null);
+  const routeKey = route.key;
+  useEffect(() => {
+    if (!saved) {
+      return;
+    }
+    setSavedToast(saved);
+    setToast(saved);
+    navigation.dispatch({ ...CommonActions.setParams({ saved: undefined }), source: routeKey });
+  }, [saved, navigation, routeKey]);
+  const onDocumentsChanged = useCallback(
+    (message: string) => {
+      setToast(message);
+      refetchBooking();
+    },
+    [refetchBooking],
+  );
+  const viewBookingDocument = useCallback(
+    (doc: TripDocumentRow) => viewDocument(doc.id),
+    [viewDocument],
+  );
+  /** The trip the booking became — where the driver's own papers are. */
+  const openTrip = useCallback(
+    (tripId: string) => navigation.navigate('TripDetails', { tripId }),
+    [navigation],
+  );
+
+  /*
+   * Correcting the booking — any field, at any stage — on its own screen.
+   * Coming back re-reads this one as it regains focus (`useApi`), so the
+   * details, the assign list's vehicle type and the change history below all
+   * show the save.
+   */
+  const editBooking = useCallback(
+    () => navigation.navigate('EditBooking', { bookingId }),
+    [navigation, bookingId],
+  );
   /*
    * Said on the card rather than in the dialog: the sheet is still leaving
    * when this runs, and a second modal raised over a closing one is dropped
@@ -807,70 +773,38 @@ export const BookingReviewScreen: React.FC = () => {
           </View>
         </Card>
 
-        {/* Documents */}
-        {documents.length ? (
-          <View style={styles.docGrid}>
-            {documents.map((doc, index) => {
-              const kind = String(doc.kind ?? 'OTHER');
-              const style = DOC_STYLE[kind] ?? DOC_STYLE.OTHER;
-              const id = String(doc.id);
-              return (
-                <Pressable
-                  key={id}
-                  style={({ pressed }) => [
-                    styles.docCard,
-                    // Two to a row (each is at least 46% wide), so the left
-                    // card of a pair carries the space between them; a lone
-                    // last card grows to the full width, as it did with `gap`.
-                    index % 2 === 0 && index < documents.length - 1
-                      ? styles.docCardLeft
-                      : null,
-                    pressed ? styles.docCardPressed : null,
-                  ]}
-                  onPress={() => viewDocument(id)}
-                  disabled={openingDoc !== null}
-                  accessibilityRole="button"
-                  accessibilityLabel={`View ${style.label}`}
-                  accessibilityState={{ busy: openingDoc === id }}
-                >
-                  <DocThumb
-                    fileUrl={(doc as { fileUrl?: string | null }).fileUrl}
-                    name={(doc as { name?: string | null }).name}
-                    icon={style.icon}
-                    bg={style.bg}
-                    color={style.color}
-                  />
-                  <View style={styles.docBody}>
-                    <Text style={styles.docName} numberOfLines={1}>
-                      {style.label}
-                    </Text>
-                    {/* The real size, not a fixed "234 KB" on every booking. */}
-                    <Text style={styles.docSize} numberOfLines={1}>
-                      {formatSize(Number(doc.sizeBytes ?? 0))}
-                    </Text>
-                  </View>
-                  {openingDoc === id ? (
-                    <ActivityIndicator size="small" color={palette.navy} />
-                  ) : (
-                    <Icon name="eye" size={14} color={palette.navy} />
-                  )}
-                </Pressable>
-              );
-            })}
+        {/* Correct anything above — the route, the load, the schedule, the
+            contacts — at any stage; the customer and driver are told. */}
+        <Button
+          label="Edit booking details"
+          variant="outline"
+          icon="pencil"
+          iconSize={13}
+          padding={10}
+          fontSize={11.5}
+          gap={6}
+          borderColor={palette.border}
+          accessibilityHint="Change the route, vehicle type, cargo, schedule, contacts or instructions"
+          onPress={editBooking}
+          style={styles.editBtn}
+        />
+
+        {/* The booking's own papers, each manageable; said plainly when
+            there are none, since a missing e-way bill is a reason to hold. */}
+        {booking.data ? (
+          <View style={styles.docSection}>
+            <BookingDocuments
+              bookingId={bookingId}
+              reference={b.reference ? String(b.reference) : undefined}
+              documents={b.documents}
+              trip={b.trip}
+              openingId={openingDoc}
+              onView={viewBookingDocument}
+              onChanged={onDocumentsChanged}
+              onOpenTrip={openTrip}
+            />
           </View>
-        ) : (
-          /*
-           * Said plainly rather than drawn as two documents that do not exist.
-           * An approver needs to know the e-way bill is missing — that is a
-           * reason to hold the booking, not a blank to skip past.
-           */
-          <View style={styles.docEmpty}>
-            <Icon name="file-text" size={14} color={palette.slate400} />
-            <Text style={styles.docEmptyText}>
-              No documents attached to this booking yet.
-            </Text>
-          </View>
-        )}
+        ) : null}
 
         {isPending ? (
         <>
@@ -1238,11 +1172,24 @@ export const BookingReviewScreen: React.FC = () => {
         </>
         )}
 
+        {/* Every edit made to the booking since it was placed, and by whom. */}
+        {booking.data ? (
+          <BookingChangeHistory bookingId={bookingId} style={styles.sectionGap} />
+        ) : null}
+
         {/* Why it was turned down, the trip's papers, and its whole story. */}
         {booking.data ? (
           <BookingActivity booking={booking.data as Record<string, unknown>} />
         ) : null}
       </Content>
+
+      {/* What the last document change did — above the footer, never over it. */}
+      <Toast
+        message={toast}
+        onHide={hideToast}
+        safeBottom={!isPending && !trip}
+        duration={toast && toast === savedToast ? 7000 : undefined}
+      />
 
       {isPending ? (
         <Footer row>
@@ -1449,16 +1396,10 @@ const styles = StyleSheet.create({
     marginTop: s(2),
   },
 
-  /* Wraps: a booking can carry more than the two the mock drew. */
-  /* Each card carries the 8 below it, so the grid keeps 12 - 8 of its own. */
-  docGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginTop: s(12),
-    marginBottom: s(4),
-  },
-  docCardLeft: { marginRight: s(8) },
-  docCardPressed: { opacity: 0.75 },
+  // Under the package card, which keeps 10 below it, before the papers.
+  editBtn: { marginTop: s(2) },
+  // The section brings its own top margin; this is the room below it.
+  docSection: { marginBottom: s(12) },
   docEmpty: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1475,28 +1416,6 @@ const styles = StyleSheet.create({
     flex: 1,
     marginLeft: s(8),
   },
-  docCard: {
-    /* `minWidth` so two fit a row and a third wraps rather than crushing. */
-    flexGrow: 1,
-    minWidth: '46%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: s(8),
-    backgroundColor: palette.white,
-    borderRadius: radius.lg,
-    padding: s(9),
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-  },
-  docBody: { flex: 1, minWidth: 0, marginHorizontal: s(6) },
-  docThumb: {
-    width: s(26),
-    height: s(26),
-    borderRadius: radius.md,
-    backgroundColor: palette.gray200,
-  },
-  docName: font(9, '800', { color: palette.navy }),
-  docSize: font(8, '400', { color: palette.slate500 }),
 
   matchGold: {
     flexDirection: 'row',

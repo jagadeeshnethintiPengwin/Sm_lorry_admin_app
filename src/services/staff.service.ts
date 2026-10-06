@@ -52,6 +52,35 @@ export type NewStaff = {
 /** `PATCH /staff/:id` — only the fields that changed. Never a role. */
 export type StaffPatch = Partial<Pick<NewStaff, 'name' | 'email' | 'mobile'>>;
 
+/** What became of a sign-in code, as the server last saw it. */
+export type SignInCodeStatus = 'live' | 'used' | 'expired' | 'locked';
+
+/**
+ * One admin's latest sign-in code, as `GET /staff/codes` lists them — the
+ * code texted to the admin's phone for the web panel's second step or the
+ * admin app's sign-in, so an admin already signed in can read it to the
+ * colleague whose text has not arrived.
+ */
+export type SignInCode = {
+  userId: string;
+  name: string;
+  /** Already spaced by the server — `+91 98765 00001`. */
+  mobile: string;
+  /** Which sign-in asked: the web panel's second step or the admin app. */
+  via?: 'web' | 'app';
+  /**
+   * Six digits while the code is live — the server stops sending them once
+   * it is entered or dies — or null for a code it did not keep readable.
+   */
+  code: string | null;
+  kept?: boolean;
+  status: SignInCodeStatus;
+  sentAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  wrongTries: number;
+};
+
 export const staffService = {
   /** GET /staff — oldest first, the order the accounts were made in. */
   async list(): Promise<StaffRow[]> {
@@ -94,6 +123,18 @@ export const staffService = {
   async activate(id: string): Promise<StaffRow> {
     const { data } = await apiClient.post<StaffRow>(`/staff/${id}/activate`);
     return data;
+  },
+
+  /**
+   * GET /staff/codes — each admin's latest sign-in code from the last 24
+   * hours, live ones first, then newest. Full-access (`OWNER`) admins only;
+   * the server refuses anyone else.
+   */
+  async codes(): Promise<SignInCode[]> {
+    const { data } = await apiClient.get<{ codes?: SignInCode[] }>(
+      '/staff/codes',
+    );
+    return Array.isArray(data?.codes) ? data.codes : [];
   },
 
   /**

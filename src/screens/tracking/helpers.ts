@@ -1,4 +1,5 @@
 import { MOTION_TEXT, type Motion } from '@utils/liveFleet';
+import { movementBearing } from '@utils/mapGraphics';
 
 import type { TrackerDevice, TrailPoint, VehicleTrail } from './types';
 
@@ -208,6 +209,61 @@ export function positionAtTimes(
   };
 }
 
+/** How far either way `headingAtTimes` looks for a leg the lorry moved along. */
+const HEADING_LOOKUP = 60;
+
+/**
+ * Which way a lorry in the replay faces at `t`: along the leg it is on, or —
+ * standing still, or before or after its readings — the last leg it actually
+ * moved along, so a parked lorry keeps facing where it stopped (the first leg
+ * it will drive, before it has driven one). Null when it never moved.
+ */
+export function headingAtTimes(
+  points: readonly TrailPoint[],
+  times: readonly number[],
+  t: number,
+): number | null {
+  const n = points.length;
+  if (n < 2) {
+    return null;
+  }
+  // The reading it is heading to — the end of the leg it is on.
+  let end = 1;
+  if (t >= times[n - 1]) {
+    end = n - 1;
+  } else if (t > times[0]) {
+    let lo = 1;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (times[mid] < t) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    end = lo;
+  }
+  const leg = (i: number) =>
+    movementBearing(
+      { latitude: points[i - 1].lat, longitude: points[i - 1].lng },
+      { latitude: points[i].lat, longitude: points[i].lng },
+    );
+  for (let i = end; i >= 1 && i > end - HEADING_LOOKUP; i -= 1) {
+    const found = leg(i);
+    if (found !== null) {
+      return found;
+    }
+  }
+  for (let i = end + 1; i < n && i <= end + HEADING_LOOKUP; i += 1) {
+    const found = leg(i);
+    if (found !== null) {
+      return found;
+    }
+  }
+  return null;
+}
+
 /**
  * One CSV cell.
  *
@@ -393,4 +449,46 @@ export function controlColumns(
     );
   }
   return columns;
+}
+
+/* ================================================================ solo */
+
+/**
+ * The map narrowed to the one lorry the office picked — the web panel's
+ * "solo": only that lorry, while it is still among `items`; everything when
+ * nothing is picked or the picked one has gone (filtered out, off the board).
+ */
+export function narrowToSolo<T extends { id: string }>(
+  items: readonly T[],
+  soloId: string | null | undefined,
+): { items: T[]; solo: T | null } {
+  const solo = soloId ? (items.find(item => item.id === soloId) ?? null) : null;
+  return { items: solo ? [solo] : [...items], solo };
+}
+
+/**
+ * A line's bounding box as two corners — enough to frame all of it (a road
+ * can bulge well past the line between its ends) without handing the map
+ * every vertex of a 600 km route. Empty for fewer than two points.
+ */
+export function boundsOf(
+  points: ReadonlyArray<{ latitude: number; longitude: number }> | null | undefined,
+): Array<{ latitude: number; longitude: number }> {
+  if (!points || points.length < 2) {
+    return [];
+  }
+  let south = Infinity;
+  let west = Infinity;
+  let north = -Infinity;
+  let east = -Infinity;
+  for (const p of points) {
+    south = Math.min(south, p.latitude);
+    north = Math.max(north, p.latitude);
+    west = Math.min(west, p.longitude);
+    east = Math.max(east, p.longitude);
+  }
+  return [
+    { latitude: south, longitude: west },
+    { latitude: north, longitude: east },
+  ];
 }

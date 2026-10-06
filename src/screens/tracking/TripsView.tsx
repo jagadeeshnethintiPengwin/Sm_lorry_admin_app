@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Card, Icon, ListState } from '@components/index';
-import type { FleetVehicle, MapPin } from '@components/common/FleetMap';
+import type { FleetVehicle, MapPath, MapPin } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import { RouteLegend } from '@components/common/TwoToneRoute';
 import { useRouteSplit } from '@hooks/useTripRoute';
@@ -14,6 +14,7 @@ import { tripService, type LiveTrip } from '@services/fleet.service';
 import {
   FLEET_TONE,
   GREEN_TEXT,
+  MOTION_COLOURS,
   SOURCE_META,
   bucketOf,
   clockTime,
@@ -21,14 +22,30 @@ import {
   describeAge,
   fixAgeSeconds,
   isPlottable,
+  mapTone,
   matchesQuery,
   pillOf,
   toneOf,
   type FleetBucket,
 } from '@utils/liveFleet';
 import { distanceOf, kmProgress } from '@utils/distance';
+import { GAP_GREY, PATH_BLUE, stopLabel } from '@utils/mapGraphics';
+import {
+  haltNoteFor,
+  haltStops,
+  historyStops,
+  type MapStop,
+  type RouteHistoryStop,
+} from '@utils/routeHistory';
 
+import { HistorySheetBody, HistorySheetHeader } from '../routeHistory/HistorySheet';
+import { StopDetailCard } from '../routeHistory/StopDetailCard';
+import { useRouteHistory, type RouteHistorySubject } from '../routeHistory/useRouteHistory';
+import { HaltStrip } from './HaltStrip';
+import { boundsOf, narrowToSolo } from './helpers';
 import { useAreaName, useRoadPath, useTripTracking } from './hooks';
+import { historyFacts, historyLegend, tripsLegend } from './legend';
+import { SoloChip } from './ReplayPicker';
 import {
   CardAction,
   ChipRow,
@@ -42,14 +59,24 @@ import {
 import type { TrackingContext, TrackingViewModel } from './viewModel';
 
 /**
- * Live Tracking → On the road: every lorry on a trip, and every tracked lorry
- * parked off one. The web panel's "Trips on the road" board.
+ * Live Tracking → Trips on the road: every lorry on a trip, and every tracked
+ * lorry parked off one. The web panel's "Trips on the road" board.
+ *
+ * Picking a lorry narrows the map to it ("Showing X only · Show all
+ * lorries"). A picked trip shows its route history by default — the road
+ * driven (dashed where guessed, grey dots across a hole, arrows along it)
+ * over its planned road faded, with numbered stops — and the history's
+ * totals and lists in the sheet; closed, the live two-colour road with the
+ * trip's halts pinned and listed in a strip. A stop or halt tapped opens its
+ * card in place of the lorry's.
  */
 
 type Filter = 'all' | FleetBucket;
 
 /** How often the board is re-read — the rate the driver app reports at. */
 const POLL_MS = 3_000;
+
+const NO_PATHS: MapPath[] = [];
 
 /** A board row, in the shape the cards and the map draw. */
 export type TripRow = ReturnType<typeof toTripRow>;
@@ -225,29 +252,47 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     [visible, selectedId],
   );
 
+  /*
+   * Solo: picking a lorry narrows the map to it — the web panel's "Showing X
+   * only · Show all lorries". Kept apart from the selection, so "Show all"
+   * brings the fleet back while the picked lorry's card stays open.
+   */
+  const [soloId, setSoloId] = useState<string | null>(null);
+  const { items: mapRows, solo: soloRow } = useMemo(
+    () => narrowToSolo(visible, soloId),
+    [visible, soloId],
+  );
+
+  const toMarker = useCallback(
+    (row: TripRow): FleetVehicle => ({
+      id: row.id,
+      registration: row.plate,
+      position: row.position as LatLng,
+      // The truck shows what the lorry is doing; "delivered" is the card's.
+      tone: mapTone(row.tone, row.trip.motion),
+      heading: row.trip.heading ?? null,
+      source: row.trip.source ?? null,
+    }),
+    [],
+  );
+  const allMarkers = useMemo<FleetVehicle[]>(
+    () => visible.filter(row => row.position).map(toMarker),
+    [visible, toMarker],
+  );
   const markers = useMemo<FleetVehicle[]>(
-    () =>
-      visible
-        .filter(row => row.position)
-        .map(row => ({
-          id: row.id,
-          registration: row.plate,
-          position: row.position as LatLng,
-          tone: row.tone,
-          heading: row.trip.heading ?? null,
-          source: row.trip.source ?? null,
-        })),
-    [visible],
+    () => (soloRow ? mapRows.filter(row => row.position).map(toMarker) : allMarkers),
+    [soloRow, mapRows, allMarkers, toMarker],
   );
 
   /*
-   * The selected trip's planned leg, under its live puck — in two colours,
+   * The selected trip's planned leg, under its live truck — in two colours,
    * driven and still to go, cut at the trip's own route marker (polled with
    * the board while it is picked out). A trip with no stored road keeps the
-   * single-colour directions line, which is only looked up then.
+   * single-colour directions line, which is only looked up then. The same
+   * read brings the trip's halts.
    */
   const selectedTripId = selected?.onTrip ? selected.id : null;
-  const { progress: selectedProgress } = useTripTracking(
+  const { progress: selectedProgress, halts } = useTripTracking(
     active ? selectedTripId : null,
     POLL_MS,
   );
@@ -262,6 +307,91 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
       road ? [{ id: `route:${selected?.id}`, coordinates: road, color: palette.gold, casing: true }] : [],
     [road, selected?.id],
   );
+
+  /*
+   * The picked trip's route history — every drive and numbered stop since it
+   * started — shown by default, as on the web panel: read while the trip is
+   * picked and this view is on show, once a minute while it is still running.
+   * Closed, the map goes back to the live picture with the trip's halts.
+   */
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const historySubject = useMemo<RouteHistorySubject | null>(
+    () => (active && historyOpen && selectedTripId ? { kind: 'trip', tripId: selectedTripId } : null),
+    [active, historyOpen, selectedTripId],
+  );
+  const routeHistory = useRouteHistory(historySubject);
+  const history = routeHistory.history;
+  const showHistory = historyOpen && selectedTripId !== null;
+  /*
+   * With a driven line to draw, that line is the map's subject: drawn with
+   * its silences dashed and dotted and arrows along it, framed, the planned
+   * road faded beneath it.
+   */
+  const historyDrawn = showHistory && history !== null && history.path.length > 1;
+
+  /*
+   * What the map pins: the history's numbered stops when it has them (they
+   * include every halt), otherwise the halts the GPS watch recorded — each
+   * with the driver's reason when they gave one.
+   */
+  const mapStops = useMemo<MapStop[]>(
+    () =>
+      showHistory && history && history.stops.length
+        ? historyStops(history.stops, halts, Date.now())
+        : haltStops(halts),
+    [showHistory, history, halts],
+  );
+  const noteFor = useCallback(
+    (stop: RouteHistoryStop) => haltNoteFor(stop, halts, Date.now()),
+    [halts],
+  );
+
+  /* The stop whose card is open — remembered with its trip, numbered per pick. */
+  const [pick, setPick] = useState<{ tripId: string; key: string; seq: number } | null>(null);
+  const pickSeq = useRef(0);
+  const pickedStop = useMemo(
+    () =>
+      pick && pick.tripId === selectedTripId
+        ? (mapStops.find(stop => stop.key === pick.key) ?? null)
+        : null,
+    [pick, selectedTripId, mapStops],
+  );
+  const pickedIndex = pickedStop ? mapStops.indexOf(pickedStop) : -1;
+  const pickStop = useCallback(
+    (stop: MapStop) => {
+      if (!selectedTripId) {
+        return;
+      }
+      pickSeq.current += 1;
+      setPick({ tripId: selectedTripId, key: stop.key, seq: pickSeq.current });
+      setFollowing(false);
+      // The card floats over a resting sheet — lower it so the stop shows.
+      setSnap('peek');
+    },
+    [selectedTripId, setSnap],
+  );
+  const pickHistoryStop = useCallback(
+    (stop: RouteHistoryStop) => {
+      const found = mapStops.find(
+        st => st.number === stop.number && st.startedAt === stop.startedAt,
+      );
+      if (found) {
+        pickStop(found);
+      }
+    },
+    [mapStops, pickStop],
+  );
+  const closeStop = useCallback(() => setPick(null), []);
+  const onPinPress = useCallback(
+    (pin: MapPin) => {
+      const stop = mapStops.find(st => st.key === pin.id);
+      if (stop) {
+        pickStop(stop);
+      }
+    },
+    [mapStops, pickStop],
+  );
+
   const pins = useMemo<MapPin[]>(() => {
     const list: MapPin[] = [];
     if (selected?.pickup) {
@@ -270,25 +400,66 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     if (selected?.drop) {
       list.push({ id: `drop:${selected.id}`, position: selected.drop, kind: 'drop' });
     }
+    // Numbered as the list (or the halt strip) numbers them.
+    for (const stop of mapStops) {
+      list.push({
+        id: stop.key,
+        position: { latitude: stop.lat, longitude: stop.lng },
+        kind: stop.ongoing ? 'stopLive' : 'stop',
+        number: stop.number,
+        label: stopLabel({ ...stop, reason: stop.note }),
+      });
+    }
     return list;
-  }, [selected?.id, selected?.pickup, selected?.drop]);
+  }, [selected?.id, selected?.pickup, selected?.drop, mapStops]);
+
+  const paths = useMemo<MapPath[]>(
+    () =>
+      historyDrawn && history
+        ? [
+            {
+              id: `history:${selectedTripId}`,
+              points: history.path,
+              breaks: history.breaks,
+              color: PATH_BLUE,
+              gapColor: GAP_GREY,
+              arrows: true,
+            },
+          ]
+        : NO_PATHS,
+    [historyDrawn, history, selectedTripId],
+  );
 
   /*
    * Frame the lorries on show when *which* lorries are on show changes — the
    * first load, a filter, a search. Not on their positions: a lorry on the
    * move would re-frame the camera every few minutes while the office was
    * looking somewhere else. "Fit all" is there for the rest. Left alone while
-   * one is picked out.
+   * one is picked out — unless its route history is drawn, which is framed
+   * once when it arrives (never on its once-a-minute re-read).
    */
   const fitKey = useMemo(() => {
+    if (historyDrawn) {
+      return `trips:history:${selectedTripId}`;
+    }
     if (selectedId || !markers.length) {
       return null;
     }
-    return markers
+    return `trips:${markers
       .map(m => m.id)
       .sort()
-      .join('|');
-  }, [markers, selectedId]);
+      .join('|')}`;
+  }, [historyDrawn, selectedTripId, markers, selectedId]);
+  const historyFrame = useMemo<LatLng[] | undefined>(
+    () =>
+      historyDrawn && history
+        ? [
+            ...boundsOf(history.path),
+            ...history.stops.map(stop => ({ latitude: stop.lat, longitude: stop.lng })),
+          ]
+        : undefined,
+    [historyDrawn, history],
+  );
 
   /* Centre the picked lorry once the chrome round it has settled. */
   const focusSoon = useCallback(
@@ -303,6 +474,8 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
   const select = useCallback(
     (row: TripRow, fromList: boolean) => {
       setSelectedId(row.id);
+      setSoloId(row.id);
+      setPick(null);
       setFollowing(false);
       setSnap('peek');
       focusSoon(row.position, fromList);
@@ -322,8 +495,18 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
 
   const clearSelection = useCallback(() => {
     setSelectedId(null);
+    setSoloId(null);
+    setPick(null);
     setFollowing(false);
   }, []);
+
+  /* "Show all lorries": the fleet back on the map, framed with what is drawn. */
+  const frameAll = useRef<LatLng[]>([]);
+  frameAll.current = [...allMarkers.map(m => m.position), ...(historyFrame ?? [])];
+  const showAll = useCallback(() => {
+    setSoloId(null);
+    setTimeout(() => mapRef.current?.fitTo(frameAll.current), 120);
+  }, [mapRef]);
 
   /* Follow: keep the lorry centred as each new fix arrives. */
   const followLat = selected?.position?.latitude;
@@ -353,6 +536,31 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     setQuery('');
   }, []);
 
+  const legend = useMemo(
+    () =>
+      historyDrawn && history
+        ? historyLegend(historyFacts(history, Boolean(routeSplit), mapStops.length))
+        : tripsLegend({
+            split: Boolean(routeSplit),
+            leg: lines.length > 0,
+            halts: mapStops.length > 0,
+            haltLive: mapStops.some(stop => stop.ongoing),
+          }),
+    [historyDrawn, history, routeSplit, lines.length, mapStops],
+  );
+
+  const onPlay = useMemo(
+    () =>
+      selectedTripId
+        ? () =>
+            navigation.navigate('TripReplay', {
+              tripId: selectedTripId,
+              reference: selected?.reference ?? undefined,
+            })
+        : null,
+    [selectedTripId, selected?.reference, navigation],
+  );
+
   return {
     subtitle: loaded
       ? `${rows.length} tracked · ${rows.length - counts.off_trip} on trips`
@@ -360,17 +568,42 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     live: !loaded ? 'loading' : offline ? 'offline' : 'live',
     markers,
     lines,
+    paths,
     route: routeSplit ?? null,
+    routeMuted: historyDrawn,
     pins,
-    fitKey: fitKey ? `trips:${fitKey}` : null,
-    allCoordinates: markers.map(m => m.position),
+    onPinPress,
+    highlightedPinId: pickedStop?.key ?? null,
+    focusStop:
+      pickedStop && pick
+        ? {
+            key: `${pickedStop.key}#${pick.seq}`,
+            position: { latitude: pickedStop.lat, longitude: pickedStop.lng },
+          }
+        : null,
+    legend,
+    fitKey,
+    fitCoordinates: historyFrame,
+    allCoordinates: [...allMarkers.map(m => m.position), ...(historyFrame ?? [])],
     selectedId: selected?.id ?? null,
     onSelectMarker,
 
     // Picked out: the map is about that trip, so its covered / remaining /
-    // total legend floats under the bar in place of the search and filters.
+    // total legend floats under the bar in place of the search and filters,
+    // with the way back to the whole fleet.
     topExtras: selected ? (
-      routeSplit ? <RouteLegend distance={selected.dist} style={styles.routeLegend} /> : null
+      routeSplit || soloRow ? (
+        <>
+          {routeSplit ? <RouteLegend distance={selected.dist} style={styles.routeLegend} /> : null}
+          {soloRow ? (
+            <SoloChip
+              label={soloRow.plate}
+              onShowAll={showAll}
+              style={routeSplit ? styles.soloSpaced : null}
+            />
+          ) : null}
+        </>
+      ) : null
     ) : (
       <>
         <SearchField
@@ -383,9 +616,35 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
       </>
     ),
 
-    sheetHeader: <TripsHeader counts={counts} loaded={loaded} />,
+    sheetHeader: showHistory && selected ? (
+      <HistorySheetHeader
+        subject={selected.reference ? `#${selected.reference}` : selected.plate}
+        history={history}
+        loading={routeHistory.loading}
+        onClose={() => {
+          setHistoryOpen(false);
+          setPick(null);
+        }}
+      />
+    ) : (
+      <TripsHeader counts={counts} loaded={loaded} />
+    ),
 
-    sheetBody: (
+    sheetBody: showHistory ? (
+      <HistorySheetBody
+        history={history}
+        loading={routeHistory.loading}
+        error={routeHistory.error}
+        missing={routeHistory.missing}
+        onRetry={routeHistory.retry}
+        kind="trip"
+        picked={pickedStop && history ? pickedStop.number : null}
+        onPickStop={pickHistoryStop}
+        onPlay={onPlay}
+        noteFor={noteFor}
+        hasRoad={Boolean(routeSplit)}
+      />
+    ) : (
       <>
         <View style={styles.sectionHead}>
           <Text style={styles.section}>
@@ -438,7 +697,20 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
       </>
     ),
 
-    card: selected ? (
+    card: pickedStop ? (
+      <StopDetailCard
+        stop={pickedStop}
+        total={mapStops.length}
+        note={pickedStop.note}
+        onPrev={pickedIndex > 0 ? () => pickStop(mapStops[pickedIndex - 1]) : null}
+        onNext={
+          pickedIndex >= 0 && pickedIndex < mapStops.length - 1
+            ? () => pickStop(mapStops[pickedIndex + 1])
+            : null
+        }
+        onClose={closeStop}
+      />
+    ) : selected ? (
       <SelectedTripCard
         row={selected}
         area={area}
@@ -453,12 +725,20 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
         onTrack={() => navigation.navigate('LiveTripTrack', { tripId: selected.id })}
         onVehicle={() => openVehicle(selected.vehicleId)}
         onClose={clearSelection}
+        // The live picture: the trip's halts, and the way back to its history.
+        halts={selected.onTrip && !showHistory ? mapStops : null}
+        onPickHalt={pickStop}
+        onShowHistory={selected.onTrip && !showHistory ? () => setHistoryOpen(true) : undefined}
       />
     ) : null,
 
-    refreshing,
-    onRefresh: refresh,
+    refreshing: showHistory ? routeHistory.refreshing : refreshing,
+    onRefresh: showHistory ? routeHistory.refresh : refresh,
     onBack: () => {
+      if (pickedStop) {
+        closeStop();
+        return true;
+      }
       if (selectedId) {
         clearSelection();
         return true;
@@ -477,8 +757,8 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
 
 const SUMMARY: Array<{ key: FleetBucket; label: string; color: string }> = [
   { key: 'moving', label: 'Moving', color: GREEN_TEXT },
-  { key: 'stopped', label: 'Stopped', color: palette.red },
-  { key: 'no_signal', label: 'No signal', color: palette.slate500 },
+  { key: 'stopped', label: 'Stopped', color: MOTION_COLOURS.parked.colour },
+  { key: 'no_signal', label: 'No signal', color: MOTION_COLOURS.not_reporting.colour },
   { key: 'off_trip', label: 'Not on a trip', color: palette.navy },
 ];
 
@@ -630,7 +910,13 @@ const SelectedTripCard: React.FC<{
   onTrack: () => void;
   onVehicle: () => void;
   onClose: () => void;
-}> = memo(({ row, area, following, onFollow, onTrack, onVehicle, onClose }) => {
+  /** The trip's halts, numbered as on the map — the strip; null hides it. */
+  halts?: MapStop[] | null;
+  onPickHalt?: (halt: MapStop) => void;
+  /** Reopens the trip's route history (shown while it is closed). */
+  onShowHistory?: () => void;
+}> = memo(
+  ({ row, area, following, onFollow, onTrack, onVehicle, onClose, halts, onPickHalt, onShowHistory }) => {
   /*
    * What only the lorry's own unit knows — speed and ignition — is left out,
    * not guessed, when the position came from the phone.
@@ -734,14 +1020,32 @@ const SelectedTripCard: React.FC<{
           style={styles.actionSpacer}
         />
       </View>
+
+      {onShowHistory ? (
+        <Pressable
+          onPress={onShowHistory}
+          accessibilityRole="button"
+          accessibilityLabel="Show route history"
+          style={({ pressed }) => [styles.historyButton, pressed ? styles.pressed : null]}
+        >
+          <Icon name="history" size={12} color={palette.navy} />
+          <Text style={styles.historyButtonText}>Show route history</Text>
+        </Pressable>
+      ) : null}
+
+      {halts && onPickHalt ? (
+        <HaltStrip halts={halts} pickedKey={null} onPick={onPickHalt} now={Date.now()} />
+      ) : null}
     </View>
   );
-});
+  },
+);
 
 const styles = StyleSheet.create({
   pressed: { opacity: 0.8 },
   chipRow: { marginTop: s(8) },
   routeLegend: { marginHorizontal: s(12) },
+  soloSpaced: { marginTop: s(8) },
 
   /* ---------------------------------------------------------- peek */
   summary: {
@@ -910,4 +1214,15 @@ const styles = StyleSheet.create({
   },
   actions: { flexDirection: 'row', marginTop: s(11) },
   actionSpacer: { marginLeft: s(7) },
+  historyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: s(8),
+    paddingVertical: s(7),
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+  },
+  historyButtonText: { ...font(10, '800', { color: palette.navy }), marginLeft: s(5) },
 });

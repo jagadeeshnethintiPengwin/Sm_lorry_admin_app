@@ -14,6 +14,7 @@ import {
   AppHeader,
   Button,
   Card,
+  ContactPersonRow,
   Content,
   Footer,
   Icon,
@@ -28,7 +29,12 @@ import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { IconName } from '@components/common/Icon';
 import type { RootStackParamList } from '@navigation/types';
-import { canAnswer, statusLabel, type RequestAnswer } from '@utils/vehicleRequests';
+import {
+  canAnswer,
+  requestCompanyOf,
+  statusLabel,
+  type RequestAnswer,
+} from '@utils/vehicleRequests';
 
 /**
  * One vehicle request, read in full — the same record the web panel shows.
@@ -104,6 +110,7 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
 
   const booking = (data?.booking ?? null) as Record<string, unknown> | null;
   const papers = data?.documents ?? [];
+  const company = requestCompanyOf(data);
 
   const [answering, setAnswering] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -151,6 +158,72 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
                 </Pressable>
               ) : null}
             </Card>
+
+            {/*
+              Filed on a company's behalf — the same panel the booking review's
+              customer card shows: whose load it is, whose GSTIN the invoice
+              carries, and the company's person handing the load over, with
+              Call and WhatsApp.
+            */}
+            {company ? (
+              <Card style={styles.block}>
+                <View
+                  style={styles.forCompany}
+                  accessible
+                  accessibilityLabel={[
+                    'Booked for a company',
+                    company.companyName || 'company name not given',
+                    company.gstin ? `GSTIN ${company.gstin}` : 'GSTIN not given',
+                    company.address,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                >
+                  <View style={styles.forCompanyIcon}>
+                    <Icon name="building-2" size={15} color={palette.goldText} />
+                  </View>
+                  <View style={styles.forCompanyBody}>
+                    <Text style={styles.forCompanyLabel}>BOOKED FOR A COMPANY</Text>
+                    <Text
+                      style={company.companyName ? styles.forCompanyName : styles.forCompanyMissing}
+                    >
+                      {company.companyName || 'Company name not given'}
+                    </Text>
+                    {/*
+                      The web panel has a Copy button here; the phone has no
+                      clipboard module, so the number itself is selectable —
+                      hold it for the system's Copy. Only the GSTIN is in the
+                      selectable text, so nothing else comes along with it.
+                    */}
+                    {company.gstin ? (
+                      <View style={styles.forCompanyGstinRow}>
+                        <Text style={styles.forCompanyGstin}>GSTIN </Text>
+                        <Text selectable style={styles.forCompanyGstin}>
+                          {company.gstin}
+                        </Text>
+                        <Text style={styles.forCompanyCopyHint}>· hold to copy</Text>
+                      </View>
+                    ) : (
+                      <Text style={styles.forCompanyMissing}>GSTIN not given</Text>
+                    )}
+                    {/* Only when given — the web leaves the line out otherwise. */}
+                    {company.address ? (
+                      <View style={styles.forCompanyPlaceRow}>
+                        <Icon name="map-pin" size={11} color={palette.goldText} />
+                        <Text style={styles.forCompanyPlace}>{company.address}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+                <ContactPersonRow
+                  label="SENDER — HANDS THE LOAD OVER"
+                  icon="send"
+                  name={company.senderName}
+                  phone={company.senderPhone}
+                  emptyText="No sender named on the request"
+                />
+              </Card>
+            ) : null}
 
             <Block icon="map-pin" title="Route">
               <Line label="Pickup" value={data.pickupPlace} />
@@ -302,6 +375,52 @@ const styles = StyleSheet.create({
     backgroundColor: '#dcfce7',
   },
   bookedText: { marginLeft: s(5), ...font(9, '800', { color: '#166534' }) },
+  forCompany: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    padding: s(10),
+    marginBottom: s(8),
+    backgroundColor: palette.goldTint,
+    borderWidth: 1,
+    borderColor: palette.gold,
+    borderRadius: radius.md,
+  },
+  forCompanyIcon: {
+    width: s(30),
+    height: s(30),
+    borderRadius: radius.md,
+    backgroundColor: palette.goldSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  forCompanyBody: { flex: 1, minWidth: 0, marginLeft: s(9) },
+  forCompanyLabel: font(8, '800', { color: palette.goldText, letterSpacing: 0.8 }),
+  forCompanyName: {
+    ...font(12, '800', { color: palette.navy, lineHeight: 1.3 }),
+    marginTop: s(2),
+  },
+  forCompanyGstinRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    marginTop: s(2),
+  },
+  forCompanyGstin: font(9, '700', { color: palette.slate700, letterSpacing: 0.3 }),
+  forCompanyCopyHint: {
+    ...font(8, '600', { color: palette.slate400 }),
+    marginLeft: s(4),
+  },
+  forCompanyMissing: {
+    ...font(9, '600', { color: palette.slate400, lineHeight: 1.35 }),
+    marginTop: s(2),
+  },
+  forCompanyPlaceRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: s(4) },
+  forCompanyPlace: {
+    flex: 1,
+    minWidth: 0,
+    marginLeft: s(4),
+    ...font(9, '600', { color: palette.slate700, lineHeight: 1.4 }),
+  },
   line: {
     flexDirection: 'row',
     alignItems: 'flex-start',

@@ -11,6 +11,8 @@ export type CustomerStats = {
   activeShipments: number;
   completedShipments: number;
   pendingShipments: number;
+  /** Trips still running — scheduled, or delivered and awaiting sign-off. */
+  liveTrips?: number;
 };
 
 export type ShipmentStatus = 'PENDING' | 'APPROVED' | 'COMPLETED' | 'REJECTED' | 'CANCELLED';

@@ -1,4 +1,5 @@
 import { API_ORIGIN, apiClient } from './api.client';
+import { readRecentPlaces, type RecentPlace } from '@utils/tripLocations';
 
 /**
  * Address lookups, the same the web panel uses.
@@ -49,6 +50,23 @@ export const placesService = {
         { params: { q: query, session } },
       );
       return data.results ?? [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * The customer's own pinned places from past bookings — `GET
+   * /customers/:id/places` (under `/admin/v1`), most-used and most-recent
+   * first. Best-effort like the rest: a failure is an empty list, and the
+   * field simply shows no recent places.
+   */
+  recent: async (customerId: string): Promise<RecentPlace[]> => {
+    try {
+      const { data } = await apiClient.get<unknown>(
+        `/customers/${encodeURIComponent(customerId)}/places`,
+      );
+      return readRecentPlaces(data);
     } catch {
       return [];
     }

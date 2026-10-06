@@ -200,6 +200,31 @@ export function customWindow(from: number, to: number, now: number): ReplayWindo
 }
 
 /**
+ * The window for one India-time day (`YYYY-MM-DD`) — "Today" or "Yesterday"
+ * for those, the whole day as a picked range otherwise. For "Play route"
+ * from a GPS unit's route history. A day that cannot be read, is in the
+ * future or is past the kept history falls back to the default window.
+ */
+export function dayWindow(day: string, now: number): ReplayWindow {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) {
+    return DEFAULT_WINDOW;
+  }
+  const from = Date.UTC(+m[1], +m[2] - 1, +m[3]) - IST_OFFSET_MS;
+  const today = istDayStart(now);
+  if (!Number.isFinite(from) || from > today || from < now - HISTORY_DAYS * DAY_MS) {
+    return DEFAULT_WINDOW;
+  }
+  if (from === today) {
+    return { kind: 'preset', key: 'today' };
+  }
+  if (from === today - DAY_MS) {
+    return { kind: 'preset', key: 'yesterday' };
+  }
+  return { kind: 'custom', from, to: Math.min(from + DAY_MS, now) };
+}
+
+/**
  * Where the custom pickers start: the range on show, to the minute — so
  * "Custom…" from "Last 6 hours" opens on those six hours, ready to nudge.
  */

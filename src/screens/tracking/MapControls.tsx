@@ -2,15 +2,14 @@ import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { IconName } from '@components/common/Icon';
-import { ROUTE_COLORS } from '@components/common/TwoToneRoute';
+import { LegendTruck } from '@components/map';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
-import { FLEET_TONE, SOURCE_META } from '@utils/liveFleet';
 
-import { REPLAY_PALETTE, UNIT_TRAIL_COLOUR, controlColumns } from './helpers';
-import type { TrackingView } from './types';
+import { controlColumns } from './helpers';
+import type { LegendEntry } from './legend';
 import { RoundButton, floating } from './ui';
 
 /**
@@ -90,108 +89,29 @@ export const MapControls: React.FC<Props> = memo(
 
 /* ================================================================ legend */
 
-export type LegendEntry = {
-  label: string;
-  /** A rounded square (a puck), a dot (a badge) or a line swatch. */
-  shape: 'puck' | 'badge' | 'line' | 'pin';
-  color: string;
-};
-
-const onRoute: LegendEntry = {
-  label: FLEET_TONE.moving.legend,
-  shape: 'puck',
-  color: FLEET_TONE.moving.color,
-};
-const atStop: LegendEntry = {
-  label: FLEET_TONE.parked.legend,
-  shape: 'puck',
-  color: FLEET_TONE.parked.color,
-};
-const inYard: LegendEntry = {
-  label: FLEET_TONE.yard.legend,
-  shape: 'puck',
-  color: FLEET_TONE.yard.color,
-};
-const noSignal: LegendEntry = {
-  label: FLEET_TONE.no_signal.legend,
-  shape: 'puck',
-  color: FLEET_TONE.no_signal.color,
-};
-/* A picked trip's planned road: driven, then still to go. */
-const routeCovered: LegendEntry = {
-  label: 'Route · covered',
-  shape: 'line',
-  color: ROUTE_COLORS.completed,
-};
-const routeRemaining: LegendEntry = {
-  label: 'Route · remaining',
-  shape: 'line',
-  color: ROUTE_COLORS.remaining,
-};
-const lorryGps: LegendEntry = {
-  label: 'Tracked · Lorry GPS',
-  shape: 'badge',
-  color: SOURCE_META.tracker.color,
-};
-
-/**
- * The key for each view, drawn from the same tables the markers are.
- *
- * "On the road" is the web panel's legend in its order — on route, at stop,
- * route line, the two feed badges — plus the two states this app also draws:
- * no signal, and delivered. The unit and replay views add what they draw.
+/*
+ * The legend's entries — fixed per view, or worked out from what is drawn
+ * (`historyLegend`, `tripsLegend`) — live in `./legend`, pure and tested.
  */
-export const LEGENDS: Record<TrackingView, LegendEntry[]> = {
-  trips: [
-    onRoute,
-    atStop,
-    inYard,
-    routeCovered,
-    routeRemaining,
-    lorryGps,
-    { label: 'Tracked · Driver mobile', shape: 'badge', color: SOURCE_META.app.color },
-    noSignal,
-    {
-      label: FLEET_TONE.delivered.legend,
-      shape: 'puck',
-      color: FLEET_TONE.delivered.color,
-    },
-  ],
-  units: [
-    onRoute,
-    atStop,
-    inYard,
-    noSignal,
-    lorryGps,
-    {
-      label: 'Last known position',
-      shape: 'badge',
-      color: SOURCE_META['last-known'].color,
-    },
-    { label: "Day's trail", shape: 'line', color: UNIT_TRAIL_COLOUR },
-    // A unit whose lorry is on a trip also draws that trip's road.
-    routeCovered,
-    routeRemaining,
-    { label: 'Stop', shape: 'pin', color: palette.gold },
-    { label: 'Stop · still there', shape: 'pin', color: palette.red },
-  ],
-  replay: [
-    onRoute,
-    atStop,
-    {
-      label: 'Recorded trail · one colour per lorry',
-      shape: 'line',
-      color: REPLAY_PALETTE[0],
-    },
-  ],
-};
+export { LEGENDS, TRIP_LEGEND, type LegendEntry } from './legend';
 
-/** The single-trip screen: the fleet key, plus the halts it pins. */
-export const TRIP_LEGEND: LegendEntry[] = [
-  ...LEGENDS.trips,
-  { label: 'Halt', shape: 'pin', color: palette.gold },
-  { label: 'Halt · still there', shape: 'pin', color: palette.red },
-];
+/** A row of three dots — a stretch the GPS was silent on. */
+const DotsSwatch: React.FC<{ color: string }> = ({ color }) => (
+  <View style={styles.swatchDots}>
+    {[0, 1, 2].map(i => (
+      <View key={i} style={[styles.swatchDot, { backgroundColor: color }]} />
+    ))}
+  </View>
+);
+
+/** A dashed line — road guessed across a GPS silence. */
+const DashesSwatch: React.FC<{ color: string }> = ({ color }) => (
+  <View style={styles.swatchDots}>
+    {[0, 1, 2].map(i => (
+      <View key={i} style={[styles.swatchDash, { backgroundColor: color }]} />
+    ))}
+  </View>
+);
 
 const Legend: React.FC<{ entries: LegendEntry[]; style: object }> = ({ entries, style }) => (
   <View style={[floating.card, styles.legend, style]} accessibilityLabel="Map legend">
@@ -199,18 +119,25 @@ const Legend: React.FC<{ entries: LegendEntry[]; style: object }> = ({ entries, 
     {entries.map((entry, index) => (
       <View key={entry.label} style={[styles.legendRow, index > 0 ? styles.legendRowSpacer : null]}>
         <View style={styles.legendSwatchBox}>
-          <View
-            style={[
-              entry.shape === 'puck'
-                ? styles.swatchPuck
-                : entry.shape === 'line'
+          {entry.shape === 'truck' ? (
+            // The map's own truck, small and on its side so it fits the row.
+            <LegendTruck colour={entry.color} scale={0.42} />
+          ) : entry.shape === 'dots' ? (
+            <DotsSwatch color={entry.color} />
+          ) : entry.shape === 'dashes' ? (
+            <DashesSwatch color={entry.color} />
+          ) : (
+            <View
+              style={[
+                entry.shape === 'line'
                   ? styles.swatchLine
                   : entry.shape === 'pin'
                     ? styles.swatchPin
                     : styles.swatchBadge,
-              { backgroundColor: entry.color },
-            ]}
-          />
+                { backgroundColor: entry.color },
+              ]}
+            />
+          )}
         </View>
         <Text style={styles.legendText}>{entry.label}</Text>
       </View>
@@ -247,12 +174,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginRight: s(8),
   },
-  swatchPuck: {
-    width: s(13),
-    height: s(13),
-    borderRadius: s(4),
-    borderWidth: s(1.5),
-    borderColor: palette.white,
+  swatchDots: { flexDirection: 'row', alignItems: 'center' },
+  swatchDot: {
+    width: s(3.5),
+    height: s(3.5),
+    borderRadius: radius.full,
+    marginHorizontal: s(1),
+  },
+  swatchDash: {
+    width: s(4.5),
+    height: s(2.5),
+    borderRadius: s(1),
+    marginHorizontal: s(0.75),
   },
   swatchBadge: {
     width: s(10),

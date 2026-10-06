@@ -12,6 +12,7 @@ import type { LayoutChangeEvent, ScrollViewInstance } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  CommonActions,
   useIsFocused,
   useNavigation,
   useRoute,
@@ -81,6 +82,7 @@ import {
 } from '@services/tripReport.service';
 import { directionsService, type RoadRoute } from '@services/directions.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
+import { truckOf } from '@utils/liveFleet';
 import { arrivalLabel, distanceOf, kmProgress } from '@utils/distance';
 import { deliveryReportOf } from '@utils/deliveryReport';
 import { scrollTargetY } from '@utils/scrollTarget';
@@ -98,6 +100,7 @@ import {
 } from '@utils/tripDocuments';
 import { useApi } from '@hooks/useApi';
 import { CompletionReviewSheet } from '@components/trips/CompletionReviewSheet';
+import { EditTripLocationsSheet } from '@components/trips/EditTripLocationsSheet';
 import {
   CancelledBanner,
   EmergencyBanner,
@@ -106,6 +109,8 @@ import {
 import { HaltWatchRow, RouteWatchCard } from '@components/trips/TripWatch';
 import { OfficeRequestsCard } from '@components/trips/OfficeRequestsCard';
 import { TripFactsCard } from '@components/trips/TripFactsCard';
+import { BookingChangeHistory } from '@components/bookings/BookingChangeHistory';
+import { bookingKeyOfTrip } from '@utils/bookingEdit';
 import { useFleetHaltMinutes } from '@components/inputs/HaltAlertsPicker';
 import { tripOpsService } from '@services/tripOps.service';
 import {
@@ -118,6 +123,11 @@ import {
   shouldAskAboutDeviation,
 } from '@utils/tripAlerts';
 import { cancelReasonOf } from '@utils/tripFacts';
+import {
+  canEditTripLocations,
+  customerIdOf,
+  loadAboard,
+} from '@utils/tripLocations';
 import { useReportThread } from '@hooks/useReportThread';
 import { useRouteSplit } from '@hooks/useTripRoute';
 
@@ -279,7 +289,7 @@ export const TripDetailsScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'TripDetails'>>();
-  const { tripId, focus } = route.params;
+  const { tripId, focus, saved } = route.params;
 
   /*
    * The trip this screen was opened for.
@@ -301,6 +311,17 @@ export const TripDetailsScreen: React.FC = () => {
 
   const trip = (data ?? null) as Record<string, any> | null;
   const booking = trip?.booking;
+  /*
+   * The booking behind the trip, for Edit booking details and its change
+   * history. Coming back from the edit re-reads this screen on focus, so the
+   * route, the load and the history all show the save.
+   */
+  const bookingKey = bookingKeyOfTrip(trip);
+  const editBooking = useCallback(() => {
+    if (bookingKey) {
+      navigation.navigate('EditBooking', { bookingId: bookingKey });
+    }
+  }, [navigation, bookingKey]);
   const driverName: string = trip?.driver?.user?.name ?? '—';
   const driverMobile: string = trip?.driver?.user?.mobile ?? '';
   const registration: string = trip?.vehicle?.registration ?? '—';
@@ -335,15 +356,18 @@ export const TripDetailsScreen: React.FC = () => {
    * guessing a spot.
    */
   const live = useApi(() => tripService.live(), []);
-  const liveLoc = useMemo(() => {
-    const row = (live.data ?? []).find(t => t.tripId === tripId);
-    return row?.location ?? null;
-  }, [live.data, tripId]);
+  const liveRow = useMemo(
+    () => (live.data ?? []).find(t => t.tripId === tripId) ?? null,
+    [live.data, tripId],
+  );
+  const liveLoc = liveRow?.location ?? null;
+  // The truck coloured, turned and badged by the board row, as on Live Tracking.
   const geoVehicle =
     liveLoc && registration && registration !== '—'
       ? {
           position: { latitude: liveLoc.lat, longitude: liveLoc.lng },
           reg: registration,
+          ...truckOf(liveRow),
         }
       : null;
   const geoDriver =
@@ -634,6 +658,22 @@ export const TripDetailsScreen: React.FC = () => {
   const documentTrail = paperTrailOf(trip);
   const [toast, setToast] = useState<string | null>(null);
   const hideToast = useCallback(() => setToast(null), []);
+  /*
+   * Edit Booking's confirmation, handed back on this route — "Booking #SMB214
+   * updated — Drop. The customer and driver have been told." — said in the
+   * toast for seven seconds, as the web panel's notice under the Route card
+   * is, then taken off the route so the same words can come back next time.
+   */
+  const [savedToast, setSavedToast] = useState<string | null>(null);
+  const routeKey = route.key;
+  useEffect(() => {
+    if (!saved) {
+      return;
+    }
+    setSavedToast(saved);
+    setToast(saved);
+    navigation.dispatch({ ...CommonActions.setParams({ saved: undefined }), source: routeKey });
+  }, [saved, navigation, routeKey]);
   const refetchDocuments = docList.refetch;
   // After an add / replace / rename / re-type / delete: re-read the papers,
   // and the trip too — its timeline has the change on it once delivered.
@@ -707,6 +747,27 @@ export const TripDetailsScreen: React.FC = () => {
   const openStatus = useCallback(
     () => navigation.navigate('UpdateTripStatus', { tripId }),
     [navigation, tripId],
+  );
+
+  /*
+   * Edit locations — moving a running trip's pickup or drop from here, the
+   * web panel's button beside Reassign. Once the load is aboard (the timeline
+   * has PICKUP_COMPLETED) the pickup is locked and only the drop can move.
+   * Saving re-plans the road server-side, so the trip and its tracking (the
+   * planned road's version, the off-route watch) are both read again.
+   */
+  const [editingLocations, setEditingLocations] = useState(false);
+  const pickupLocked = useMemo(() => loadAboard(trip?.events), [trip?.events]);
+  const openLocations = useCallback(() => setEditingLocations(true), []);
+  const closeLocations = useCallback(() => setEditingLocations(false), []);
+  const onLocationsSaved = useCallback(
+    (message: string) => {
+      setEditingLocations(false);
+      setToast(message);
+      refetch();
+      refetchTracking();
+    },
+    [refetch, refetchTracking],
   );
 
   const openDriverRecord = useCallback(() => {
@@ -879,6 +940,7 @@ export const TripDetailsScreen: React.FC = () => {
   const canReassign =
     (trip?.status === 'SCHEDULED' || trip?.status === 'IN_TRANSIT') &&
     !deliveredAt;
+  const canEditLocations = canEditTripLocations(trip);
 
   /*
    * How the live map follows this run — the driver's phone, the lorry's GPS
@@ -1371,8 +1433,26 @@ export const TripDetailsScreen: React.FC = () => {
         {cancelReason ? <CancelledBanner reason={cancelReason} /> : null}
 
         {/* Route — from and to with full addresses, what a driver on the road
-            reads to reach the pickup and the drop, and whom to hand it to. */}
-        <Text style={styles.section}>ROUTE</Text>
+            reads to reach the pickup and the drop, and whom to hand it to.
+            Edit booking details sits in its header, as on the web panel: a
+            wrong drop address is noticed while looking at the route, and the
+            booking — route, load, schedule, contacts — can be corrected at
+            any stage, delivered included. */}
+        <View style={styles.routeHead}>
+          <Text style={styles.routeHeadTitle}>ROUTE</Text>
+          {bookingKey ? (
+            <Pressable
+              onPress={editBooking}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityHint="Change the route, vehicle type, cargo, schedule, contacts or instructions"
+              style={({ pressed }) => [styles.editBookingBtn, pressed && styles.pressed]}
+            >
+              <Icon name="pencil" size={11} color={palette.navy} />
+              <Text style={styles.editBookingText}>Edit booking details</Text>
+            </Pressable>
+          ) : null}
+        </View>
         <Card padding={12}>
           <View style={styles.routeRow}>
             <IconWell
@@ -1454,6 +1534,11 @@ export const TripDetailsScreen: React.FC = () => {
 
         {/* What is on the lorry, and what the lorry is. */}
         {trip ? <TripFactsCard trip={trip} /> : null}
+
+        {/* Every edit made to the booking, by whom. */}
+        {bookingKey ? (
+          <BookingChangeHistory bookingId={bookingKey} style={styles.historyGap} />
+        ) : null}
 
         {/* Driver + vehicle */}
         <Text style={styles.section}>DRIVER &amp; VEHICLE</Text>
@@ -1603,6 +1688,25 @@ export const TripDetailsScreen: React.FC = () => {
               />
             </>
           ) : null}
+          {canEditLocations ? (
+            <Button
+              label="Edit locations"
+              variant="outline"
+              icon="route"
+              iconSize={14}
+              padding={9}
+              fontSize={11}
+              gap={6}
+              borderColor={palette.border}
+              onPress={openLocations}
+              accessibilityHint={
+                pickupLocked
+                  ? 'Change the drop — the load is aboard, so the pickup is fixed'
+                  : 'Change the pickup or the drop'
+              }
+              style={styles.reassignBtn}
+            />
+          ) : null}
         </Card>
 
         {/* Customer — the full record, not just a name and a number, and on
@@ -1724,6 +1828,26 @@ export const TripDetailsScreen: React.FC = () => {
             borderColor={palette.border}
             accessibilityHint="Plays the whole trip back on the map — the road driven, every stop and halt"
             onPress={openReplay}
+            style={styles.replayBtn}
+          />
+        ) : null}
+        {started ? (
+          <Button
+            label="Route history"
+            variant="outline"
+            icon="history"
+            iconSize={13}
+            padding={9}
+            fontSize={11}
+            gap={6}
+            borderColor={palette.border}
+            accessibilityHint="Lists every drive and numbered stop of the trip over the road driven"
+            onPress={() =>
+              navigation.navigate('RouteHistory', {
+                tripId: String(trip?.id ?? tripId),
+                reference: trip?.reference,
+              })
+            }
             style={styles.replayBtn}
           />
         ) : null}
@@ -2319,7 +2443,13 @@ export const TripDetailsScreen: React.FC = () => {
 
       {/* What the last document change did — between the content and the
           footer, so it never covers the button reached for next. */}
-      <Toast message={toast} onHide={hideToast} />
+      <Toast
+        message={toast}
+        onHide={hideToast}
+        // A longer confirmation (Edit locations names who was told) stays
+        // longer, and Edit Booking's for seven seconds, as on the web panel.
+        duration={toast && (toast.length > 90 || toast === savedToast) ? 7000 : undefined}
+      />
 
       <Footer row>
         <Button
@@ -2370,6 +2500,19 @@ export const TripDetailsScreen: React.FC = () => {
           documents={documents}
           onClose={() => setReviewing(false)}
           onCompleted={onCompleted}
+        />
+      ) : null}
+
+      {trip && editingLocations ? (
+        <EditTripLocationsSheet
+          booking={booking}
+          bookingKey={String(booking?.reference ?? '') || bookingKey}
+          tripReference={String(trip.reference ?? '')}
+          customerId={customerIdOf(booking)}
+          pickupLocked={pickupLocked}
+          driverName={trip.driver?.user?.name ?? null}
+          onClose={closeLocations}
+          onSaved={onLocationsSaved}
         />
       ) : null}
 
@@ -2444,6 +2587,27 @@ const styles = StyleSheet.create({
   },
   receiverGap: { marginTop: s(8) },
   receiverGapTight: { marginTop: s(6) },
+  // ROUTE, with Edit booking details at its right — the web's card header.
+  routeHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: s(8),
+  },
+  routeHeadTitle: font(9, '800', { color: palette.red, letterSpacing: 1 }),
+  editBookingBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(4),
+    paddingHorizontal: s(9),
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: palette.border,
+    backgroundColor: palette.white,
+  },
+  editBookingText: { ...font(9.5, '800', { color: palette.navy }), marginLeft: s(4) },
+  // Under LOAD & VEHICLE (whose card keeps 10 below it).
+  historyGap: { marginTop: s(4) },
 
   financeRow: { flexDirection: 'row', alignItems: 'center' },
   financeBody: { flex: 1, minWidth: 0, marginHorizontal: s(11) },

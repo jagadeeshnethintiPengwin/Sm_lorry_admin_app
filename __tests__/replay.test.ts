@@ -500,7 +500,7 @@ describe('words', () => {
     expect(formatReplayKm(-3)).toBe('0 km');
   });
 
-  it('builds the summary chips, leaving out speeds it does not know', () => {
+  it('builds the summary chips in the web replay\'s words, a dash for a speed it does not know', () => {
     expect(summaryChips(null)).toEqual([]);
     const chips = summaryChips({
       distanceKm: 418.2,
@@ -511,9 +511,28 @@ describe('words', () => {
       avgMovingKph: 46,
       maxKph: 0,
     });
-    expect(chips.map(c => c.key)).toEqual(['distance', 'duration', 'driving', 'stopped', 'stoppages', 'avg']);
+    expect(chips.map(c => c.key)).toEqual([
+      'distance',
+      'duration',
+      'driving',
+      'stopped',
+      'stoppages',
+      'avg',
+      'max',
+    ]);
+    expect(chips.map(c => c.label)).toEqual([
+      'Distance',
+      'Duration',
+      'Driving',
+      'Stopped',
+      'Stoppages',
+      'Avg moving',
+      'Top speed',
+    ]);
     expect(chips[1].value).toBe('14 h 20 min');
+    expect(chips[4].value).toBe('6');
     expect(chips[5].value).toBe('46 km/h');
+    expect(chips[6].value).toBe('—');
   });
 
   it('frames everything worth seeing in two corners', () => {

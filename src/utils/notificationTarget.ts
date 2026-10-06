@@ -28,7 +28,16 @@ export type NotificationTarget =
   | { screen: 'DriverDetails'; params: RootStackParamList['DriverDetails'] }
   | { screen: 'CustomerDetails'; params: RootStackParamList['CustomerDetails'] }
   | { screen: 'LiveTripTrack'; params: RootStackParamList['LiveTripTrack'] }
-  | { screen: 'PodViewer'; params: RootStackParamList['PodViewer'] };
+  | { screen: 'PodViewer'; params: RootStackParamList['PodViewer'] }
+  | {
+      screen: 'VehicleRequestDetails';
+      params: RootStackParamList['VehicleRequestDetails'];
+    }
+  /* Bare lists — `/trips` (a trip alert with no one trip to name) and `/admins`. */
+  | { screen: 'Trips'; params: undefined }
+  | { screen: 'Staff'; params: undefined }
+  /* `/sign-in-codes` — the codes texted to customers, drivers and admins. */
+  | { screen: 'SignInCodes'; params: undefined };
 
 /**
  * `/trips/SMT42` → the trip screen for `SMT42`.
@@ -55,7 +64,23 @@ export function notificationTarget(
   const identifier = rest.join('/');
 
   if (!identifier) {
-    return null;
+    /*
+     * A bare section is a list, not a record. Two are written by the server
+     * and lead somewhere here, as they do in the web panel: `/trips` (a trip
+     * emergency, a halt logged, a replacement lorry — the trips list) and
+     * `/admins` (another admin asked for a sign-in code — Admins & access). Any other bare
+     * path stays as text.
+     */
+    switch (section) {
+      case 'trips':
+        return { screen: 'Trips', params: undefined };
+      case 'admins':
+        return { screen: 'Staff', params: undefined };
+      case 'sign-in-codes':
+        return { screen: 'SignInCodes', params: undefined };
+      default:
+        return null;
+    }
   }
 
   switch (section) {
@@ -81,6 +106,13 @@ export function notificationTarget(
     /* A proof-of-delivery link names the trip it belongs to. */
     case 'pod':
       return { screen: 'PodViewer', params: { tripId: identifier } };
+
+    /* A customer changed their vehicle request — open it to quote again. */
+    case 'vehicle-requests':
+      return {
+        screen: 'VehicleRequestDetails',
+        params: { requestId: identifier },
+      };
 
     /*
      * Anything else is a shape this app has no screen for. Leaving the row as

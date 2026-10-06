@@ -3,7 +3,7 @@ import { PermissionsAndroid, Platform } from 'react-native';
 
 import type { LatLng } from '@components/common/TripMap';
 import { directionsService } from '@services/directions.service';
-import { tripService } from '@services/fleet.service';
+import { tripService, type Halt } from '@services/fleet.service';
 import { distanceOf, type TripDistance } from '@utils/distance';
 import {
   readRouteProgress,
@@ -11,56 +11,16 @@ import {
   type RouteProgress,
 } from '@utils/routeSplit';
 
-import { trackingApi } from './trackingApi';
 
 /**
  * Small data hooks the tracking views share.
  */
 
 /*
- * Area names, cached for the session by rounded position (~100 m), so picking a
- * lorry again reads its area instantly and one that has crept forward a few
- * metres does not spend another lookup. `null` = looked up, nothing there.
+ * Area names live in `./areaNames` (a light module the stop card shares);
+ * re-exported here, where the views have always found it.
  */
-const areaCache = new Map<string, string | null>();
-
-/**
- * The area a point is in — "Gajuwaka, Visakhapatnam, Andhra Pradesh".
- *
- * `undefined` while it is being looked up, `null` when there is no name (or
- * mapping is not configured), otherwise the name. The web panel's "Current
- * area", from the same `/places/reverse`.
- */
-export function useAreaName(
-  position: { lat: number; lng: number } | null | undefined,
-): string | null | undefined {
-  const key = position
-    ? `${position.lat.toFixed(3)},${position.lng.toFixed(3)}`
-    : null;
-  const [, setVersion] = useState(0);
-
-  useEffect(() => {
-    if (!key || areaCache.has(key)) {
-      return;
-    }
-    let alive = true;
-    const [lat, lng] = key.split(',').map(Number);
-    trackingApi.area(lat, lng).then(name => {
-      areaCache.set(key, name);
-      if (alive) {
-        setVersion(v => v + 1);
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [key]);
-
-  if (!key) {
-    return null;
-  }
-  return areaCache.has(key) ? areaCache.get(key) : undefined;
-}
+export { useAreaName, useAreaNames, areaKey } from './areaNames';
 
 /* The planned road for a trip, fetched once per trip for the session. */
 const roadCache = new Map<string, LatLng[] | null>();
@@ -117,20 +77,47 @@ export function useRoadPath(
   return roadCache.get(cacheKey) ?? [pickup, drop];
 }
 
-/** One trip's place along its planned road, and its distance summary. */
+/** One trip's place along its planned road, its distance summary and its halts. */
 export type TripTrackingSnapshot = {
   progress: RouteProgress | null;
   distance: TripDistance | null;
+  /**
+   * Where the lorry sat still too long, oldest first — numbered on the map
+   * and in the halt strip in this order. The web panel reads them from the
+   * same tracking read, no second request.
+   */
+  halts: Halt[];
 };
 
-const NO_TRACKING: TripTrackingSnapshot = { progress: null, distance: null };
+const NO_HALTS: Halt[] = [];
+const NO_TRACKING: TripTrackingSnapshot = { progress: null, distance: null, halts: NO_HALTS };
+
+/** A read's halts, oldest first; anything that is not a list reads as none. */
+export function readHalts(raw: unknown): Halt[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return NO_HALTS;
+  }
+  return raw
+    .filter(
+      (h): h is Halt =>
+        typeof h === 'object' &&
+        h !== null &&
+        Number.isFinite((h as Halt).lat) &&
+        Number.isFinite((h as Halt).lng) &&
+        typeof (h as Halt).startedAt === 'string',
+    )
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+}
+
+const sameHalts = (a: Halt[], b: Halt[]) =>
+  a === b || (a.length === b.length && JSON.stringify(a) === JSON.stringify(b));
 
 const sameDistance = (a: TripDistance | null, b: TripDistance | null) =>
   a === b || (a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
 
 /**
- * Where one trip's lorry is along its planned road — and its covered /
- * remaining / total — re-read on a timer.
+ * Where one trip's lorry is along its planned road — its covered / remaining
+ * / total, and its halts — re-read on a timer.
  *
  * The live board and the GPS-unit list carry no route marker, so the fleet
  * map reads the picked trip's own tracking for it: one small extra read, only
@@ -164,13 +151,15 @@ export function useTripTracking(
           }
           const progress = readRouteProgress(tracking?.routeProgress);
           const distance = tracking ? distanceOf(tracking) : null;
+          const halts = readHalts(tracking?.halts);
           setHeld(prev =>
             prev &&
             prev.id === tripId &&
             sameProgress(prev.progress, progress) &&
-            sameDistance(prev.distance, distance)
+            sameDistance(prev.distance, distance) &&
+            sameHalts(prev.halts, halts)
               ? prev
-              : { id: tripId, progress, distance },
+              : { id: tripId, progress, distance, halts },
           );
         })
         .catch(() => undefined)

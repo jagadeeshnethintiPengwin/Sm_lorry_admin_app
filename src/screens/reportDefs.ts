@@ -34,6 +34,8 @@ export const rupee = (v: unknown): string => {
 
 export type ReportDef = {
   kind: string;
+  /** Kept defined but off the list and "export all" — the office has hidden it. */
+  hidden?: boolean;
   title: string;
   blurb: string;
   icon: IconName;
@@ -138,6 +140,8 @@ export const REPORT_DEFS: ReportDef[] = [
   },
   {
     kind: 'invoice',
+    // Hidden by the office (5 Oct 2026), as on the web; defined still.
+    hidden: true,
     title: 'Invoice Report',
     blurb: 'Billed invoices — one per delivered trip, fare and GST',
     icon: 'file-text',
@@ -264,6 +268,9 @@ export const REPORT_DEFS: ReportDef[] = [
     dateLabel: 'Since',
   },
 ];
+
+/** The reports the office sees — listed, and in "export all". */
+export const VISIBLE_REPORT_DEFS: ReportDef[] = REPORT_DEFS.filter(d => !d.hidden);
 
 export const reportDefByKind = (kind: string): ReportDef | undefined =>
   REPORT_DEFS.find(d => d.kind === kind);

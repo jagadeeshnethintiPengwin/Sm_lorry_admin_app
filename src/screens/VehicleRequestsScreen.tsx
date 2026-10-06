@@ -29,6 +29,7 @@ import type { RootStackParamList } from '@navigation/types';
 import {
   REQUEST_STATUSES,
   canAnswer,
+  companyBadge,
   requestCounts,
   statusLabel,
   type RequestAnswer,
@@ -142,12 +143,13 @@ export const VehicleRequestsScreen: React.FC = () => {
         {rows.map(r => {
           const tone = TONE[String(r.status).toUpperCase()] ?? TONE.CLOSED;
           const open = canAnswer(r.status);
+          const badge = companyBadge(r);
           return (
             <Card
               key={r.id}
               style={styles.card}
               onPress={() => navigation.navigate('VehicleRequestDetails', { requestId: r.id })}
-              accessibilityLabel={`${r.company ?? r.contactName ?? 'Customer'}, ${r.vehicleType}, ${r.status}`}
+              accessibilityLabel={`${r.company ?? r.contactName ?? 'Customer'}, ${r.vehicleType}, ${r.status}${badge ? `, ${badge}` : ''}`}
             >
               <View style={styles.top}>
                 <Text style={styles.company} numberOfLines={1}>
@@ -157,6 +159,16 @@ export const VehicleRequestsScreen: React.FC = () => {
                   <Text style={[styles.pillText, { color: tone.fg }]}>{r.status}</Text>
                 </View>
               </View>
+
+              {/* Filed for a company — whose load it is, at a glance. */}
+              {badge ? (
+                <View style={styles.companyBadge}>
+                  <Icon name="building-2" size={10} color={palette.goldText} />
+                  <Text style={styles.companyBadgeText} numberOfLines={1}>
+                    {badge}
+                  </Text>
+                </View>
+              ) : null}
 
               <View style={styles.row}>
                 <Icon name="truck" size={13} color={palette.slate500} />
@@ -254,6 +266,24 @@ const styles = StyleSheet.create({
   company: { flex: 1, ...font(12, '800', { color: palette.navy }) },
   pill: { paddingHorizontal: s(8), paddingVertical: s(3), borderRadius: radius.pill },
   pillText: font(9, '800'),
+  companyBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    marginBottom: s(4),
+    paddingVertical: s(2),
+    paddingHorizontal: s(7),
+    borderRadius: radius.pill,
+    backgroundColor: palette.goldTint,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gold,
+  },
+  companyBadgeText: {
+    flexShrink: 1,
+    marginLeft: s(4),
+    ...font(9, '800', { color: palette.goldText }),
+  },
   row: { flexDirection: 'row', alignItems: 'flex-start', marginTop: s(3) },
   rowText: {
     flex: 1,

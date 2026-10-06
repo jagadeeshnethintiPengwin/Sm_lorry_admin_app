@@ -9,6 +9,7 @@ import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import type { TripDistance } from '@utils/distance';
+import { ROUTE_LINE_COLOURS } from '@utils/mapGraphics';
 import { routeLegendOf, type LatLng, type RouteSplit } from '@utils/routeSplit';
 
 /**
@@ -26,11 +27,11 @@ import { routeLegendOf, type LatLng, type RouteSplit } from '@utils/routeSplit';
 
 export const ROUTE_COLORS = {
   /** Dark blue — the road already driven. */
-  completed: '#0d2647',
+  completed: ROUTE_LINE_COLOURS.completed,
   /** Yellow — the road still to go. */
-  remaining: '#facc15',
+  remaining: ROUTE_LINE_COLOURS.remaining,
   /** A soft dark outline under both, so yellow holds up on light tiles. */
-  casing: 'rgba(13,38,71,0.30)',
+  casing: ROUTE_LINE_COLOURS.casing,
 } as const;
 
 /*
@@ -40,6 +41,8 @@ export const ROUTE_COLORS = {
  */
 const WIDTH = { casing: 9, remaining: 5, completed: 6 } as const;
 const Z = { casing: 1, remaining: 2, completed: 3 } as const;
+/** The faded road under a route history — the web panel's muted width. */
+const MUTED_WIDTH = 4;
 
 /** The same widths and stacking, for maps that draw the road their own way. */
 export const ROUTE_WIDTHS = WIDTH;
@@ -49,83 +52,59 @@ export const TwoToneRoute: React.FC<{
   route: RouteSplit;
   /** From the map's `onMapReady` — the split dot's bitmap is taken after it. */
   mapReady: boolean;
-}> = ({ route, mapReady }) => (
-  <>
-    <Polyline
-      coordinates={route.path}
-      strokeColor={ROUTE_COLORS.casing}
-      strokeWidth={WIDTH.casing}
-      lineCap="round"
-      lineJoin="round"
-      zIndex={Z.casing}
-    />
-    {route.remaining.length > 1 ? (
+  /**
+   * Stepped back under a route history: the whole road as one thin, faded
+   * yellow line beneath the driven one — a reference for how far the lorry
+   * strayed, not the line to read. No split, no dot.
+   */
+  muted?: boolean;
+}> = ({ route, mapReady, muted = false }) => {
+  if (muted) {
+    return route.path.length > 1 ? (
       <Polyline
-        coordinates={route.remaining}
-        strokeColor={ROUTE_COLORS.remaining}
-        strokeWidth={WIDTH.remaining}
+        coordinates={route.path}
+        strokeColor={ROUTE_LINE_COLOURS.muted}
+        strokeWidth={MUTED_WIDTH}
         lineCap="round"
         lineJoin="round"
-        zIndex={Z.remaining}
+        zIndex={Z.casing}
       />
-    ) : null}
-    {route.completed.length > 1 ? (
+    ) : null;
+  }
+  return (
+    <>
       <Polyline
-        coordinates={route.completed}
-        strokeColor={ROUTE_COLORS.completed}
-        strokeWidth={WIDTH.completed}
+        coordinates={route.path}
+        strokeColor={ROUTE_COLORS.casing}
+        strokeWidth={WIDTH.casing}
         lineCap="round"
         lineJoin="round"
-        zIndex={Z.completed}
+        zIndex={Z.casing}
       />
-    ) : null}
-    {route.split ? <SplitDot position={route.split} mapReady={mapReady} /> : null}
-  </>
-);
-
-/**
- * A replay's driven line in the same two colours — dark blue up to the lorry,
- * yellow for what it has still to drive, over the soft casing.
- *
- * Built for a line that changes a dozen times a second: each piece is its own
- * memoised polyline, so a tick re-sends only the pieces whose arrays actually
- * changed — in practice the short `head` from the last caught-up vertex to the
- * lorry (see `utils/replay` → `headLine`). The casing and the two long pieces
- * keep their arrays, and the native lines are left alone. The head is drawn
- * over the yellow in the played colour, so the yellow it overlaps is hidden.
- */
-export const ReplayRoute: React.FC<{
-  /** The whole driven line — the casing under both colours. */
-  path: LatLng[];
-  /** Played, up to the last caught-up vertex. */
-  played: LatLng[];
-  /** Played, from that vertex to the lorry. */
-  head: LatLng[];
-  /** Still to come, from that vertex on (the head hides the overlap). */
-  remaining: LatLng[];
-}> = ({ path, played, head, remaining }) => (
-  <>
-    {path.length > 1 ? <RouteLine coordinates={path} tone="casing" /> : null}
-    {remaining.length > 1 ? <RouteLine coordinates={remaining} tone="remaining" /> : null}
-    {played.length > 1 ? <RouteLine coordinates={played} tone="completed" /> : null}
-    {head.length > 1 ? <RouteLine coordinates={head} tone="completed" /> : null}
-  </>
-);
-
-/** One piece of the replay line; skipped on re-render while its array is the same. */
-const RouteLine: React.FC<{
-  coordinates: LatLng[];
-  tone: 'casing' | 'remaining' | 'completed';
-}> = memo(({ coordinates, tone }) => (
-  <Polyline
-    coordinates={coordinates}
-    strokeColor={ROUTE_COLORS[tone]}
-    strokeWidth={WIDTH[tone]}
-    lineCap="round"
-    lineJoin="round"
-    zIndex={Z[tone]}
-  />
-));
+      {route.remaining.length > 1 ? (
+        <Polyline
+          coordinates={route.remaining}
+          strokeColor={ROUTE_COLORS.remaining}
+          strokeWidth={WIDTH.remaining}
+          lineCap="round"
+          lineJoin="round"
+          zIndex={Z.remaining}
+        />
+      ) : null}
+      {route.completed.length > 1 ? (
+        <Polyline
+          coordinates={route.completed}
+          strokeColor={ROUTE_COLORS.completed}
+          strokeWidth={WIDTH.completed}
+          lineCap="round"
+          lineJoin="round"
+          zIndex={Z.completed}
+        />
+      ) : null}
+      {route.split ? <SplitDot position={route.split} mapReady={mapReady} /> : null}
+    </>
+  );
+};
 
 /**
  * Where the colours meet: a small green dot, white-ringed.

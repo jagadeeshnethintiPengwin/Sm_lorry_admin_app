@@ -11,6 +11,14 @@ import MapView, {
 } from 'react-native-maps';
 
 import { Icon } from './Icon';
+import {
+  EndPin,
+  MapTypeToggle,
+  LegendTruck,
+  StopPin,
+  TruckMarker,
+  useMarkerSnapshot,
+} from '@components/map';
 import { palette } from '@theme/colors';
 import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
@@ -18,6 +26,14 @@ import { s } from '@theme/metrics';
 import { font } from '@theme/fonts';
 import type { Halt } from '@services/fleet.service';
 import type { TripDistance } from '@utils/distance';
+import type { FleetTone } from '@utils/liveFleet';
+import {
+  resolveHeading,
+  stopLabel,
+  stopNumbers,
+  truckColourOfTone,
+  type TrackSource,
+} from '@utils/mapGraphics';
 import type { RouteSplit } from '@utils/routeSplit';
 
 import { RouteLegend, TwoToneRoute } from './TwoToneRoute';
@@ -27,7 +43,8 @@ import { RouteLegend, TwoToneRoute } from './TwoToneRoute';
  * panel's driver/vehicle map.
  *
  * A driver is drawn as their own avatar (initials, ringed gold when online and
- * navy on a trip); the lorry is the white truck puck. When both report the very
+ * navy on a trip); the lorry is the top-down truck every SMT map draws,
+ * coloured by what it is doing and turned to its heading. When both report the very
  * same spot — which is the norm on a trip, since the driver's phone in the cab
  * is the lorry's only tracker — the two would stack, so the map nudges them a
  * touch apart to sit side by side, like two markers meeting at an intersection.
@@ -42,8 +59,19 @@ export type GeoPoint = { latitude: number; longitude: number };
 export type DriverGeoMapProps = {
   /** The driver's own live fix + who they are. */
   driver?: { position: GeoPoint; name: string; onTrip?: boolean } | null;
-  /** The lorry's fix + its plate. */
-  vehicle?: { position: GeoPoint; reg: string } | null;
+  /**
+   * The lorry's fix + its plate, and — where the screen has the live board's
+   * row — what it is doing (`toneOf`), which way it faces and which feed
+   * placed it. Without a tone the truck is grey: a fix with nothing said
+   * about it is only a last known position.
+   */
+  vehicle?: {
+    position: GeoPoint;
+    reg: string;
+    tone?: FleetTone | null;
+    heading?: number | null;
+    source?: TrackSource | null;
+  } | null;
   /**
    * The consignment's endpoints. When both are given the map draws the journey
    * over the live fix — a green pin at the pickup, a red flag at the drop, and
@@ -64,8 +92,9 @@ export type DriverGeoMapProps = {
   route?: RouteSplit | null;
   /** With `route`: the covered / remaining / total legend over the map. */
   distance?: TripDistance | null;
-  /** Where the lorry sat still too long — an amber pause pin at each (red while
-   *  it is still stopped), tagged with the place. */
+  /** Where the lorry sat still too long — a numbered orange pin at each (red
+   *  while it is still stopped), the numbers of the halt list beside the map;
+   *  tapping one on the full-screen map spells out its place. */
   halts?: Halt[];
   /** Fixed height for the card preview; omit to fill the parent (full screen). */
   height?: number;
@@ -140,6 +169,12 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   const [mapType, setMapType] = useState<MapType>('standard');
   // The split dot's bitmap is only worth taking once the map is up.
   const [mapReady, setMapReady] = useState(false);
+  // The halt tapped on the full-screen map — the one pin that names its place.
+  const [pickedHalt, setPickedHalt] = useState<string | null>(null);
+  const haltNumbers = useMemo(
+    () => stopNumbers(halts ?? [], halt => halt.startedAt),
+    [halts],
+  );
 
   // Everything the map should frame — the live fixes and the trip's endpoints.
   // A trip whose booking carries no coordinates (typed in over the phone) but
@@ -240,6 +275,10 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   }
 
   const driverRing = driver?.onTrip ? palette.navy : palette.gold;
+  const truckColour = truckColourOfTone(
+    vehicle?.tone ?? 'no_signal',
+    vehicle?.source,
+  );
 
   return (
     <View style={[styles.wrap, sizeStyle, style]}>
@@ -255,12 +294,15 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
         loadingBackgroundColor={palette.screenBg}
         loadingIndicatorColor={palette.gold}
         showsCompass={interactive}
-        /* Full-screen: pinch, pan, rotate and tilt like any Google map. The
-           card preview keeps them off so it never swallows the page's scroll on
-           a detail screen that lives inside a ScrollView. */
+        onPress={() => setPickedHalt(null)}
+        /* Full-screen: pinch, pan and tilt like any Google map. The card
+           preview keeps them off so it never swallows the page's scroll on a
+           detail screen that lives inside a ScrollView. North-up always: the
+           truck is turned against the screen (see `TruckMarker`), which a
+           rotated map would leave pointing the wrong way. */
         scrollEnabled={interactive}
         zoomEnabled={interactive}
-        rotateEnabled={interactive}
+        rotateEnabled={false}
         pitchEnabled={interactive}
       >
         {/* The planned road in two colours — dark blue where the lorry has been,
@@ -286,111 +328,70 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
           </>
         ) : null}
 
-        {/* Pickup — green pin. */}
-        {pickupPos ? (
-          <Marker coordinate={pickupPos} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
-            <View style={[styles.endMarker, styles.endPickup]}>
-              <Icon name="map-pin" size={15} color={palette.white} />
-            </View>
-          </Marker>
-        ) : null}
+        {/* Pickup — green pin; drop — red flag. */}
+        {pickupPos ? <EndPin coordinate={pickupPos} kind="pickup" mapReady={mapReady} /> : null}
+        {dropPos ? <EndPin coordinate={dropPos} kind="drop" mapReady={mapReady} /> : null}
 
-        {/* Drop — red flag. */}
-        {dropPos ? (
-          <Marker coordinate={dropPos} anchor={{ x: 0.5, y: 0.5 }} tracksViewChanges={false}>
-            <View style={[styles.endMarker, styles.endDrop]}>
-              <Icon name="flag" size={15} color={palette.white} />
-            </View>
-          </Marker>
-        ) : null}
-
-        {/* Halts — an amber pause pin for a stop already left, red while the
-            lorry is still parked there; each tagged with the place (its reason
-            leading it when the driver logged one), or the minutes when there is
-            no place. Drawn under the live puck so that stays on top. */}
-        {halts?.map(halt => {
-          const label = halt.place
-            ? halt.reason
-              ? `${halt.reason} · ${halt.place}`
-              : halt.place
-            : `${halt.minutes} min${halt.ongoing ? ' · now' : ''}`;
+        {/* Halts — a numbered orange pin for a stop already left, red while
+            the lorry is still parked there; the numbers of the halt list. On
+            the full-screen map a tap names the place (its reason leading it
+            when the driver logged one), or the minutes when there is no
+            place. Drawn under the live truck so that stays on top. */}
+        {halts?.map((halt, index) => {
+          const key = `${halt.lat},${halt.lng},${halt.startedAt}`;
           return (
-            <Marker
-              key={`${halt.lat},${halt.lng},${halt.startedAt}`}
+            <StopPin
+              key={key}
               coordinate={{ latitude: halt.lat, longitude: halt.lng }}
-              anchor={{ x: 0.5, y: 0.5 }}
-              tracksViewChanges={false}
-            >
-              <View style={styles.haltWrap}>
-                <View
-                  style={[
-                    styles.haltMarker,
-                    halt.ongoing ? styles.haltMarkerLive : styles.haltMarkerIdle,
-                  ]}
-                >
-                  <Icon
-                    name={halt.ongoing ? 'clock' : 'pause'}
-                    size={13}
-                    color={palette.white}
-                  />
-                </View>
-                <View
-                  style={[
-                    styles.haltTag,
-                    { backgroundColor: halt.ongoing ? palette.red : palette.gold },
-                  ]}
-                >
-                  <Text style={styles.haltTagText} numberOfLines={1}>
-                    {label}
-                  </Text>
-                </View>
-              </View>
-            </Marker>
+              text={String(haltNumbers[index])}
+              ongoing={halt.ongoing}
+              label={pickedHalt === key ? stopLabel(halt) : null}
+              mapReady={mapReady}
+              zIndex={halt.ongoing ? 9 : 5}
+              onPress={
+                interactive
+                  ? () => setPickedHalt(current => (current === key ? null : key))
+                  : undefined
+              }
+              accessibilityLabel={`Halt ${haltNumbers[index]}, ${stopLabel(halt)}`}
+            />
           );
         })}
 
         {vehicleCoord && vehicle ? (
-          <Marker coordinate={vehicleCoord} anchor={{ x: 0.5, y: 0.5 }}>
-            <View style={styles.markerCol}>
-              <View style={styles.puck}>
-                <Icon name="truck" size={18} color={palette.navy} />
-              </View>
-              <View style={styles.tag}>
-                <Text style={styles.tagText}>{vehicle.reg}</Text>
-              </View>
-            </View>
-          </Marker>
+          <TruckMarker
+            coordinate={vehicleCoord}
+            colour={truckColour}
+            heading={resolveHeading(vehicle.heading)}
+            source={vehicle.source}
+            plate={vehicle.reg}
+            mapReady={mapReady}
+            zIndex={20}
+            accessibilityLabel={`Lorry ${vehicle.reg}`}
+          />
         ) : null}
 
         {driverCoord && driver ? (
-          <Marker coordinate={driverCoord} anchor={{ x: 0.5, y: 0.5 }}>
-            <View style={styles.markerCol}>
-              <View style={[styles.avatar, { borderColor: driverRing }]}>
-                <Text style={styles.avatarText}>{initialsOf(driver.name)}</Text>
-              </View>
-              <View style={[styles.tag, { backgroundColor: driverRing }]}>
-                <Text
-                  style={[
-                    styles.tagText,
-                    { color: driver.onTrip ? palette.white : palette.navy },
-                  ]}
-                >
-                  {driver.name}
-                </Text>
-              </View>
-            </View>
-          </Marker>
+          <DriverMarker
+            coordinate={driverCoord}
+            name={driver.name}
+            onTrip={Boolean(driver.onTrip)}
+            mapReady={mapReady}
+          />
         ) : null}
       </MapView>
 
-      <View style={styles.legendStack} pointerEvents="none">
+      <View
+        style={[styles.legendStack, interactive ? styles.legendStackBesidePill : null]}
+        pointerEvents="none"
+      >
         {/* Covered / remaining / total, over the two-colour road it keys. */}
         {twoTone && distance ? (
           <RouteLegend distance={distance} style={styles.routeLegend} />
         ) : null}
 
         {/* Which symbol is which — the driver is the ringed avatar, the lorry
-            the truck puck, both on the one map. */}
+            the truck, both on the one map. */}
         <View style={styles.legend}>
           <View style={styles.legendItem}>
             <View style={[styles.legendDot, { borderColor: driverRing }]} />
@@ -398,40 +399,24 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
           </View>
           {vehicle ? (
             <View style={[styles.legendItem, styles.legendItemGap]}>
-              <Icon name="truck" size={11} color={palette.navy} />
+              <LegendTruck colour={truckColour} scale={0.32} />
               <Text style={styles.legendText}>{vehicle.reg}</Text>
             </View>
           ) : null}
         </View>
       </View>
 
-      {/* Full-screen controls: satellite/road toggle and recentre, the map
-          furniture the web panel carries. */}
+      {/* Full-screen controls, laid out as the web panel's: recentre at the
+          top right, and the Map | Satellite switch at the bottom right. */}
+      {interactive ? (
+        <MapTypeToggle
+          value={mapType === 'standard' ? 'standard' : 'hybrid'}
+          onChange={setMapType}
+          style={styles.mapType}
+        />
+      ) : null}
       {interactive ? (
         <View style={[styles.controls, { top: s(12) + topInset }]}>
-          <Pressable
-            onPress={() =>
-              setMapType(t => (t === 'standard' ? 'hybrid' : 'standard'))
-            }
-            accessibilityRole="button"
-            accessibilityLabel={
-              mapType === 'standard'
-                ? 'Switch to satellite view'
-                : 'Switch to map view'
-            }
-            style={({ pressed }) => [
-              styles.ctrlBtn,
-              styles.ctrlGap,
-              mapType !== 'standard' && styles.ctrlBtnOn,
-              pressed && styles.ctrlPressed,
-            ]}
-          >
-            <Icon
-              name="layers"
-              size={18}
-              color={mapType === 'standard' ? palette.navy : palette.gold}
-            />
-          </Pressable>
           <Pressable
             onPress={recenter}
             accessibilityRole="button"
@@ -467,6 +452,37 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   );
 };
 
+/** The driver: their initials, ringed gold when online and navy on a trip. */
+const DriverMarker: React.FC<{
+  coordinate: GeoPoint;
+  name: string;
+  onTrip: boolean;
+  mapReady: boolean;
+}> = ({ coordinate, name, onTrip, mapReady }) => {
+  const ring = onTrip ? palette.navy : palette.gold;
+  const tracks = useMarkerSnapshot(mapReady, `${name}|${onTrip ? 't' : ''}`);
+  return (
+    <Marker
+      coordinate={coordinate}
+      anchor={{ x: 0.5, y: 0.5 }}
+      tracksViewChanges={tracks}
+      zIndex={25}
+      accessibilityLabel={`Driver ${name}`}
+    >
+      <View style={styles.markerCol}>
+        <View style={[styles.avatar, { borderColor: ring }]}>
+          <Text style={styles.avatarText}>{initialsOf(name)}</Text>
+        </View>
+        <View style={[styles.tag, { backgroundColor: ring }]}>
+          <Text style={[styles.tagText, { color: onTrip ? palette.white : palette.navy }]}>
+            {name}
+          </Text>
+        </View>
+      </View>
+    </Marker>
+  );
+};
+
 const styles = StyleSheet.create({
   wrap: { position: 'relative', overflow: 'hidden', borderRadius: radius.lg },
   fill: { flex: 1 },
@@ -484,17 +500,6 @@ const styles = StyleSheet.create({
   },
 
   markerCol: { alignItems: 'center' },
-  puck: {
-    width: s(34),
-    height: s(34),
-    backgroundColor: palette.white,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: s(2),
-    borderColor: palette.navy,
-    ...shadows.mapPuck,
-  },
   avatar: {
     width: s(34),
     height: s(34),
@@ -516,47 +521,6 @@ const styles = StyleSheet.create({
   },
   tagText: font(8, '800', { color: palette.white }),
 
-  // Trip endpoints — green pickup pin, red drop flag (every SMT map).
-  endMarker: {
-    width: s(30),
-    height: s(30),
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: s(2),
-    borderColor: palette.white,
-    ...shadows.mapMarker,
-  },
-  endPickup: { backgroundColor: palette.green },
-  endDrop: { backgroundColor: palette.red },
-
-  // Halt pins — the circle sits on the coordinate; the place tag hangs below,
-  // out of flow, so it never shoves the pin off the point.
-  haltWrap: { alignItems: 'center', justifyContent: 'center' },
-  haltMarker: {
-    width: s(28),
-    height: s(28),
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: s(2),
-    borderColor: palette.white,
-    ...shadows.mapMarker,
-  },
-  haltMarkerIdle: { backgroundColor: palette.gold },
-  haltMarkerLive: { backgroundColor: palette.red },
-  haltTag: {
-    position: 'absolute',
-    top: '100%',
-    marginTop: s(2),
-    maxWidth: s(150),
-    paddingVertical: s(1),
-    paddingHorizontal: s(5),
-    borderRadius: radius.sm,
-    ...shadows.subtle,
-  },
-  haltTagText: font(8, '800', { color: palette.white }),
-
   // Bottom-left, clear of the expand hint and the full-screen controls (top
   // right) and the full-screen close button (top left).
   legendStack: {
@@ -566,6 +530,9 @@ const styles = StyleSheet.create({
     bottom: s(8),
     alignItems: 'flex-start',
   },
+  // Full screen: clear of the Map | Satellite switch in the bottom-right.
+  legendStackBesidePill: { right: s(140) },
+  mapType: { position: 'absolute', right: s(10), bottom: s(8) },
   routeLegend: { marginBottom: s(6) },
   legend: {
     flexDirection: 'row',
@@ -591,7 +558,6 @@ const styles = StyleSheet.create({
     top: s(12),
     right: s(12),
   },
-  ctrlGap: { marginBottom: s(8) },
   ctrlBtn: {
     width: s(38),
     height: s(38),
@@ -601,7 +567,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...shadows.mapMarker,
   },
-  ctrlBtnOn: { backgroundColor: palette.navy },
   ctrlPressed: { opacity: 0.7 },
 
   expandHint: {

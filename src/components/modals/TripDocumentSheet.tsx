@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   SafeAreaProvider,
@@ -29,12 +29,13 @@ import {
 } from '@utils/documentUpload';
 import {
   DOC_NAME_MAX,
-  TRIP_DOC_KINDS,
-  TRIP_DOC_META,
+  TRIP_DOC_SET,
   changeMessage,
   documentChanges,
   documentNameError,
   suggestDocumentName,
+  type DocKindSet,
+  type DocumentChanges,
   type PaperTrail,
   type TripDocKind,
   type TripDocumentRow,
@@ -81,19 +82,58 @@ export const TRIP_DOC_LOOK: Record<
   OTHER: { icon: 'image', bg: palette.navyTint, color: palette.navy },
 };
 
+/**
+ * Where the sheet files a change. A trip's own routes unless the caller hands
+ * in others: Review Booking passes the booking's (`/bookings/:id/documents`),
+ * which the office may change at any stage, so one sheet manages either set
+ * of papers. `owner` only words it — "To booking SMB214", "Remove it from
+ * this booking" — and the rest say how the host talks about its papers, as
+ * the web panel's `DocScope` does: the types on offer and what a change goes
+ * on to affect. Left out, they are the trip's.
+ */
+export type DocumentRoutes = {
+  owner: 'trip' | 'booking';
+  /** The types on offer and their words. */
+  kinds?: DocKindSet;
+  /** Said under every change, in place of the trip's delivered/completed line. */
+  saveNote?: string | null;
+  /** Said on the Delete step, in place of the trip's line. */
+  deleteNote?: string | null;
+  attach: (body: {
+    name: string;
+    kind: TripDocKind;
+    fileUrl: string;
+    sizeBytes: number;
+  }) => Promise<unknown>;
+  update: (documentId: string, body: DocumentChanges) => Promise<unknown>;
+  remove: (documentId: string) => Promise<unknown>;
+};
+
+/** The trip's own document routes — what the sheet uses unless given others. */
+export const tripDocumentRoutes = (tripId: string): DocumentRoutes => ({
+  owner: 'trip',
+  attach: body => tripService.attachDocument(tripId, body),
+  update: (documentId, body) => tripService.updateDocument(tripId, documentId, body),
+  remove: documentId => tripService.removeDocument(tripId, documentId),
+});
+
 export type TripDocumentSheetTarget =
   /** `kind`: a section's own Add — the type starts chosen (it can be changed). */
   | { mode: 'add'; kind?: TripDocKind | null }
   /**
    * `step: 'delete'`: a tile's Delete — the sheet opens straight on the
    * confirmation, and "Keep it" closes it rather than showing the menu.
+   * `step: 'source'`: a delivery photo's Replace — straight to choosing the
+   * new photo; backing out of choosing closes it rather than showing the menu.
    */
-  | { mode: 'edit'; doc: TripDocumentRow; step?: 'actions' | 'delete' };
+  | { mode: 'edit'; doc: TripDocumentRow; step?: 'actions' | 'delete' | 'source' };
 
 export type TripDocumentSheetProps = {
   target: TripDocumentSheetTarget;
   /** The trip's own id — the routes are keyed on it. */
   tripId: string;
+  /** Files changes somewhere else — the booking's papers on Review Booking. */
+  routes?: DocumentRoutes;
   reference?: string;
   /** Whether changes land on the timeline (delivered / completed). */
   trail: PaperTrail;
@@ -153,15 +193,20 @@ const ActionRow: React.FC<{
   </Pressable>
 );
 
-/** "Recorded on the trip timeline" — said wherever a change is about to be made. */
-const TrailNote: React.FC<{ trail: PaperTrail }> = ({ trail }) =>
-  trail ? (
+/**
+ * "Recorded on the trip timeline" — said wherever a change is about to be
+ * made. A host with words of its own (the booking's papers) says those.
+ */
+const TrailNote: React.FC<{ trail: PaperTrail; note?: string | null }> = ({ trail, note }) =>
+  note || trail ? (
     <View style={styles.trail}>
       <Icon name="history" size={12} color={palette.goldText} />
       <Text style={styles.trailText}>
-        {trail === 'completed'
-          ? 'This trip is completed — the change is recorded on the trip timeline with your name.'
-          : 'The load is delivered — the change is recorded on the trip timeline with your name.'}
+        {note
+          ? note
+          : trail === 'completed'
+            ? 'This trip is completed — the change is recorded on the trip timeline with your name.'
+            : 'The load is delivered — the change is recorded on the trip timeline with your name.'}
       </Text>
     </View>
   ) : null;
@@ -171,6 +216,7 @@ const TrailNote: React.FC<{ trail: PaperTrail }> = ({ trail }) =>
 const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
   target,
   tripId,
+  routes,
   reference,
   trail,
   takenNames,
@@ -179,6 +225,11 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
   onDone,
 }) => {
   const doc = target.mode === 'edit' ? target.doc : null;
+  const files = useMemo(() => routes ?? tripDocumentRoutes(tripId), [routes, tripId]);
+  const owner = files.owner;
+  /** The host's types and words — the trip's unless it files others. */
+  const kindSet = files.kinds ?? TRIP_DOC_SET;
+  const kindWords = kindSet.meta;
   /** Where this opening started — backing out of it closes the sheet. */
   const entry: Step = target.mode === 'edit' ? target.step ?? 'actions' : 'source';
 
@@ -260,7 +311,8 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
       dropFile();
       setName(doc.name);
       setKind(doc.kind);
-      goTo('actions');
+      // Back to where this opening started — the menu, or choosing the file.
+      goTo(entry);
       return;
     }
     if (step === 'details') {
@@ -303,7 +355,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
         setSource(from);
         if (!doc && !nameTyped) {
           setName(
-            suggestDocumentName(kind ?? 'OTHER', reference, check.file.fileName, takenNames),
+            suggestDocumentName(kind ?? 'OTHER', reference, check.file.fileName, takenNames, kindWords),
           );
         }
         setStep(doc ? 'replace' : 'details');
@@ -328,7 +380,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
         }
       }
     },
-    [picking, fromCamera, fromGallery, pickDocument, doc, nameTyped, kind, reference, takenNames],
+    [picking, fromCamera, fromGallery, pickDocument, doc, nameTyped, kind, reference, takenNames, kindWords],
   );
 
   /** Picking the type re-suggests the name, until the office types their own. */
@@ -337,10 +389,10 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
       setKind(next);
       setKindError(null);
       if (!doc && !nameTyped && file) {
-        setName(suggestDocumentName(next, reference, file.fileName, takenNames));
+        setName(suggestDocumentName(next, reference, file.fileName, takenNames, kindWords));
       }
     },
-    [doc, nameTyped, file, reference, takenNames],
+    [doc, nameTyped, file, reference, takenNames, kindWords],
   );
 
   const typeName = useCallback((text: string) => {
@@ -412,15 +464,15 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     run(async () => {
       const up = await uploadPicked(file);
       setPhase('saving');
-      await tripService.attachDocument(tripId, {
+      await files.attach({
         name: finalName,
         kind,
         fileUrl: up.url,
         sizeBytes: up.size,
       });
-      return changeMessage('added', { name: finalName, kind }, trail);
+      return changeMessage('added', { name: finalName, kind }, trail, kindWords);
     });
-  }, [file, kind, name, run, uploadPicked, tripId, trail]);
+  }, [file, kind, name, run, uploadPicked, files, trail, kindWords]);
 
   const submitReplace = useCallback(() => {
     if (!doc || !file) {
@@ -429,13 +481,13 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     run(async () => {
       const up = await uploadPicked(file);
       setPhase('saving');
-      await tripService.updateDocument(tripId, doc.id, {
+      await files.update(doc.id, {
         fileUrl: up.url,
         sizeBytes: up.size,
       });
-      return changeMessage('replaced', doc, trail);
+      return changeMessage('replaced', doc, trail, kindWords);
     });
-  }, [doc, file, run, uploadPicked, tripId, trail]);
+  }, [doc, file, run, uploadPicked, files, trail, kindWords]);
 
   const submitRename = useCallback(() => {
     if (!doc) {
@@ -453,10 +505,10 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     }
     run(async () => {
       setPhase('saving');
-      await tripService.updateDocument(tripId, doc.id, changes);
-      return changeMessage('renamed', { ...doc, name: name.trim() }, trail);
+      await files.update(doc.id, changes);
+      return changeMessage('renamed', { ...doc, name: name.trim() }, trail, kindWords);
     });
-  }, [doc, name, run, tripId, trail]);
+  }, [doc, name, run, files, trail, kindWords]);
 
   const submitKind = useCallback(() => {
     if (!doc || !kind) {
@@ -464,15 +516,15 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     }
     const changes = documentChanges(doc, { kind });
     if (!changes) {
-      setKindError(`It is already filed as ${TRIP_DOC_META[kind].label}.`);
+      setKindError(`It is already filed as ${kindWords[kind].label}.`);
       return;
     }
     run(async () => {
       setPhase('saving');
-      await tripService.updateDocument(tripId, doc.id, changes);
-      return changeMessage('retyped', { ...doc, kind }, trail);
+      await files.update(doc.id, changes);
+      return changeMessage('retyped', { ...doc, kind }, trail, kindWords);
     });
-  }, [doc, kind, run, tripId, trail]);
+  }, [doc, kind, run, files, trail, kindWords]);
 
   const submitDelete = useCallback(() => {
     if (!doc) {
@@ -480,19 +532,19 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     }
     run(async () => {
       setPhase('deleting');
-      await tripService.removeDocument(tripId, doc.id);
-      return changeMessage('deleted', doc, trail);
+      await files.remove(doc.id);
+      return changeMessage('deleted', doc, trail, kindWords);
     });
-  }, [doc, run, tripId, trail]);
+  }, [doc, run, files, trail, kindWords]);
 
   /* ------------------------------------------------------------ drawing */
 
   const docLook = TRIP_DOC_LOOK[doc?.kind ?? kind ?? 'OTHER'];
-  const docLabel = doc ? TRIP_DOC_META[doc.kind].label : '';
+  const docLabel = doc ? kindWords[doc.kind].label : '';
   const heads: Record<Step, { icon: IconName; title: string; sub: string }> = {
     actions: {
       icon: docLook.icon,
-      title: doc ? TRIP_DOC_META[doc.kind].short : '',
+      title: doc ? kindWords[doc.kind].short : '',
       sub: doc?.name ?? '',
     },
     source: doc
@@ -500,12 +552,12 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
       : {
           icon: 'file-plus',
           title: 'Add a document',
-          sub: reference ? `To trip ${reference}` : 'To this trip',
+          sub: reference ? `To ${owner} ${reference}` : `To this ${owner}`,
         },
     details: {
       icon: 'file-plus',
       title: 'Add a document',
-      sub: reference ? `To trip ${reference}` : 'To this trip',
+      sub: reference ? `To ${owner} ${reference}` : `To this ${owner}`,
     },
     replace: { icon: 'refresh-cw', title: 'Replace file', sub: doc?.name ?? '' },
     rename: { icon: 'pencil', title: 'Rename', sub: docLabel },
@@ -585,11 +637,11 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
         <ActionRow
           icon="trash-2"
           label="Delete"
-          hint="Remove it from this trip"
+          hint={`Remove it from this ${owner}`}
           danger
           onPress={() => goTo('delete')}
         />
-        <TrailNote trail={trail} />
+        <TrailNote trail={trail} note={files.saveNote} />
       </>
     );
     actions = (
@@ -644,9 +696,9 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     );
     actions = (
       <Button
-        label={doc ? 'Back' : 'Cancel'}
+        label={doc && entry !== 'source' ? 'Back' : 'Cancel'}
         variant="outline"
-        icon={doc ? 'chevron-left' : undefined}
+        icon={doc && entry !== 'source' ? 'chevron-left' : undefined}
         iconSize={14}
         flex={1}
         padding={10}
@@ -673,7 +725,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
 
         <Text style={styles.section}>WHAT IS IT?</Text>
         <View style={styles.chips}>
-          {TRIP_DOC_KINDS.map(option => {
+          {kindSet.order.map(option => {
             const on = option === kind;
             return (
               <Pressable
@@ -682,7 +734,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
                 disabled={busy}
                 accessibilityRole="radio"
                 accessibilityState={{ selected: on, disabled: busy }}
-                accessibilityLabel={TRIP_DOC_META[option].label}
+                accessibilityLabel={kindWords[option].label}
                 style={({ pressed }) => [
                   styles.chip,
                   on ? styles.chipOn : null,
@@ -695,7 +747,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
                   color={on ? palette.white : palette.navy}
                 />
                 <Text style={on ? styles.chipTextOn : styles.chipText}>
-                  {TRIP_DOC_META[option].label}
+                  {kindWords[option].label}
                 </Text>
               </Pressable>
             );
@@ -714,7 +766,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
           error={nameError ?? undefined}
           accessibilityLabel="Document name"
         />
-        <TrailNote trail={trail} />
+        <TrailNote trail={trail} note={files.saveNote} />
         {failureBox}
         {progressBlock}
       </>
@@ -764,7 +816,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
         <Text style={styles.body}>
           {`This file replaces the one on “${doc.name}”. The name and type (${docLabel}) stay the same.`}
         </Text>
-        <TrailNote trail={trail} />
+        <TrailNote trail={trail} note={files.saveNote} />
         {failureBox}
         {progressBlock}
       </>
@@ -813,7 +865,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
           returnKeyType="done"
           onSubmitEditing={submitRename}
         />
-        <TrailNote trail={trail} />
+        <TrailNote trail={trail} note={files.saveNote} />
         {failureBox}
         {progressBlock}
       </>
@@ -848,9 +900,10 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
   } else if (step === 'kind' && doc) {
     body = (
       <>
-        {TRIP_DOC_KINDS.map((option, index) => {
+        {kindSet.order.map((option, index) => {
           const on = option === kind;
           const look = TRIP_DOC_LOOK[option];
+          const hint = option === doc.kind ? 'Filed as this now' : kindWords[option].hint;
           return (
             <Pressable
               key={option}
@@ -858,7 +911,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
               disabled={busy}
               accessibilityRole="radio"
               accessibilityState={{ selected: on, disabled: busy }}
-              accessibilityLabel={TRIP_DOC_META[option].label}
+              accessibilityLabel={kindWords[option].label}
               style={({ pressed }) => [
                 styles.radio,
                 index > 0 ? styles.radioDivided : null,
@@ -874,10 +927,12 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
                 borderRadius={radius.md}
               />
               <View style={styles.radioBody}>
-                <Text style={styles.radioLabel}>{TRIP_DOC_META[option].label}</Text>
-                <Text style={styles.radioHint} numberOfLines={1}>
-                  {option === doc.kind ? 'Filed as this now' : TRIP_DOC_META[option].hint}
-                </Text>
+                <Text style={styles.radioLabel}>{kindWords[option].label}</Text>
+                {hint ? (
+                  <Text style={styles.radioHint} numberOfLines={1}>
+                    {hint}
+                  </Text>
+                ) : null}
               </View>
               <View style={[styles.radioDot, on ? styles.radioDotOn : null]}>
                 {on ? (
@@ -888,7 +943,7 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
           );
         })}
         {kindError ? <Text style={styles.fieldError}>{kindError}</Text> : null}
-        <TrailNote trail={trail} />
+        <TrailNote trail={trail} note={files.saveNote} />
         {failureBox}
         {progressBlock}
       </>
@@ -926,10 +981,10 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
         <View style={styles.warn}>
           <Icon name="alert-triangle" size={14} color={palette.redDark} />
           <Text style={styles.warnText}>
-            {`${docLabel} “${doc.name}” will be removed from this trip. This can’t be undone — to correct a wrong file, Replace it instead.`}
+            {`${docLabel} “${doc.name}” will be removed from this ${owner}. This can’t be undone — to correct a wrong file, Replace it instead.`}
           </Text>
         </View>
-        <TrailNote trail={trail} />
+        <TrailNote trail={trail} note={files.deleteNote} />
         {failureBox}
         {progressBlock}
       </>

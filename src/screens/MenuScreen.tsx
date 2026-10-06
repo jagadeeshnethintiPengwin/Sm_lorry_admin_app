@@ -84,6 +84,16 @@ export const MenuScreen: React.FC = () => {
       go: () => navigation.navigate('Tabs', { screen: 'Vehicles' }),
     },
     {
+      // Live Tracking — the web sidebar's entry and its three views.
+      id: 'live-tracking',
+      title: 'Live Tracking',
+      meta: 'Trips on the road · GPS units · replay',
+      icon: 'map-pin',
+      bg: palette.redTint,
+      color: palette.red,
+      go: () => navigation.navigate('LiveFleetMap'),
+    },
+    {
       id: 'drivers',
       title: 'Drivers',
       meta: d ? `${d.totalDrivers} drivers · ${d.drivers.online} online` : 'View the roster',
@@ -187,6 +197,17 @@ export const MenuScreen: React.FC = () => {
       color: palette.gold,
       go: () => navigation.navigate('Staff'),
     },
+    {
+      // The web sidebar's entry after Admins: the codes texted to customers,
+      // drivers and admins, for reading one to a caller whose text never came.
+      id: 'sign-in-codes',
+      title: 'Sign-in codes',
+      meta: 'Read a caller their live code',
+      icon: 'key-round',
+      bg: palette.navyTint,
+      color: palette.navy,
+      go: () => navigation.navigate('SignInCodes'),
+    },
     /*
      * The web panel's Settings, as far as a phone should take them: the
      * idle-halt threshold, two-step sign-in and the review number, the
@@ -222,7 +243,8 @@ export const MenuScreen: React.FC = () => {
     },
     {
       id: 'sms-log',
-      title: 'Sign-in codes',
+      // Not "Sign-in codes" — that is the row after Admins & access.
+      title: 'SMS delivery log',
       meta: 'Recent OTPs and delivery failures',
       icon: 'message-square-text',
       bg: palette.navyTint,

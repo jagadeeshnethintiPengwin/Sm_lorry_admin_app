@@ -43,6 +43,7 @@ import {
   withIstDate,
   withIstTime,
 } from './replayWindows';
+import { matchPlates } from './plateSearch';
 import { SearchField } from './ui';
 
 /**
@@ -61,8 +62,9 @@ const IST_ZONE = 'Asia/Kolkata';
  * measures its own safe area — seeded from the app's, so the first frame
  * already clears the home indicator. Driven by the core Animated API:
  * reanimated's entering/exiting presets do not play on the New Architecture.
+ * Exported for the Fleet screen's Sort sheet, so both rise the same way.
  */
-const SheetModal: React.FC<{
+export const SheetModal: React.FC<{
   title: string;
   subtitle: string;
   icon: IconName;
@@ -411,27 +413,36 @@ const PickChip: React.FC<{
 /* ================================================================ lorry */
 
 /**
- * Replay one lorry alone, or all of them. A week of the whole fleet is a lot
- * of line; one lorry's week is quick to load and easy to follow.
+ * Replay one lorry alone, or all of them — searched, not scrolled for. A
+ * fleet of eighty-odd plates is a long scroll for the one lorry the office
+ * has in mind; here they type any part of it (the last four digits are
+ * usually enough — spaces, dashes and case ignored, plates that start with it
+ * first) and tap. Each lorry says how far it went in the window, when known.
+ * The web panel's `PlatePicker`.
  */
 export const ReplayLorrySheet: React.FC<{
   plates: readonly string[];
   selected: string | null;
+  /** A word beside a plate — its distance in this window, when it has readings. */
+  noteFor?: (plate: string) => string | null;
   onClose: () => void;
   onPick: (plate: string | null) => void;
-}> = memo(({ plates, selected, onClose, onPick }) => {
+}> = memo(({ plates, selected, noteFor, onClose, onPick }) => {
   const [query, setQuery] = useState('');
-  const wanted = query.trim().toUpperCase().replace(/[\s-]/g, '');
-  const shown = wanted ? plates.filter(p => p.toUpperCase().includes(wanted)) : plates;
+  // "All lorries" leads while nothing is typed; a search lists only plates.
+  const typed = query.trim().length > 0;
+  const shown = useMemo(() => (typed ? matchPlates(plates, query) : plates), [plates, query, typed]);
 
   const option = (plate: string | null) => {
     const on = plate === selected;
+    const note = plate && noteFor ? noteFor(plate) : null;
     return (
       <Pressable
         key={plate ?? '*'}
         onPress={() => onPick(plate)}
         accessibilityRole="button"
         accessibilityState={{ selected: on }}
+        accessibilityLabel={plate ? `${plate}${note ? `, ${note}` : ''}` : 'All lorries'}
         style={({ pressed }) => [
           styles.option,
           on ? styles.optionOn : null,
@@ -442,6 +453,7 @@ export const ReplayLorrySheet: React.FC<{
         <Text style={[styles.optionText, plate ? styles.optionPlate : null]} numberOfLines={1}>
           {plate ?? 'All lorries'}
         </Text>
+        {note ? <Text style={styles.optionNote}>{note}</Text> : null}
         {on ? <Icon name="check" size={15} color={palette.gold} /> : null}
       </Pressable>
     );
@@ -454,27 +466,30 @@ export const ReplayLorrySheet: React.FC<{
       icon="truck"
       onClose={onClose}
     >
-      {plates.length > 8 ? (
-        <View style={styles.search}>
-          <SearchField
-            value={query}
-            onChange={setQuery}
-            placeholder="Search a plate"
-            accessibilityLabel="Search lorries"
-          />
-        </View>
-      ) : null}
+      <View style={styles.search}>
+        <SearchField
+          value={query}
+          onChange={setQuery}
+          placeholder="Search registration — e.g. 6165"
+          accessibilityLabel="Search lorries"
+        />
+      </View>
       <ScrollView
         bounces={false}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {wanted ? null : option(null)}
+        {typed ? null : option(null)}
         {shown.map(plate => option(plate))}
         {shown.length === 0 ? (
           <Text style={styles.noMatch}>No lorry matches “{query.trim()}”.</Text>
         ) : null}
       </ScrollView>
+      <Text style={styles.listFoot}>
+        {typed
+          ? `${shown.length} of ${plates.length} ${plates.length === 1 ? 'lorry' : 'lorries'}`
+          : `${plates.length} ${plates.length === 1 ? 'lorry' : 'lorries'}`}
+      </Text>
     </SheetModal>
   );
 });
@@ -580,6 +595,12 @@ const styles = StyleSheet.create({
   optionOn: { borderColor: palette.gold, backgroundColor: palette.goldTint },
   optionText: { ...font(12, '700', { color: palette.navy }), flex: 1, marginLeft: s(10) },
   optionPlate: { letterSpacing: 0.5 },
+  optionNote: { ...font(9.5, '600', { color: palette.slate500 }), marginRight: s(8) },
+  listFoot: {
+    ...font(9, '600', { color: palette.slate400 }),
+    textAlign: 'center',
+    paddingTop: s(8),
+  },
   noMatch: {
     ...font(10.5, '600', { color: palette.slate500 }),
     textAlign: 'center',

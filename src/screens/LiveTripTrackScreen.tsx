@@ -50,9 +50,11 @@ import {
   clockTime,
   describeAge,
   fixAgeSeconds,
+  mapTone,
   pillOf,
   toneOf,
 } from '@utils/liveFleet';
+import { stopLabel, stopNumbers } from '@utils/mapGraphics';
 import {
   arrivalLabel,
   distanceOf,
@@ -269,7 +271,9 @@ export const LiveTripTrackScreen: React.FC = () => {
   const tone = toneOf({ ...asBoardRow, deliveredAt });
   const pill = LIVE_STATUSES.has(status) || deliveredAt
     ? pillOf({ ...asBoardRow, deliveredAt }, tone)
-    : { label: (status || '—').replace(/_/g, ' '), kind: 'parked' as const };
+    : // A trip past running (completed, cancelled…) is a fact, not a stop:
+      // the neutral outlined pill, not parked red.
+      { label: (status || '—').replace(/_/g, ' '), kind: 'off_trip' as const };
   const liveState: LiveState = deliveredAt
     ? 'delivered'
     : !record && trip.loading
@@ -326,13 +330,14 @@ export const LiveTripTrackScreen: React.FC = () => {
               id: 'lorry',
               registration,
               position: current,
-              tone,
+              // The truck shows what the lorry is doing; "delivered" is the pill's.
+              tone: mapTone(tone, boardRow?.motion),
               heading: boardRow?.heading ?? null,
               source: source ?? null,
             },
           ]
         : [],
-    [current, registration, tone, boardRow?.heading, source],
+    [current, registration, tone, boardRow?.motion, boardRow?.heading, source],
   );
   const lines = useMemo(
     () => (road ? [{ id: 'road', coordinates: road, color: palette.gold, casing: true }] : []),
@@ -346,18 +351,15 @@ export const LiveTripTrackScreen: React.FC = () => {
     if (drop) {
       list.push({ id: 'drop', position: drop, kind: 'drop' });
     }
-    halts.forEach(halt => {
-      // The place (its reason leading, when logged), else the minutes stopped.
-      const label = halt.place
-        ? halt.reason
-          ? `${halt.reason} · ${halt.place}`
-          : halt.place
-        : `${halt.minutes} min${halt.ongoing ? ' · now' : ''}`;
+    // Numbered as the halt list below numbers them; a tap spells out the place.
+    const numbers = stopNumbers(halts, halt => halt.startedAt);
+    halts.forEach((halt, index) => {
       list.push({
         id: `halt:${halt.startedAt}`,
         position: { latitude: halt.lat, longitude: halt.lng },
         kind: halt.ongoing ? 'stopLive' : 'stop',
-        label,
+        number: numbers[index],
+        label: stopLabel(halt),
       });
     });
     // The driver rides in the cab, so their avatar sits beside the lorry.
@@ -681,6 +683,17 @@ export const LiveTripTrackScreen: React.FC = () => {
                   label="Replay the whole trip"
                   variant="navy"
                   onPress={openReplay}
+                />
+                <CardAction
+                  icon="history"
+                  label="Route history"
+                  onPress={() =>
+                    navigation.navigate('RouteHistory', {
+                      tripId: String(record?.id ?? tripId),
+                      reference: reference !== '—' ? reference : undefined,
+                    })
+                  }
+                  style={styles.actionSpacer}
                 />
               </View>
             ) : null}

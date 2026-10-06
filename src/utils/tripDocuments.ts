@@ -29,7 +29,7 @@ export const TRIP_DOC_KINDS = [
 
 export type TripDocKind = (typeof TRIP_DOC_KINDS)[number];
 
-type KindMeta = {
+export type KindMeta = {
   /** The name used in pickers and messages. */
   label: string;
   /** A shorter form for a list row's heading. */
@@ -53,6 +53,36 @@ export const TRIP_DOC_META: Record<TripDocKind, KindMeta> = {
     label: 'Pickup / loading photo',
     short: 'Loading photo',
     hint: 'Photo at pickup or of the load',
+  },
+};
+
+/**
+ * The kinds a host files papers under — their order in the pickers and their
+ * words. The trip's, unless the host files others (the booking's own papers).
+ */
+export type DocKindSet = {
+  order: readonly TripDocKind[];
+  meta: Record<TripDocKind, KindMeta>;
+};
+
+export const TRIP_DOC_SET: DocKindSet = { order: TRIP_DOC_KINDS, meta: TRIP_DOC_META };
+
+/**
+ * The types a booking's own paper can be — the web panel's `BOOKING_DOC_KINDS`.
+ * The trip's list words `OTHER` as "pickup / loading photo" because that is
+ * what the driver files under it; on a booking it is simply anything else the
+ * customer sent, and `POD` is the proof of delivery, not a photo of it.
+ */
+export const BOOKING_DOC_SET: DocKindSet = {
+  order: ['EWAY', 'INVOICE', 'WAYBILL', 'LR', 'CHALLAN', 'POD', 'OTHER'],
+  meta: {
+    EWAY: { label: 'E-way bill', short: 'E-way bill', hint: '' },
+    INVOICE: { label: 'Invoice', short: 'Invoice', hint: '' },
+    WAYBILL: { label: 'Waybill', short: 'Waybill', hint: '' },
+    LR: { label: 'LR', short: 'LR', hint: 'The lorry receipt.' },
+    CHALLAN: { label: 'Challan', short: 'Challan', hint: '' },
+    POD: { label: 'Proof of delivery', short: 'Proof of delivery', hint: '' },
+    OTHER: { label: 'Other', short: 'Other', hint: 'Any other paper or photo for this booking.' },
   },
 };
 
@@ -172,13 +202,15 @@ export function suggestDocumentName(
   reference: string | null | undefined,
   fileName: string | null | undefined,
   takenNames: readonly string[] = [],
+  /** The host's words for the kinds — the trip's unless it files others. */
+  meta: Record<TripDocKind, KindMeta> = TRIP_DOC_META,
 ): string {
   const file = String(fileName ?? '').trim();
   if (file && !MEANINGLESS_NAME.test(file)) {
     return file.slice(0, DOC_NAME_MAX);
   }
   const ref = String(reference ?? '').trim();
-  const base = `${TRIP_DOC_META[kind].label}${ref ? ` · ${ref}` : ''}`;
+  const base = `${meta[kind].label}${ref ? ` · ${ref}` : ''}`;
   const taken = new Set(takenNames.map(name => name.trim().toLowerCase()));
   if (!taken.has(base.toLowerCase())) {
     return base;
@@ -285,8 +317,10 @@ export function changeMessage(
   action: DocumentAction,
   doc: { name: string; kind: TripDocKind },
   trail: PaperTrail,
+  /** The host's words for the kinds — the trip's unless it files others. */
+  meta: Record<TripDocKind, KindMeta> = TRIP_DOC_META,
 ): string {
-  const label = TRIP_DOC_META[doc.kind].label;
+  const label = meta[doc.kind].label;
   const said: Record<DocumentAction, string> = {
     added: `${label} added.`,
     replaced: `File replaced on “${doc.name}”.`,
@@ -295,6 +329,55 @@ export function changeMessage(
     deleted: `${label} “${doc.name}” deleted.`,
   };
   return trail ? `${said[action]} Recorded on the trip timeline.` : said[action];
+}
+
+/* ------------------------------------------------- the booking's own papers */
+
+/** The trip a booking became, as its documents section points at it. */
+export type BookingDocsTrip = { id: string; reference: string; documentCount: number };
+
+/** `booking.trip` read for the documents section — its id, reference and papers filed. */
+export function bookingDocsTripOf(trip: unknown): BookingDocsTrip | null {
+  if (!trip || typeof trip !== 'object') {
+    return null;
+  }
+  const t = trip as Record<string, unknown>;
+  const id = String(t.id ?? '').trim();
+  if (!id) {
+    return null;
+  }
+  return {
+    id,
+    reference: String(t.reference ?? '').trim() || id,
+    documentCount: Array.isArray(t.documents) ? t.documents.length : 0,
+  };
+}
+
+/**
+ * Said with every change to a booking's papers once it has a trip — the API
+ * notes each one on that trip's timeline. The web panel's words.
+ */
+export function bookingPaperNote(tripReference: string | null | undefined): string | null {
+  return tripReference
+    ? `This booking is on trip #${tripReference} — the change is noted on the trip’s timeline with your name.`
+    : null;
+}
+
+/** What deleting a booking's paper does, in the web panel's words. */
+export function bookingDeleteNote(tripReference: string | null | undefined): string {
+  return (
+    'It is taken off this booking for good.' +
+    (tripReference
+      ? ` The removal is noted on trip #${tripReference}’s timeline with your name.`
+      : '')
+  );
+}
+
+/** The line under the booking's papers that points at the driver's, on the trip. */
+export function driverPapersLine(trip: BookingDocsTrip): string {
+  return `The driver’s papers — LR, proof of delivery, pickup photos${
+    trip.documentCount ? ` (${trip.documentCount} filed)` : ''
+  } — are on`;
 }
 
 /* ---------------------------------------------------------------- tiles */

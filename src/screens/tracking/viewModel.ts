@@ -5,6 +5,7 @@ import type {
   FleetMapHandle,
   FleetVehicle,
   MapLine,
+  MapPath,
   MapPin,
 } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
@@ -12,6 +13,7 @@ import type { RootStackParamList } from '@navigation/types';
 import type { RouteSplit } from '@utils/routeSplit';
 
 import type { SheetSnap } from './BottomSheet';
+import type { LegendEntry } from './legend';
 import type { LiveState } from './TopBar';
 
 /**
@@ -35,10 +37,27 @@ export type TrackingViewModel = {
   live: LiveState;
 
   markers: FleetVehicle[];
+  /** Planned roads — a picked trip's directions line when it has no stored road. */
   lines: MapLine[];
+  /** Recorded paths — a unit's day, the replay's trails. */
+  paths?: MapPath[];
   /** A trip's planned road in two colours — the picked trip's, if any. */
   route?: RouteSplit | null;
+  /** That road stepped back — faded under a route history drawn over it. */
+  routeMuted?: boolean;
   pins: MapPin[];
+  /** A stop or halt pin tapped — the view opens its card. Absent: a tap names the pin. */
+  onPinPress?: (pin: MapPin) => void;
+  /** The pin whose card is open — ringed on the map. */
+  highlightedPinId?: string | null;
+  /**
+   * A stop picked (pin, list or strip): the screen keeps it in the middle of
+   * the map left above its card, re-aimed once the card has been measured.
+   * A new `key` per pick, so picking the same stop again flies back to it.
+   */
+  focusStop?: { key: string; position: LatLng } | null;
+  /** The key to what this view has drawn; the view's fixed legend when absent. */
+  legend?: LegendEntry[];
   /** Re-frames the map when it changes; null leaves the camera alone. */
   fitKey: string | null;
   fitCoordinates?: LatLng[];

@@ -159,6 +159,7 @@ const QUICK_ACTIONS: QuickAction[] = [
     icon: 'map-pin',
     bg: palette.navyTint,
     color: palette.navy,
+    // Live Tracking — the web dashboard's "Open Live Map".
     route: 'LiveFleetMap',
   },
 ];
@@ -468,6 +469,15 @@ export const DashboardScreen: React.FC = () => {
         case 'PodViewer':
           navigation.navigate('PodViewer', target.params);
           break;
+        case 'VehicleRequestDetails':
+          navigation.navigate('VehicleRequestDetails', target.params);
+          break;
+        case 'Trips':
+          navigation.navigate('Trips');
+          break;
+        case 'Staff':
+          navigation.navigate('Staff');
+          break;
         default:
           /* Nothing this app can show — the feed is the next best place. */
           navigation.navigate('Notifications');
@@ -731,7 +741,7 @@ export const DashboardScreen: React.FC = () => {
             <Pressable
               onPress={() => navigation.navigate('LiveFleetMap')}
               accessibilityRole="button"
-              accessibilityLabel={`${silent} on a trip and not reporting a position. Open the live map`}
+              accessibilityLabel={`${silent} on a trip and not reporting a position. Open live tracking`}
               style={({ pressed }) => [styles.silent, pressed && styles.pressed]}
             >
               <Icon name="wifi-off" size={11} color={palette.red} />

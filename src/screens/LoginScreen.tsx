@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   BackHandler,
   Image,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -268,6 +269,17 @@ export const LoginScreen: React.FC = () => {
   /* The code went to the office security phone, not to this admin. */
   const onSecurityPhone = challenge?.sentTo === 'security-phone';
 
+  /*
+   * The code itself, when the API handed it back — only one running on a
+   * developer's machine does (and then sends no SMS); the live API never
+   * does. Taken only as six digits, as the web panel takes it: anything else
+   * is not a code to show or to send.
+   */
+  const localCode =
+    typeof challenge?.devCode === 'string' && /^\d{6}$/.test(challenge.devCode)
+      ? challenge.devCode
+      : null;
+
   return (
     <Screen backgroundColor={palette.navy}>
       <LinearGradient
@@ -321,7 +333,11 @@ export const LoginScreen: React.FC = () => {
               number and whoever holds it passes it on — so "Check your phone"
               would send them to wait for a text that is never coming to them.
             */
-            onSecurityPhone ? (
+            localCode ? (
+              <Text style={styles.title}>
+                Your sign-in <Text style={styles.titleGold}>code</Text>
+              </Text>
+            ) : onSecurityPhone ? (
               <Text style={styles.title}>
                 Get the code from the{' '}
                 <Text style={styles.titleGold}>office phone</Text>
@@ -344,7 +360,13 @@ export const LoginScreen: React.FC = () => {
         {challenge ? (
           /* Second step — the code the server just sent */
           <View style={styles.card}>
-            {onSecurityPhone ? (
+            {localCode ? (
+              <Text style={styles.lead}>
+                This app is running against a local API, so no SMS was sent — the
+                code is shown here instead. The live app always texts the office
+                phone.
+              </Text>
+            ) : onSecurityPhone ? (
               <Text style={styles.lead}>
                 We sent a 6-digit code by SMS to the office security phone{' '}
                 <Text style={styles.leadStrong}>{challenge.destination}</Text>.
@@ -360,11 +382,28 @@ export const LoginScreen: React.FC = () => {
             )}
 
             {/*
-              Only a development API with no mailer hands the code back;
-              production never does, and a release build would not show it.
+              A local test code — shown in its own box with one tap to use it,
+              as on the web panel. Whatever the build, a code here means "local".
             */}
-            {__DEV__ && challenge.devCode ? (
-              <Text style={styles.devCode}>Dev code: {challenge.devCode}</Text>
+            {localCode ? (
+              <View style={styles.localBox}>
+                <View style={styles.localBody}>
+                  <Text style={styles.localLabel}>LOCAL TEST CODE</Text>
+                  <Text style={styles.localCode}>{localCode}</Text>
+                </View>
+                <Pressable
+                  onPress={() => changeCode(localCode.split(''))}
+                  disabled={verifying}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use this code, ${localCode}`}
+                  style={({ pressed }) => [
+                    styles.localUse,
+                    (pressed || verifying) && styles.localUseDim,
+                  ]}
+                >
+                  <Text style={styles.localUseText}>Use this code</Text>
+                </Pressable>
+              </View>
             ) : null}
 
             <OtpInput
@@ -580,12 +619,33 @@ const styles = StyleSheet.create({
     marginBottom: s(12),
   },
   leadStrong: font(10, '800', { color: palette.navy }),
-  devCode: {
-    ...font(9, '800', { color: palette.goldText, letterSpacing: 0.5 }),
-    textAlign: 'center',
-    marginTop: s(-6),
-    marginBottom: s(10),
+  /* The local test code's box — the web panel's amber card. */
+  localBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: s(12),
+    paddingVertical: s(10),
+    paddingHorizontal: s(12),
+    backgroundColor: palette.goldTint,
+    borderWidth: 1,
+    borderColor: palette.goldSoft,
+    borderRadius: radius.lg,
   },
+  localBody: { flex: 1, minWidth: 0 },
+  localLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.8 }),
+  localCode: {
+    ...font(20, '800', { color: palette.navy, letterSpacing: 5 }),
+    marginTop: s(2),
+  },
+  localUse: {
+    marginLeft: s(10),
+    paddingVertical: s(8),
+    paddingHorizontal: s(12),
+    borderRadius: radius.md,
+    backgroundColor: palette.gold,
+  },
+  localUseDim: { opacity: 0.6 },
+  localUseText: font(10.5, '800', { color: palette.navy }),
   stepLinks: {
     flexDirection: 'row',
     justifyContent: 'space-between',

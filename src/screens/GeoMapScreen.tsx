@@ -13,7 +13,7 @@ import type { RootStackParamList } from '@navigation/types';
  *
  * A real Google map with everything the platform gives: pinch-zoom, pan, a
  * rotate/tilt gesture, a satellite/road toggle and a recentre button — the same
- * two markers (the driver's ringed avatar, the lorry's truck puck) the web
+ * two markers (the driver's ringed avatar, the lorry's top-down truck) the web
  * panel shows, now big enough to actually read the streets under them.
  */
 export const GeoMapScreen: React.FC = () => {

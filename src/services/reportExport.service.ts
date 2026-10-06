@@ -2,7 +2,7 @@ import Share from 'react-native-share';
 import * as XLSX from 'xlsx';
 
 import { reportService } from './report.service';
-import { REPORT_DEFS } from '@screens/reportDefs';
+import { VISIBLE_REPORT_DEFS } from '@screens/reportDefs';
 import { sheetNames } from '@utils/exportAll';
 
 const XLSX_MIME =
@@ -22,7 +22,7 @@ const XLSX_MIME =
  */
 export async function exportAllReports(): Promise<void> {
   const tables = await Promise.all(
-    REPORT_DEFS.map(async def => {
+    VISIBLE_REPORT_DEFS.map(async def => {
       const rows = await reportService.table(def.kind);
       return {
         title: def.title,

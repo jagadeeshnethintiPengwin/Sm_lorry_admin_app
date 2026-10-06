@@ -4,15 +4,20 @@
  * changes land on the timeline, and what the office is told.
  */
 import {
+  BOOKING_DOC_SET,
   DOC_NAME_MAX,
   TRIP_DOC_GROUPS,
   TRIP_DOC_KINDS,
   TRIP_DOC_META,
   asTripDocKind,
+  bookingDeleteNote,
+  bookingDocsTripOf,
+  bookingPaperNote,
   canManageTripDocuments,
   changeMessage,
   documentChanges,
   documentNameError,
+  driverPapersLine,
   groupTripDocuments,
   paperTrailNote,
   paperTrailOf,
@@ -326,5 +331,53 @@ describe('photoViewerStart', () => {
   it('hands a PDF, or a photo with no file, to the phone instead', () => {
     expect(photoViewerStart(section, section[1])).toBeNull();
     expect(photoViewerStart(section, section[3])).toBeNull();
+  });
+});
+
+describe('the booking’s own papers — the web panel’s Booking documents', () => {
+  it('has the booking’s own types and words, not the trip’s', () => {
+    expect(BOOKING_DOC_SET.order).toEqual(['EWAY', 'INVOICE', 'WAYBILL', 'LR', 'CHALLAN', 'POD', 'OTHER']);
+    expect(BOOKING_DOC_SET.meta.OTHER.label).toBe('Other');
+    expect(BOOKING_DOC_SET.meta.OTHER.short).toBe('Other');
+    expect(BOOKING_DOC_SET.meta.POD.label).toBe('Proof of delivery');
+    expect(BOOKING_DOC_SET.meta.LR.hint).toBe('The lorry receipt.');
+    // The trip's words stay as they were.
+    expect(TRIP_DOC_META.OTHER.label).toBe('Pickup / loading photo');
+  });
+
+  it('names and confirms in the booking’s words', () => {
+    expect(suggestDocumentName('OTHER', 'SMB214', null, [], BOOKING_DOC_SET.meta)).toBe(
+      'Other · SMB214',
+    );
+    expect(changeMessage('added', { name: 'x', kind: 'POD' }, null, BOOKING_DOC_SET.meta)).toBe(
+      'Proof of delivery added.',
+    );
+    expect(changeMessage('added', { name: 'x', kind: 'POD' }, null)).toBe(
+      'Proof of delivery photo added.',
+    );
+  });
+
+  it('says a change goes on the trip’s timeline once the booking has a trip', () => {
+    expect(bookingPaperNote('SMT166')).toBe(
+      'This booking is on trip #SMT166 — the change is noted on the trip’s timeline with your name.',
+    );
+    expect(bookingPaperNote(null)).toBeNull();
+    expect(bookingDeleteNote('SMT166')).toBe(
+      'It is taken off this booking for good. The removal is noted on trip #SMT166’s timeline with your name.',
+    );
+    expect(bookingDeleteNote(null)).toBe('It is taken off this booking for good.');
+  });
+
+  it('points at the driver’s papers on the trip, counting them', () => {
+    const trip = bookingDocsTripOf({ id: 't1', reference: 'SMT166', documents: [{ id: 'a' }, { id: 'b' }] });
+    expect(trip).toEqual({ id: 't1', reference: 'SMT166', documentCount: 2 });
+    expect(driverPapersLine(trip!)).toBe(
+      'The driver’s papers — LR, proof of delivery, pickup photos (2 filed) — are on',
+    );
+    expect(driverPapersLine({ id: 't1', reference: 'SMT166', documentCount: 0 })).toBe(
+      'The driver’s papers — LR, proof of delivery, pickup photos — are on',
+    );
+    expect(bookingDocsTripOf(null)).toBeNull();
+    expect(bookingDocsTripOf({ reference: 'SMT1' })).toBeNull();
   });
 });

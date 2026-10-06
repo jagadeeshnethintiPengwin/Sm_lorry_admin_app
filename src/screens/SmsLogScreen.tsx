@@ -64,7 +64,7 @@ export const SmsLogScreen: React.FC = () => {
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
-        title="Sign-in codes"
+        title="SMS delivery log"
         subtitle={
           provider
             ? `SMS provider: ${

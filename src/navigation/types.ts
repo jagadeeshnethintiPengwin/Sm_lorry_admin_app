@@ -1,6 +1,7 @@
 import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { StaffRow } from '@services/staff.service';
+import type { FleetTone } from '@utils/liveFleet';
 
 /** Bottom tabs — `.tabs` in the mock (Home / Vehicles / Drivers / Bookings / Menu). */
 export type TabParamList = {
@@ -133,7 +134,16 @@ export type RootStackParamList = {
   AddCustomer: { customerId?: string } | undefined;
 
   // Bookings & trips
-  BookingReview: { bookingId: string };
+  /**
+   * `saved` is Edit Booking's confirmation, handed back for the toast —
+   * "Booking #SMB214 updated — Weight. The customer and driver have been told."
+   */
+  BookingReview: { bookingId: string; saved?: string };
+  /**
+   * Correcting any field of a booking, at any stage — from Review Booking and
+   * Trip Details. `bookingId` is the booking's id or its reference.
+   */
+  EditBooking: { bookingId: string };
   /**
    * The customer app's "Request a Vehicle" queue, and one request in full.
    *
@@ -152,7 +162,12 @@ export type RootStackParamList = {
    * `?deviation=1` / `?reassign=1`: `deviation` raises the off-route prompt,
    * `reassign` goes straight to the swap for a driver's replacement request.
    */
-  TripDetails: { tripId: string; focus?: 'deviation' | 'reassign' };
+  TripDetails: {
+    tripId: string;
+    focus?: 'deviation' | 'reassign';
+    /** Edit Booking's confirmation, handed back for the toast (see `BookingReview`). */
+    saved?: string;
+  };
   /**
    * `need` is what the driver asked to have replaced. Absent, the screen reads
    * the trip's outstanding REPLACEMENT_REQUESTED event for it.
@@ -176,7 +191,18 @@ export type RootStackParamList = {
    * own day.
    */
   TripTrail: { tripId: string; reference?: string; date?: string };
-  LiveFleetMap: undefined;
+  /**
+   * Route History, WheelsEye-style — every drive and numbered stop, newest
+   * first, over the road driven: a trip's (`tripId`), or one GPS unit's day
+   * (`registration`, `day` IST `YYYY-MM-DD`, today when absent).
+   */
+  RouteHistory: { tripId: string; reference?: string } | { registration: string; day?: string };
+  /**
+   * Live Tracking — the web panel's three views: trips on the road, GPS units, replay.
+   * `view: 'replay'` opens the replay — on `plate` alone and `day` (IST
+   * `YYYY-MM-DD`) when given, as a unit's route history "Play route" does.
+   */
+  LiveFleetMap: { view?: 'replay'; plate?: string; day?: string } | undefined;
   /** Full-screen driver + lorry map, opened from a detail screen's map card. */
   GeoMap: {
     title?: string;
@@ -188,6 +214,10 @@ export type RootStackParamList = {
     vehicle?: {
       position: { latitude: number; longitude: number };
       reg: string;
+      /** What the truck shows — see `DriverGeoMap`'s `vehicle`. */
+      tone?: FleetTone | null;
+      heading?: number | null;
+      source?: 'tracker' | 'app' | 'last-known' | null;
     } | null;
   };
   PodViewer: { tripId: string };
@@ -222,6 +252,11 @@ export type RootStackParamList = {
   BusinessDetails: undefined;
   /** Admins & access — who can sign into the panel and this app. */
   Staff: undefined;
+  /**
+   * The codes texted to customers, drivers and admins in the last day — for
+   * reading one to a caller whose text never arrived. Full-access admins only.
+   */
+  SignInCodes: undefined;
   /**
    * `member` turns Add admin into Edit admin.
    *

@@ -63,6 +63,18 @@ export function openNotificationLink(link: string | null | undefined): boolean {
     case 'PodViewer':
       navigationRef.navigate('PodViewer', target.params);
       return true;
+    case 'VehicleRequestDetails':
+      navigationRef.navigate('VehicleRequestDetails', target.params);
+      return true;
+    case 'Trips':
+      navigationRef.navigate('Trips');
+      return true;
+    case 'Staff':
+      navigationRef.navigate('Staff');
+      return true;
+    case 'SignInCodes':
+      navigationRef.navigate('SignInCodes');
+      return true;
     default:
       return false;
   }

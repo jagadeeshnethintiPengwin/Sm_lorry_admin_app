@@ -32,14 +32,13 @@ import {
   buildTrack,
   defaultSpeed,
   distanceSoFar,
-  headLine,
   istDateTime,
   marksOf,
   moveClock,
-  playedBody,
   positionAt,
+  positionsChip,
+  positionsCount,
   readReplay,
-  remainingFrom,
   speedOf,
   stillIntervals,
   stopAt,
@@ -49,7 +48,9 @@ import {
   type ReplaySpeedKey,
   type ReplayStop,
 } from '@utils/replay';
+import { quietAt, stretchesOf, type PathPoint } from '@utils/mapGraphics';
 
+import { ReplayLegend, legendLabels, type ReplayLegendItems } from './replay/ReplayLegend';
 import { ReplayMap, type ReplayMapHandle } from './replay/ReplayMap';
 import { ReplayPanel } from './replay/ReplayPanel';
 import { TopBar } from './tracking/TopBar';
@@ -58,20 +59,24 @@ import { RoundButton } from './tracking/ui';
 /**
  * Trip Replay — the whole trip played back on the map.
  *
- *   the planned road faint underneath · the driven line, dark blue up to the
- *   lorry and yellow still to come · the lorry moving by the clock, turned
- *   the way it drives, parked across every standstill · P / D, an amber pin
- *   at every stop with its minutes, an H at every halt · a floating bar with
- *   the trip and its summary chips · the controls at the foot: the moment
+ *   the road driven in one blue line on a white edge (no planned road — the
+ *   web replay dropped it), dashed where the server guessed the road across a
+ *   GPS silence and dotted across one it found no road for · the lorry (the
+ *   top-down truck) moving by the clock, turned the way it drives, parked
+ *   across every standstill, faded with "no GPS" across a silence · the
+ *   pickup pin and drop flag, a numbered pin at every stop (the list's
+ *   numbers), an H at every halt, and the web's legend for what is drawn · a
+ *   floating bar with the trip, its summary
+ *   chips and how many positions it was built from · the controls at the
+ *   foot: the moment
  *   (IST), speed, distance so far, GPS or phone; a scrubber over the whole
  *   trip; play / pause and five speeds; Skip stops, Follow lorry and the
  *   stops list (tap one to jump there).
  *
  * The data is `GET /trips/:id/replay`, read through `readReplay`; everything
  * about time and position is the pure logic in `utils/replay`. The clock
- * ticks about thirteen times a second, and each tick changes only the lorry
- * and the short played head of the line — the long pieces are cut again a
- * couple of times a second (see `moveClock`).
+ * ticks about thirteen times a second, and each tick moves only the lorry —
+ * the line is drawn once per track (`PathLines`).
  */
 
 /** How often the clock ticks while playing (≈ 13 updates a second). */
@@ -118,16 +123,34 @@ export const TripReplayScreen: React.FC = () => {
     () => (track ? marksOf(stops, track.start, track.end) : []),
     [track, stops],
   );
-  const chips = useMemo(() => summaryChips(replay?.summary ?? null), [replay]);
-  const fitCoordinates = useMemo(
+  /* The summary, and the readings behind it — never the road points drawn. */
+  const chips = useMemo(() => {
+    const list = summaryChips(replay?.summary ?? null);
+    const positions = positionsChip(positionsCount(replay));
+    return positions ? [...list, positions] : list;
+  }, [replay]);
+  /* The line, timed, with each stretch read as road, guessed road or a hole. */
+  const pathPoints = useMemo<PathPoint[]>(
     () =>
-      boundsOf([
-        ...(track?.coords ?? []),
-        ...(replay?.planned ?? []),
-        replay?.pickup,
-        replay?.drop,
-      ]),
-    [track, replay],
+      (track?.points ?? []).map(p => ({
+        latitude: p.lat,
+        longitude: p.lng,
+        t: p.t,
+        est: p.est,
+      })),
+    [track],
+  );
+  const stretches = useMemo(() => stretchesOf(pathPoints), [pathPoints]);
+  /*
+   * The ends — the trip's own, or (as on the web) the planned road's when the
+   * trip has none. The planned road itself is no longer drawn or framed.
+   */
+  const pickup = replay?.pickup ?? replay?.planned[0] ?? null;
+  const drop = replay?.drop ?? replay?.planned[replay.planned.length - 1] ?? null;
+  // Framed: the road driven, with the pickup and the drop.
+  const fitCoordinates = useMemo(
+    () => boundsOf([...(track?.coords ?? []), pickup, drop]),
+    [track, pickup, drop],
   );
 
   /* ------------------------------------------------------------ the clock */
@@ -250,21 +273,11 @@ export const TripReplayScreen: React.FC = () => {
 
   /* ------------------------------------------------------------ where it is */
   const position = useMemo(() => (track ? positionAt(track, now) : null), [track, now]);
-  const index = position?.index ?? 0;
-  const body = Math.min(clock?.body ?? 0, index);
-  const coords = track?.coords;
-  // The long pieces change only when the body is cut again; the head every tick.
-  const played = useMemo(() => (coords ? playedBody(coords, body) : []), [coords, body]);
-  const remaining = useMemo(() => (coords ? remainingFrom(coords, body) : []), [coords, body]);
   const lat = position?.latitude;
   const lng = position?.longitude;
-  const head = useMemo(
-    () =>
-      coords && lat !== undefined && lng !== undefined
-        ? headLine(coords, body, index, { latitude: lat, longitude: lng })
-        : [],
-    [coords, body, index, lat, lng],
-  );
+  // Crossing a stretch with no readings — the lorry fades and says so.
+  const quiet = quietAt(stretches, position?.index ?? 0);
+  const plate = replay?.trip.vehicle ?? null;
   const lorry = useMemo(
     () =>
       hasTrack && lat !== undefined && lng !== undefined
@@ -272,9 +285,11 @@ export const TripReplayScreen: React.FC = () => {
             position: { latitude: lat, longitude: lng },
             heading: position?.heading ?? 0,
             moving: position?.phase === 'moving',
+            quiet,
+            plate,
           }
         : null,
-    [hasTrack, lat, lng, position?.heading, position?.phase],
+    [hasTrack, lat, lng, position?.heading, position?.phase, quiet, plate],
   );
   const inStop = useMemo(() => stopAt(stops, now), [stops, now]);
   const { soFarKm, totalKm } = useMemo(
@@ -354,14 +369,32 @@ export const TripReplayScreen: React.FC = () => {
   const [topBottom, setTopBottom] = useState(insets.top + s(96));
   const [panelHeight, setPanelHeight] = useState(s(230));
   const showPanel = hasTrack && Boolean(track);
+
+  /* The legend — only what the map is drawing (the web lists the same four). */
+  const legendItems = useMemo<ReplayLegendItems>(
+    () => ({
+      route: hasTrack,
+      estimated: hasTrack && stretches.includes('est'),
+      pickup: Boolean(pickup),
+      drop: Boolean(drop),
+      stops: stops.length > 0,
+      halts: (replay?.halts.length ?? 0) > 0,
+    }),
+    [hasTrack, stretches, pickup, drop, stops, replay],
+  );
+  // Under the top bar, left of the controls; the map frames below it.
+  const [legendHeight, setLegendHeight] = useState(0);
+  const showLegend = showPanel && legendLabels(legendItems).length > 0;
+  const legendCover = showLegend && legendHeight ? SPACING + legendHeight : 0;
+
   const mapInsets = useMemo(
     () => ({
-      top: Math.round(topBottom + s(4)),
+      top: Math.round(topBottom + legendCover + s(4)),
       right: s(12) + s(CONTROL) + s(8),
       bottom: Math.round((showPanel ? panelHeight : insets.bottom) + s(4)),
       left: s(4),
     }),
-    [topBottom, panelHeight, showPanel, insets.bottom],
+    [topBottom, legendCover, panelHeight, showPanel, insets.bottom],
   );
 
   const onTopBottom = useCallback((bottom: number) => setTopBottom(Math.round(bottom)), []);
@@ -411,18 +444,19 @@ export const TripReplayScreen: React.FC = () => {
       text: 'The server answered with something this app does not understand. Try again in a moment.',
     };
   } else if (replay && !hasTrack) {
+    // The web replay's words, title and all.
     notice = !replay.trip.startedAt
       ? {
           icon: 'clock',
-          title: 'Nothing to replay yet',
-          text: 'This trip has not started. The replay shows the road the lorry drove once it is on its way.',
+          title: 'No positions recorded for this trip',
+          text: 'The trip has not started, so there is no journey to replay yet.',
         }
       : {
           icon: 'route',
-          title: 'No route recorded for this trip',
-          text: `No GPS readings were stored between ${istDateTime(replay.window.from)} and ${istDateTime(
-            replay.window.to,
-          )}. The replay draws the path from the lorry's GPS box and the driver's phone.`,
+          title: 'No positions recorded for this trip',
+          text: `Neither the lorry’s GPS box nor the driver’s phone left enough usable positions between ${istDateTime(
+            replay.window.from,
+          )} and ${istDateTime(replay.window.to)} to replay the run.`,
         };
   }
 
@@ -430,16 +464,13 @@ export const TripReplayScreen: React.FC = () => {
     <Screen backgroundColor={palette.screenBg} statusBarStyle="dark-content">
       <ReplayMap
         ref={mapRef}
-        planned={replay?.planned ?? EMPTY}
-        path={coords ?? EMPTY}
-        played={played}
-        head={head}
-        remaining={remaining}
+        path={pathPoints}
         lorry={lorry}
-        pickup={replay?.pickup ?? null}
-        drop={replay?.drop ?? null}
+        pickup={pickup}
+        drop={drop}
         stops={stops}
         halts={replay?.halts ?? NO_HALTS}
+        activeStop={inStop}
         insets={mapInsets}
         mapType={mapType}
         fitCoordinates={fitCoordinates}
@@ -447,11 +478,22 @@ export const TripReplayScreen: React.FC = () => {
         onStopPress={jumpToStop}
       />
 
-      {/* Fit the whole trip, and the satellite view. */}
+      {/* What the map draws — top left, clear of the controls on the right. */}
+      {showLegend ? (
+        <View
+          style={[styles.legend, { top: topBottom + SPACING }]}
+          pointerEvents="none"
+          onLayout={event => setLegendHeight(Math.round(event.nativeEvent.layout.height))}
+        >
+          <ReplayLegend items={legendItems} />
+        </View>
+      ) : null}
+
+      {/* Fit the whole route, and the satellite view. */}
       <View style={[styles.controls, { top: topBottom + SPACING }]} pointerEvents="box-none">
         <RoundButton
           icon="maximize-2"
-          label="Show the whole trip"
+          label="Fit the whole route"
           onPress={fitAll}
           size={CONTROL}
         />
@@ -486,6 +528,7 @@ export const TripReplayScreen: React.FC = () => {
           start={track.start}
           end={track.end}
           position={position}
+          quiet={quiet}
           soFarKm={soFarKm}
           totalKm={totalKm}
           inStop={inStop}
@@ -514,7 +557,7 @@ export const TripReplayScreen: React.FC = () => {
       {loading && !replay ? (
         <View style={[styles.notice, { top: topBottom + s(60) }]}>
           <ActivityIndicator size="small" color={palette.navy} />
-          <Text style={styles.noticeTitle}>Loading the trip’s route…</Text>
+          <Text style={styles.noticeTitle}>Loading the trip’s recorded track…</Text>
         </View>
       ) : notice ? (
         <View style={[styles.notice, { top: topBottom + s(60) }]}>
@@ -523,20 +566,20 @@ export const TripReplayScreen: React.FC = () => {
           </View>
           <Text style={styles.noticeTitle}>{notice.title}</Text>
           <Text style={styles.noticeText}>{notice.text}</Text>
-          {!replay ? (
-            <Button
-              label="Try again"
-              variant="outline"
-              icon="refresh-cw"
-              iconSize={13}
-              padding={8}
-              fontSize={11}
-              gap={6}
-              borderColor={palette.border}
-              onPress={refetch}
-              style={styles.noticeRetry}
-            />
-          ) : null}
+          {/* "Try again" after a failure; the web's "Refresh" on an empty track. */}
+          <Button
+            label={!replay ? 'Try again' : refreshing ? 'Refreshing…' : 'Refresh'}
+            variant="outline"
+            icon="refresh-cw"
+            iconSize={13}
+            padding={8}
+            fontSize={11}
+            gap={6}
+            borderColor={palette.border}
+            onPress={refetch}
+            disabled={Boolean(replay) && refreshing}
+            style={styles.noticeRetry}
+          />
         </View>
       ) : null}
 
@@ -554,12 +597,13 @@ export const TripReplayScreen: React.FC = () => {
   );
 };
 
-const EMPTY: never[] = [];
 const NO_HALTS: never[] = [];
 
 const styles = StyleSheet.create({
   controls: { position: 'absolute', right: s(12) },
   controlSpaced: { marginTop: s(8) },
+  // Left of the controls column, never under it.
+  legend: { position: 'absolute', left: s(12), right: s(12) + s(CONTROL) + s(8) },
 
   chips: { paddingHorizontal: s(12) },
   chip: {

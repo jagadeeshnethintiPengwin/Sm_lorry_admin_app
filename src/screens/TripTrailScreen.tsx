@@ -8,8 +8,6 @@ import {
   View,
 } from 'react-native';
 import MapView, {
-  Marker,
-  Polyline,
   PROVIDER_DEFAULT,
   PROVIDER_GOOGLE,
   type Region,
@@ -26,6 +24,7 @@ import {
   ListState,
   Screen,
 } from '@components/index';
+import { EndPin, PathLines, TrailDot, TruckMarker } from '@components/map';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -40,6 +39,7 @@ import {
   runDays,
   trailSummary,
 } from '@utils/dayTrail';
+import { lastBearing, truckColour, type PathPoint } from '@utils/mapGraphics';
 import { dayLabel, istToday } from './tracking/helpers';
 
 /**
@@ -48,7 +48,9 @@ import { dayLabel, istToday } from './tracking/helpers';
  *
  * The replay plays the whole run back; this answers the other question the
  * office is asked — "where was it on Tuesday afternoon?" — with that day's
- * path, the first and last fix and their times, and the trips that ran. The
+ * path (the blue line every SMT map draws, dotted across a GPS silence), the
+ * first fix and the lorry at the last, with their times, and the trips that
+ * ran. The
  * days the trip was on the road are one tap each; any other day is a date
  * away. A quiet day says so rather than showing an empty map as if broken.
  */
@@ -91,9 +93,17 @@ export const TripTrailScreen: React.FC = () => {
       day ? tripOpsService.dayTrail(String(record?.id ?? tripId), day) : Promise.resolve(null),
     [tripId, day],
   );
-  const fixes = trail.data?.fixes ?? [];
+  const fixes = useMemo(() => trail.data?.fixes ?? [], [trail.data]);
   const first = fixes[0] ?? null;
   const last = fixes[fixes.length - 1] ?? null;
+  /* The fixes, timed — so a silence reads as a hole, not a road driven. */
+  const path = useMemo<PathPoint[]>(
+    () =>
+      fixes.map(f => ({ latitude: f.latitude, longitude: f.longitude, t: Date.parse(f.at) })),
+    [fixes],
+  );
+  // The lorry at the last fix faces the way it was last moving.
+  const lastHeading = useMemo(() => lastBearing(path) ?? 0, [path]);
 
   const booking = (record?.booking ?? {}) as Record<string, unknown>;
   const point = (lat: unknown, lng: unknown) =>
@@ -112,7 +122,7 @@ export const TripTrailScreen: React.FC = () => {
         ? fixes.map(f => ({ latitude: f.latitude, longitude: f.longitude }))
         : ([pickup, drop].filter(Boolean) as Array<{ latitude: number; longitude: number }>),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [trail.data, pickup?.latitude, drop?.latitude],
+    [fixes, pickup?.latitude, drop?.latitude],
   );
   useEffect(() => {
     if (!mapReady || !frame.length) {
@@ -204,32 +214,32 @@ export const TripTrailScreen: React.FC = () => {
                 loadingBackgroundColor={palette.screenBg}
                 loadingIndicatorColor={palette.gold}
               >
-                {fixes.length > 1 ? (
-                  <Polyline
-                    coordinates={fixes.map(f => ({
-                      latitude: f.latitude,
-                      longitude: f.longitude,
-                    }))}
-                    strokeColor={palette.navy}
-                    strokeWidth={4}
-                  />
-                ) : null}
+                <PathLines points={path} />
                 {pickup ? (
-                  <Marker coordinate={pickup} pinColor="green" title="Pickup" />
+                  <EndPin coordinate={pickup} kind="pickup" mapReady={mapReady} title="Pickup" />
                 ) : null}
-                {drop ? <Marker coordinate={drop} pinColor="red" title="Drop" /> : null}
+                {drop ? (
+                  <EndPin coordinate={drop} kind="drop" mapReady={mapReady} title="Drop" />
+                ) : null}
                 {first ? (
-                  <Marker
+                  <TrailDot
                     coordinate={{ latitude: first.latitude, longitude: first.longitude }}
-                    pinColor={palette.gold}
+                    kind="start"
+                    mapReady={mapReady}
                     title={`First fix · ${istClock(first.at)}`}
                   />
                 ) : null}
+                {/* The lorry where the day's fixes end — grey: a position on
+                    file, not one being reported now. */}
                 {last && last !== first ? (
-                  <Marker
+                  <TruckMarker
                     coordinate={{ latitude: last.latitude, longitude: last.longitude }}
-                    pinColor={palette.navy}
+                    colour={truckColour({ source: 'last-known' })}
+                    heading={lastHeading}
+                    mapReady={mapReady}
+                    zIndex={20}
                     title={`Last fix · ${istClock(last.at)}`}
+                    accessibilityLabel={`Last fix, ${istClock(last.at)}`}
                   />
                 ) : null}
               </MapView>

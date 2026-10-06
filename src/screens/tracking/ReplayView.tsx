@@ -2,21 +2,24 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Card, Icon, ListState } from '@components/index';
-import type { FleetVehicle, MapLine } from '@components/common/FleetMap';
+import type { FleetVehicle, MapLine, MapPath } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import { palette } from '@theme/colors';
+import { GAP_GREY } from '@utils/mapGraphics';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
-import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import { MOTION_TEXT, motionTone, speedSuffix, type Motion, type PillKind } from '@utils/liveFleet';
 import { formatKm } from '@utils/distance';
 
-import { pointTimes, positionAtTimes, replayColours } from './helpers';
+import { headingAtTimes, pointTimes, positionAtTimes, replayColours } from './helpers';
+import { LIST_FILTER_FROM, filterReplayRows, soloPlateOf } from './plateSearch';
 import { shareReplayCsv, shareReplayExcel } from './replayExport';
+import { PlatePickerField, SoloChip } from './ReplayPicker';
 import { ReplayLorrySheet, ReplayRangeSheet } from './ReplaySheets';
 import {
   DEFAULT_WINDOW,
+  dayWindow,
   REPLAY_PRESETS,
   clockLabel,
   customDraft,
@@ -38,7 +41,7 @@ import {
 import { Scrubber } from './Scrubber';
 import { trackingApi } from './trackingApi';
 import type { TrailPoint, TrailsResponse, VehicleTrail } from './types';
-import { ChipRow, RoundButton, StatusPill, floating, type ChipSpec } from './ui';
+import { ChipRow, RoundButton, SearchField, StatusPill, floating, type ChipSpec } from './ui';
 import type { TrackingContext, TrackingViewModel } from './viewModel';
 
 /**
@@ -47,7 +50,9 @@ import type { TrackingContext, TrackingViewModel } from './viewModel';
  * office picks — replayed on the map. Each lorry's marker travels its own
  * trail, one colour per lorry; positions between readings are interpolated so
  * a lorry glides rather than jumps minute to minute. One lorry can be replayed
- * alone. The web panel's `FleetReplay`, with the same windows, speeds and
+ * alone — searched for by any part of its plate — and a lorry picked in the
+ * list (or on the map) is shown alone, its trail and truck only, until "Show
+ * all". The web panel's `FleetReplay`, with the same windows, speeds and
  * download.
  */
 
@@ -57,6 +62,8 @@ const TICK_MS = 150;
 const FOLLOW_MS = 900;
 
 type Position = { lat: number; lng: number; point: TrailPoint } | null;
+/** The replay draws trails, not a planned road. */
+const NO_LINES: MapLine[] = [];
 
 /** What was read for a window, and when. */
 type Loaded = { key: string; data: TrailsResponse | null; at: number };
@@ -67,12 +74,19 @@ type SheetState =
   | { kind: 'lorry' }
   | null;
 
-export function useReplayView(ctx: TrackingContext): TrackingViewModel {
+/** Where the replay opens — one lorry's day, from its route history's "Play route". */
+export type ReplayStart = { plate?: string | null; day?: string | null };
+
+export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): TrackingViewModel {
   const { active, mapRef } = ctx;
 
-  const [win, setWin] = useState<ReplayWindow>(DEFAULT_WINDOW);
+  const [win, setWin] = useState<ReplayWindow>(() =>
+    opening?.day ? dayWindow(opening.day, Date.now()) : DEFAULT_WINDOW,
+  );
   /** One lorry to replay alone; null for the whole fleet. */
-  const [plate, setPlate] = useState<string | null>(null);
+  const [plate, setPlate] = useState<string | null>(opening?.plate ?? null);
+  /** The list's own search — a plate or a place. */
+  const [listQuery, setListQuery] = useState('');
   const key = windowKey(win, plate);
   const [state, setState] = useState<Loaded | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -216,6 +230,7 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
       vehicles.map(v => ({
         v,
         pos: positionAtTimes(v.points, times.get(v.registration) ?? [], now) as Position,
+        heading: headingAtTimes(v.points, times.get(v.registration) ?? [], now),
       })),
     [vehicles, times, now],
   );
@@ -224,42 +239,83 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
     () =>
       at
         .filter(x => x.pos)
-        .map(({ v, pos }) => ({
+        .map(({ v, pos, heading }) => ({
           id: v.registration,
           registration: v.registration,
           position: { latitude: pos!.lat, longitude: pos!.lng },
           tone: motionTone(pos!.point.motion),
+          // Turned down the leg it is on, as the web replay turns its trucks.
+          heading,
           source: 'tracker' as const,
           plateColor: colours.get(v.registration),
         })),
     [at, colours],
   );
 
-  const lines = useMemo<MapLine[]>(
+  /*
+   * Each lorry's trail on the sticker, in its own colour so the plates key
+   * them — grey dots across a silence, as every recorded path is drawn.
+   */
+  const paths = useMemo<MapPath[]>(
     () =>
       vehicles
         .filter(v => v.points.length > 1)
         .map(v => ({
           id: `${v.registration}:${key}`,
-          coordinates: v.points.map(p => ({ latitude: p.lat, longitude: p.lng })),
+          points: v.points.map((p, i) => ({
+            latitude: p.lat,
+            longitude: p.lng,
+            t: times.get(v.registration)?.[i],
+          })),
           color: colours.get(v.registration) ?? palette.navy,
-          width: 3,
+          // A silence is slate dots whatever the lorry's colour, as on the web map.
+          gapColor: GAP_GREY,
         })),
-    [vehicles, key, colours],
+    [vehicles, key, colours, times],
   );
   const allCoordinates = useMemo<LatLng[]>(
-    () => lines.flatMap(line => line.coordinates),
-    [lines],
+    () => paths.flatMap(path => path.points),
+    [paths],
   );
 
-  /* Frame all the trails when the window, the lorry or the set of lorries changes. */
-  const fitKey = useMemo(
-    () =>
-      !focusPlate && vehicles.length
-        ? `replay:${key}:${vehicles.map(v => v.registration).join(',')}`
-        : null,
-    [focusPlate, vehicles, key],
+  /*
+   * A lorry picked in the list, a chip or on the map is shown alone: only its
+   * trail and its truck, the rest kept in the list to switch to. The data is
+   * already here, so it is a filter, not a reload — "Show all" puts the rest
+   * back, and a new window starts with all of them again.
+   */
+  const soloPlate = soloPlateOf(plate, focusPlate, vehicles);
+  const shownMarkers = useMemo(
+    () => (soloPlate ? markers.filter(m => m.id === soloPlate) : markers),
+    [markers, soloPlate],
   );
+  const shownPaths = useMemo(
+    () => (soloPlate ? paths.filter(p => p.id === `${soloPlate}:${key}`) : paths),
+    [paths, soloPlate, key],
+  );
+  const soloCoordinates = useMemo<LatLng[] | undefined>(
+    () => (soloPlate ? shownPaths.flatMap(path => path.points) : undefined),
+    [soloPlate, shownPaths],
+  );
+  /** What the downloads hold — what the map shows. */
+  const shownVehicles = useMemo(
+    () => (soloPlate ? vehicles.filter(v => v.registration === soloPlate) : vehicles),
+    [vehicles, soloPlate],
+  );
+
+  /*
+   * Frame all the trails when the window, the lorry or the set of lorries
+   * changes — or the one lorry's trail when it is shown alone.
+   */
+  const fitKey = useMemo(() => {
+    if (!vehicles.length) {
+      return null;
+    }
+    if (soloPlate) {
+      return `replay:${key}:solo:${soloPlate}`;
+    }
+    return focusPlate ? null : `replay:${key}:${vehicles.map(v => v.registration).join(',')}`;
+  }, [focusPlate, soloPlate, vehicles, key]);
 
   /* The focused lorry, kept in view as the replay moves it. */
   const focused = at.find(x => x.v.registration === focusPlate)?.pos ?? null;
@@ -277,16 +333,24 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
     mapRef.current?.focusOn({ latitude: focusLat, longitude: focusLng });
   }, [following, focusPlate, focusLat, focusLng, mapRef]);
 
-  /* A second tap on the same lorry lets it go. */
+  /*
+   * Picking a lorry shows it alone and follows it as the replay moves it.
+   * Always a pick, never a toggle — "Show all" (or back) lets it go. Shown
+   * alone, its trail is framed first and the camera follows once it moves;
+   * a lorry already loaded on its own is centred straight away.
+   */
   const focusOn = useCallback(
     (registration: string) => {
-      lastFollow.current = 0;
-      const next = focusPlate === registration ? null : registration;
-      setFocusPlate(next);
-      setFollowing(next !== null);
+      lastFollow.current = plate ? 0 : Date.now();
+      setFocusPlate(registration);
+      setFollowing(true);
     },
-    [focusPlate],
+    [plate],
   );
+  const showAll = useCallback(() => {
+    setFocusPlate(null);
+    setFollowing(false);
+  }, []);
 
   const togglePlay = useCallback(() => {
     if (!playing && (cursor === null || cursor >= end)) {
@@ -323,6 +387,7 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
     setCursor(null);
     setFocusPlate(null);
     setFollowing(false);
+    setListQuery('');
     setPlate(registration);
   }, []);
 
@@ -334,17 +399,18 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
     async (format: 'csv' | 'excel') => {
       setExporting(format);
       try {
-        const tag = replayFileTag(win, end || Date.now(), plate);
+        // What the map shows: the one lorry when it is shown alone.
+        const tag = replayFileTag(win, end || Date.now(), plate ?? soloPlate);
         await (format === 'excel'
-          ? shareReplayExcel(vehicles, tag)
-          : shareReplayCsv(vehicles, tag));
+          ? shareReplayExcel(shownVehicles, tag)
+          : shareReplayCsv(shownVehicles, tag));
       } catch (error) {
         Alert.alert('Could not prepare the file', (error as Error).message || 'Please try again.');
       } finally {
         setExporting(null);
       }
     },
-    [vehicles, win, end, plate],
+    [shownVehicles, win, end, plate, soloPlate],
   );
 
   const title = windowTitle(win);
@@ -378,16 +444,34 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
     return [...all].sort((a, b) => a.localeCompare(b));
   }, [fleetPlates, vehicles, plate]);
 
+  /** Each lorry's distance in this window, beside its plate in the picker. */
+  const kmOf = useMemo(
+    () => new Map(vehicles.map(v => [v.registration, v.distanceKm])),
+    [vehicles],
+  );
+  const noteFor = useCallback(
+    (registration: string) => {
+      const km = kmOf.get(registration);
+      return km === undefined ? null : formatKm(km);
+    },
+    [kmOf],
+  );
+
+  /* The list in the sheet, narrowed by plate or by where each lorry is. */
+  const listed = useMemo(() => filterReplayRows(at, listQuery), [at, listQuery]);
+
   const count = `${vehicles.length} ${vehicles.length === 1 ? 'lorry' : 'lorries'}`;
 
   return {
     subtitle: loading ? 'Loading trails…' : `${plate ?? count} · ${title}`,
     live: 'replay',
-    markers,
-    lines,
+    markers: shownMarkers,
+    lines: NO_LINES,
+    paths: shownPaths,
     pins: [],
     fitKey,
-    allCoordinates,
+    fitCoordinates: soloCoordinates,
+    allCoordinates: soloCoordinates ?? allCoordinates,
     selectedId: focusPlate,
     onSelectMarker: focusOn,
 
@@ -405,18 +489,27 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
             }
           }}
         />
-        {/* The lorry filter, then one chip per lorry in its trail colour — tap to follow it. */}
-        <View style={styles.lorryRow}>
-          <LorryFilterChip plate={plate} onPress={() => setSheet({ kind: 'lorry' })} />
-          {lorryChips.length ? (
-            <ChipRow
-              chips={lorryChips}
-              active={focusPlate}
-              onPress={focusOn}
-              style={styles.lorryChips}
-            />
-          ) : null}
-        </View>
+        {/* One lorry alone, or the whole fleet — searched, not scrolled for. */}
+        <PlatePickerField
+          plate={plate}
+          onOpen={() => setSheet({ kind: 'lorry' })}
+          onClear={() => pickLorry(null)}
+          style={styles.lorryRow}
+        />
+        {/*
+          The lorry shown alone, and the way back to all of them — or one chip
+          per lorry in its trail colour, tap to show it alone.
+        */}
+        {soloPlate ? (
+          <SoloChip label={soloPlate} onShowAll={showAll} style={styles.lorryRow} />
+        ) : lorryChips.length ? (
+          <ChipRow
+            chips={lorryChips}
+            active={focusPlate}
+            onPress={focusOn}
+            style={styles.lorryRow}
+          />
+        ) : null}
 
         {sheet?.kind === 'range' ? (
           <ReplayRangeSheet
@@ -431,6 +524,7 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
           <ReplayLorrySheet
             plates={plateOptions}
             selected={plate}
+            noteFor={noteFor}
             onClose={closeSheet}
             onPick={pickLorry}
           />
@@ -442,7 +536,9 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={styles.eyebrow} numberOfLines={1}>
-            {`FLEET REPLAY · ${title.toUpperCase()}${plate ? ` · ${plate}` : ''}`}
+            {`FLEET REPLAY · ${title.toUpperCase()}${
+              plate ? ` · ${plate}` : soloPlate ? ` · ${soloPlate} ONLY` : ''
+            }`}
           </Text>
           <Text style={styles.headerTitle} numberOfLines={1}>
             {loading ? 'Loading trails…' : (range ?? 'No trails to replay')}
@@ -468,7 +564,9 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
           onPress={() => download('excel')}
           disabled={!vehicles.length || exporting !== null}
           accessibilityRole="button"
-          accessibilityLabel="Download every reading in this window as an Excel workbook"
+          accessibilityLabel={`Download ${
+            soloPlate ? `${soloPlate}'s readings` : 'every reading'
+          } in this window as an Excel workbook`}
           style={({ pressed }) => [
             styles.download,
             styles.downloadSpaced,
@@ -485,7 +583,9 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
           onPress={() => download('csv')}
           disabled={!vehicles.length || exporting !== null}
           accessibilityRole="button"
-          accessibilityLabel="Download every reading in this window as CSV"
+          accessibilityLabel={`Download ${
+            soloPlate ? `${soloPlate}'s readings` : 'every reading'
+          } in this window as CSV`}
           style={({ pressed }) => [
             styles.download,
             !vehicles.length || exporting !== null ? styles.downloadOff : null,
@@ -532,21 +632,38 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
             <Text style={styles.changeText}>CHANGE RANGE</Text>
           </Pressable>
         ) : null}
-        {at.map(({ v, pos }) => (
+        {at.length > LIST_FILTER_FROM ? (
+          <View style={styles.listSearch}>
+            <SearchField
+              value={listQuery}
+              onChange={setListQuery}
+              placeholder={`Find among ${at.length} lorries — plate or place`}
+              accessibilityLabel="Find a lorry in the list"
+            />
+          </View>
+        ) : null}
+        {at.length && listed.length === 0 ? (
+          <Text style={styles.noMatch}>{`No lorry here matches “${listQuery.trim()}”.`}</Text>
+        ) : null}
+        {listed.map(({ v, pos }) => (
           <ReplayRow
             key={v.registration}
             vehicle={v}
             pos={pos}
             colour={colours.get(v.registration) ?? palette.navy}
             focused={focusPlate === v.registration}
+            // Off the map while another lorry is shown alone.
+            dimmed={soloPlate !== null && soloPlate !== v.registration}
             onPress={() => focusOn(v.registration)}
           />
         ))}
         {vehicles.length ? (
           <Text style={styles.footnote}>
-            {data?.thinned
-              ? 'The CSV holds the readings on the simplified line — one row per vehicle per reading, with the place.'
-              : 'The CSV holds every reading in this window — one row per vehicle per minute, with the place.'}
+            {soloPlate
+              ? `The download holds ${soloPlate}'s readings only — Show all for every lorry.`
+              : data?.thinned
+                ? 'The CSV holds the readings on the simplified line — one row per vehicle per reading, with the place.'
+                : 'The CSV holds every reading in this window — one row per vehicle per minute, with the place.'}
           </Text>
         ) : null}
       </>
@@ -588,7 +705,7 @@ export function useReplayView(ctx: TrackingContext): TrackingViewModel {
         return true;
       }
       if (focusPlate) {
-        setFocusPlate(null);
+        showAll();
         return true;
       }
       if (playing) {
@@ -718,40 +835,16 @@ const Player: React.FC<{
   },
 );
 
-/**
- * Which lorries the replay reads: the whole fleet, or one alone. Opens the
- * lorry sheet; lit navy while one lorry is picked.
- */
-const LorryFilterChip: React.FC<{ plate: string | null; onPress: () => void }> = memo(
-  ({ plate, onPress }) => (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={plate ? `Replaying ${plate} alone. Change lorry` : 'All lorries. Pick one lorry'}
-      accessibilityState={{ selected: Boolean(plate) }}
-      style={({ pressed }) => [
-        styles.filter,
-        plate ? styles.filterOn : null,
-        pressed ? styles.pressed : null,
-      ]}
-    >
-      <Icon name="truck" size={12} color={plate ? palette.gold : palette.navy} />
-      <Text style={plate ? styles.filterTextOn : styles.filterText} numberOfLines={1}>
-        {plate ?? 'All lorries'}
-      </Text>
-      <Icon name="chevron-down" size={11} color={plate ? palette.white : palette.slate500} />
-    </Pressable>
-  ),
-);
-
 /** One lorry in the sheet: where it is at the replay's moment. */
 const ReplayRow: React.FC<{
   vehicle: VehicleTrail;
   pos: Position;
   colour: string;
   focused: boolean;
+  /** Another lorry is shown alone — this one is off the map. */
+  dimmed?: boolean;
   onPress: () => void;
-}> = memo(({ vehicle, pos, colour, focused, onPress }) => {
+}> = memo(({ vehicle, pos, colour, focused, dimmed = false, onPress }) => {
   const motion = (pos?.point.motion ?? 'parked') as Motion;
   const text = MOTION_TEXT[motion] ?? MOTION_TEXT.parked;
   return (
@@ -760,8 +853,10 @@ const ReplayRow: React.FC<{
       onPress={onPress}
       accentColor={colour}
       accentWidth={4}
-      style={focused ? styles.rowFocused : undefined}
-      accessibilityLabel={`${vehicle.registration}, ${text.short}. ${focused ? 'Stop following' : 'Follow on the map'}`}
+      style={focused ? styles.rowFocused : dimmed ? styles.rowDimmed : undefined}
+      accessibilityLabel={`${vehicle.registration}, ${text.short}. ${
+        focused ? 'Shown alone on the map' : 'Show this lorry alone on the map'
+      }`}
     >
       <View style={styles.rowHead}>
         <View style={[styles.rowDot, { backgroundColor: colour }]} />
@@ -788,26 +883,7 @@ const ReplayRow: React.FC<{
 const styles = StyleSheet.create({
   pressed: { opacity: 0.8 },
 
-  lorryRow: { flexDirection: 'row', alignItems: 'center', marginTop: s(8) },
-  lorryChips: { flex: 1 },
-  filter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: s(28),
-    maxWidth: s(150),
-    marginLeft: s(12),
-    paddingHorizontal: s(10),
-    borderRadius: radius.full,
-    backgroundColor: palette.white,
-    ...shadows.subtle,
-  },
-  filterOn: { backgroundColor: palette.navy },
-  filterText: { ...font(9.5, '800', { color: palette.navy }), marginHorizontal: s(5), flexShrink: 1 },
-  filterTextOn: {
-    ...font(9.5, '800', { color: palette.white, letterSpacing: 0.3 }),
-    marginHorizontal: s(5),
-    flexShrink: 1,
-  },
+  lorryRow: { marginTop: s(8) },
 
   header: {
     flexDirection: 'row',
@@ -885,6 +961,12 @@ const styles = StyleSheet.create({
     ...font(9.5, '800', { color: palette.navy, letterSpacing: 0.6 }),
     marginLeft: s(6),
   },
+  listSearch: { marginHorizontal: s(-12), marginBottom: s(10) },
+  noMatch: {
+    ...font(10, '600', { color: palette.slate500 }),
+    textAlign: 'center',
+    paddingVertical: s(12),
+  },
   footnote: {
     ...font(9, '600', { color: palette.slate500, lineHeight: 1.4 }),
     marginTop: s(4),
@@ -916,6 +998,7 @@ const styles = StyleSheet.create({
   playTime: { ...font(7.5, '700', { color: palette.slate400 }), marginTop: s(1) },
 
   rowFocused: { borderWidth: s(1.5), borderColor: palette.gold },
+  rowDimmed: { opacity: 0.55 },
   rowHead: { flexDirection: 'row', alignItems: 'center' },
   rowDot: { width: s(9), height: s(9), borderRadius: radius.full, marginRight: s(7) },
   rowPlate: {

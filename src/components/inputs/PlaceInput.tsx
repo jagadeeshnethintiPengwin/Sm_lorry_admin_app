@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -56,47 +56,64 @@ export const PlaceInput: React.FC<Props> = ({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const session = useRef(newSession());
-  /** Set while a pick is applied, so echoing the name back does not re-search. */
-  const picking = useRef(false);
+  /*
+   * The last text the operator typed — the only text that is searched, as on
+   * the web panel's field.
+   *
+   * A value the form sets itself is not a question: Edit Booking opens with
+   * the booking's places filled in, a recent-place chip writes its name in,
+   * and Edit Locations swaps a picked suggestion's name for its town. Searching
+   * those dropped the list open over a field nobody was typing in.
+   */
+  const typed = useRef<string | null>(null);
 
   // Debounced lookup — every state change inside the deferred timer, never as
-  // the effect runs.
+  // the effect runs. A value set from outside closes the list instead.
   useEffect(() => {
-    if (picking.current) {
-      picking.current = false;
-      return;
-    }
+    const asked = value === typed.current;
     const q = value.trim();
     let cancelled = false;
-    const timer = setTimeout(() => {
-      if (cancelled) {
-        return;
-      }
-      if (q.length < 2) {
-        setSuggestions([]);
-        setOpen(false);
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      // `search` swallows its own failures (returns []), so this cannot reject.
-      placesService.search(q, session.current).then(results => {
+    const timer = setTimeout(
+      () => {
         if (cancelled) {
           return;
         }
-        setSuggestions(results);
-        setOpen(results.length > 0);
-        setLoading(false);
-      });
-    }, 250);
+        if (!asked || q.length < 2) {
+          setSuggestions([]);
+          setOpen(false);
+          setLoading(false);
+          return;
+        }
+        setLoading(true);
+        // `search` swallows its own failures (returns []), so this cannot reject.
+        placesService.search(q, session.current).then(results => {
+          if (cancelled) {
+            return;
+          }
+          setSuggestions(results);
+          setOpen(results.length > 0);
+          setLoading(false);
+        });
+      },
+      asked ? 250 : 0,
+    );
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
   }, [value]);
 
+  const type = useCallback(
+    (text: string) => {
+      typed.current = text;
+      onChangeText(text);
+    },
+    [onChangeText],
+  );
+
   const pick = async (suggestion: PlaceSuggestion) => {
-    picking.current = true;
+    // Echoing the name back is the form's doing, not a new search.
+    typed.current = null;
     onChangeText(suggestion.primary);
     setOpen(false);
     setSuggestions([]);
@@ -112,7 +129,7 @@ export const PlaceInput: React.FC<Props> = ({
     <View style={{ marginBottom }}>
       <Input
         value={value}
-        onChangeText={onChangeText}
+        onChangeText={type}
         marginBottom={0}
         autoCapitalize="words"
         autoCorrect={false}

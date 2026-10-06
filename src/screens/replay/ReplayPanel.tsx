@@ -7,7 +7,8 @@ import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
-import { SOURCE_META } from '@utils/liveFleet';
+import { MOTION_COLOURS, SOURCE_META } from '@utils/liveFleet';
+import { STOP_COLOURS } from '@utils/mapGraphics';
 import {
   REPLAY_SPEEDS,
   formatMinutes,
@@ -28,7 +29,8 @@ import { floating } from '../tracking/ui';
 /**
  * The replay's controls, floated over the foot of the map:
  *
- *   the moment (IST) and which device saw it · speed now · distance so far of
+ *   the moment (IST) and which device saw it (or "no GPS" across a silence,
+ *   where the line is the road guessed) · speed now · distance so far of
  *   the total · what the lorry is doing — the scrubber across the whole trip,
  *   stops marked on it in amber — play / pause and the five speeds — Skip
  *   stops, Follow lorry and the stops list, which opens here (tap a stop to
@@ -39,6 +41,8 @@ type Props = {
   start: number;
   end: number;
   position: ReplayPosition | null;
+  /** On a stretch with no GPS readings — the road guessed, or none found. */
+  quiet: boolean;
   soFarKm: number;
   totalKm: number;
   /** The stoppage the clock is in, if any. */
@@ -146,6 +150,7 @@ const ReplayPanelComponent: React.FC<Props> = ({
   start,
   end,
   position,
+  quiet,
   soFarKm,
   totalKm,
   inStop,
@@ -170,17 +175,25 @@ const ReplayPanelComponent: React.FC<Props> = ({
   onHeight,
 }) => {
   const phase = position?.phase ?? 'before';
-  const source = position?.src === 'phone' ? SOURCE_META.app : SOURCE_META.tracker;
+  const source = quiet
+    ? { color: MOTION_COLOURS.not_reporting.colour }
+    : position?.src === 'phone'
+      ? SOURCE_META.app
+      : SOURCE_META.tracker;
+  // The web replay's words: waiting for the first position, past the last
+  // one, stopped (a recorded stoppage) or merely standing still.
   const status =
     phase === 'moving'
       ? 'Moving'
       : phase === 'before'
-        ? 'Not started'
+        ? 'Waiting'
         : phase === 'after'
-          ? 'Trip end'
+          ? 'Last position'
           : inStop
             ? `Stopped ${formatMinutes(inStop.minutes)}`
-            : 'Stopped';
+            : 'Standing still';
+  // No reading yet, or none since — the web's "—" rather than a made-up 0.
+  const atEdge = phase === 'before' || phase === 'after';
   const multiDay = !sameIstDay(start, end);
   const elapsed = formatMinutes((now - start) / 60_000);
 
@@ -203,7 +216,7 @@ const ReplayPanelComponent: React.FC<Props> = ({
             <View style={[styles.srcChip, { borderColor: source.color }]}>
               <View style={[styles.srcDot, { backgroundColor: source.color }]} />
               <Text style={styles.srcText}>
-                {position.src === 'phone' ? 'DRIVER PHONE' : 'LORRY GPS'}
+                {quiet ? 'NO GPS' : position.src === 'phone' ? 'DRIVER’S PHONE' : 'GPS BOX'}
               </Text>
             </View>
           ) : null}
@@ -212,7 +225,7 @@ const ReplayPanelComponent: React.FC<Props> = ({
         <View style={styles.stats}>
           <View style={styles.stat}>
             <Text style={styles.statValue} numberOfLines={1}>
-              {`${phase === 'moving' ? position?.speedKph ?? 0 : 0} km/h`}
+              {atEdge ? '—' : `${phase === 'moving' ? position?.speedKph ?? 0 : 0} km/h`}
             </Text>
             <Text style={styles.statLabel}>SPEED</Text>
           </View>
@@ -251,7 +264,7 @@ const ReplayPanelComponent: React.FC<Props> = ({
             onScrubEnd={onScrubEnd}
             marks={marks}
             fillColor={palette.navy}
-            accessibilityLabel="Replay position across the trip"
+            accessibilityLabel="Replay position"
           />
           <View style={styles.timeRow}>
             <Text style={styles.time}>{edgeLabel(start, multiDay)}</Text>
@@ -310,14 +323,14 @@ const ReplayPanelComponent: React.FC<Props> = ({
             label="Skip stops"
             on={skipStops}
             onPress={onToggleSkip}
-            accessibilityLabel="Skip stops — play only the time the lorry was moving"
+            accessibilityLabel="Skip stops — jump over every standstill while playing"
           />
           <ToggleChip
             icon="locate-fixed"
             label="Follow lorry"
             on={following}
             onPress={onToggleFollow}
-            accessibilityLabel="Follow the lorry — keep it centred on the map"
+            accessibilityLabel="Follow lorry — keep the map centred on the lorry"
             spaced
           />
           <ToggleChip
@@ -351,7 +364,7 @@ const ReplayPanelComponent: React.FC<Props> = ({
               ))}
             </ScrollView>
           ) : (
-            <Text style={styles.noStops}>No stoppages on this trip — it kept moving.</Text>
+            <Text style={styles.noStops}>The lorry made no recorded stoppages on this run.</Text>
           )
         ) : null}
       </View>
@@ -393,8 +406,9 @@ const styles = StyleSheet.create({
   stat: { flex: 1, minWidth: 0, alignItems: 'center', paddingHorizontal: s(4) },
   statRule: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: palette.gray200 },
   statValue: font(12, '800', { color: palette.navy }),
-  statMoving: { color: palette.green },
-  statStill: { color: palette.goldDark },
+  // The truck's own colours: green driving, red standing.
+  statMoving: { color: MOTION_COLOURS.moving.colour },
+  statStill: { color: MOTION_COLOURS.parked.colour },
   statLabel: {
     ...font(7, '800', { color: palette.slate500, letterSpacing: 0.5 }),
     marginTop: s(2),
@@ -469,11 +483,12 @@ const styles = StyleSheet.create({
   },
   stopRowDivided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
   stopRowActive: { backgroundColor: palette.goldTint },
+  // The stop's pin on the map: the same number, the same orange.
   stopNum: {
     width: s(20),
     height: s(20),
     borderRadius: radius.full,
-    backgroundColor: '#f59e0b',
+    backgroundColor: STOP_COLOURS.done,
     alignItems: 'center',
     justifyContent: 'center',
   },

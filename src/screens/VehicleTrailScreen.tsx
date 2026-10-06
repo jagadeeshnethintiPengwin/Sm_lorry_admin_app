@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import MapView, { Marker, Polyline, PROVIDER_DEFAULT, PROVIDER_GOOGLE } from 'react-native-maps';
+import MapView, { PROVIDER_DEFAULT, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   AppHeader,
+  Button,
   Card,
   Content,
   DateField,
@@ -13,6 +14,7 @@ import {
   ListState,
   Screen,
 } from '@components/index';
+import { PathLines, TrailDot, TruckMarker } from '@components/map';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -30,14 +32,16 @@ import {
   type DayTrail,
 } from '@utils/trail';
 import { tripStatusMeta } from '@utils/fleetRecords';
+import { lastBearing, truckColour, type PathPoint } from '@utils/mapGraphics';
 
 /**
  * Where a lorry went on one day — the web profile's Geo Location tab with its
  * date picker.
  *
- *   ‹ day › stepper and date field · the day's path (navy casing, gold line)
- *   from a green start to a red finish · the day in numbers (fixes, tracked
- *   km, first and last fix, top speed) · the trips that ran that day
+ *   ‹ day › stepper and date field · the day's path (the blue line every SMT
+ *   map draws, dotted across a GPS silence) from its start to the lorry at the
+ *   last fix · the day in numbers (fixes, tracked km, first and last fix, top
+ *   speed) · the trips that ran that day
  *
  * `GET vehicles/:id/trail?date=` stitches the fixes of every trip that
  * overlapped the day, so a lorry that ran two short hauls shows both. A day
@@ -61,10 +65,21 @@ export const VehicleTrailScreen: React.FC = () => {
 
   const points = useMemo(() => cleanTrail(data?.positions), [data]);
   const summary = useMemo(() => trailSummary(points), [points]);
-  const path = useMemo(
-    () => points.map(p => ({ latitude: p.lat, longitude: p.lng })),
+  /* The fixes, timed — so a silence reads as a hole, not a road driven. */
+  const path = useMemo<PathPoint[]>(
+    () => points.map(p => ({ latitude: p.lat, longitude: p.lng, t: Date.parse(p.recordedAt) })),
     [points],
   );
+  // The lorry at the last fix faces the way it was last moving.
+  const lastHeading = useMemo(() => lastBearing(path) ?? 0, [path]);
+
+  /*
+   * The map is rebuilt for each day (its key), and its markers take their
+   * pictures once *that* map is up — so "ready" belongs to one key.
+   */
+  const mapKey = `${day}-${points.length}`;
+  const [readyKey, setReadyKey] = useState<string | null>(null);
+  const mapReady = readyKey === mapKey;
 
   const { lastLat, lastLng } = params;
   const parked = useMemo(
@@ -141,66 +156,51 @@ export const VehicleTrailScreen: React.FC = () => {
           <>
             <View style={styles.mapWrap}>
               <MapView
-                key={`${day}-${points.length}`}
+                key={mapKey}
                 provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : PROVIDER_DEFAULT}
                 style={styles.map}
                 initialRegion={region}
+                onMapReady={() => setReadyKey(mapKey)}
+                // North-up: the truck is turned against the screen (see `TruckMarker`).
+                rotateEnabled={false}
                 toolbarEnabled={false}
                 loadingEnabled
                 loadingBackgroundColor={palette.screenBg}
                 loadingIndicatorColor={palette.gold}
               >
-                {path.length > 1 ? (
-                  <>
-                    <Polyline
-                      coordinates={path}
-                      strokeColor="rgba(13,38,71,0.35)"
-                      strokeWidth={s(6)}
-                      lineCap="round"
-                    />
-                    <Polyline
-                      coordinates={path}
-                      strokeColor={palette.gold}
-                      strokeWidth={s(3)}
-                      lineCap="round"
-                    />
-                  </>
-                ) : null}
+                <PathLines points={path} />
                 {first ? (
-                  <Marker
+                  <TrailDot
                     coordinate={{ latitude: first.lat, longitude: first.lng }}
-                    anchor={{ x: 0.5, y: 0.5 }}
-                    tracksViewChanges={false}
+                    kind="start"
+                    mapReady={mapReady}
                     title={`Start · ${clockOf(first.recordedAt)}`}
-                  >
-                    <View style={[styles.marker, styles.markerStart]}>
-                      <Icon name="map-pin" size={13} color={palette.white} />
-                    </View>
-                  </Marker>
+                  />
                 ) : null}
+                {/* The lorry where the day's fixes end — grey: a position on
+                    file, not one being reported now. */}
                 {last && points.length > 1 ? (
-                  <Marker
+                  <TruckMarker
                     coordinate={{ latitude: last.lat, longitude: last.lng }}
-                    anchor={{ x: 0.5, y: 0.5 }}
-                    tracksViewChanges={false}
+                    colour={truckColour({ source: 'last-known' })}
+                    heading={lastHeading}
+                    mapReady={mapReady}
+                    zIndex={20}
                     title={`Last fix · ${clockOf(last.recordedAt)}`}
-                  >
-                    <View style={[styles.marker, styles.markerEnd]}>
-                      <Icon name="truck" size={13} color={palette.white} />
-                    </View>
-                  </Marker>
+                    accessibilityLabel={`Last fix, ${clockOf(last.recordedAt)}`}
+                  />
                 ) : null}
                 {points.length === 0 && parked ? (
-                  <Marker
+                  <TruckMarker
                     coordinate={{ latitude: parked.lat, longitude: parked.lng }}
-                    anchor={{ x: 0.5, y: 0.5 }}
-                    tracksViewChanges={false}
+                    colour={truckColour({ source: 'last-known' })}
+                    heading={0}
+                    source="last-known"
+                    mapReady={mapReady}
+                    zIndex={20}
                     title="Last reported position"
-                  >
-                    <View style={[styles.marker, styles.markerParked]}>
-                      <Icon name="truck" size={13} color={palette.white} />
-                    </View>
-                  </Marker>
+                    accessibilityLabel="Last reported position"
+                  />
                 ) : null}
               </MapView>
               {points.length === 0 ? (
@@ -213,6 +213,23 @@ export const VehicleTrailScreen: React.FC = () => {
                 </View>
               ) : null}
             </View>
+
+            {/* The day's drives and numbered stops, WheelsEye-style. */}
+            <Button
+              label="Route history"
+              variant="outline"
+              icon="history"
+              iconSize={13}
+              padding={9}
+              fontSize={11}
+              gap={6}
+              borderColor={palette.border}
+              accessibilityHint="Lists the day's drives and numbered stops over the road driven"
+              onPress={() =>
+                navigation.navigate('RouteHistory', { registration: params.registration, day })
+              }
+              style={styles.routeBtn}
+            />
 
             <Text style={styles.section}>THE DAY</Text>
             <Card padding={0} clip>
@@ -316,18 +333,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.94)',
   },
   mapNoteText: font(9.5, '700', { color: palette.navy, lineHeight: 1.4 }),
-  marker: {
-    width: s(26),
-    height: s(26),
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: palette.white,
-  },
-  markerStart: { backgroundColor: palette.green },
-  markerEnd: { backgroundColor: palette.red },
-  markerParked: { backgroundColor: palette.navy },
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 0.8 }),
     marginTop: s(14),
@@ -349,6 +354,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     marginTop: s(2),
   },
+  routeBtn: { marginTop: s(8) },
   footnote: {
     ...font(8.5, '500', { color: palette.slate400, lineHeight: 1.4 }),
     marginTop: s(6),

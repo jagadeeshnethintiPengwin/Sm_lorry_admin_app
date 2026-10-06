@@ -35,12 +35,14 @@ import {
   sortRoster,
 } from './staff/helpers';
 import { MemberSheet } from './staff/MemberSheet';
+import { SignInCodes } from './staff/SignInCodes';
 import { AdminChip, MemberStatusChip, StaffAvatar } from './staff/ui';
 
 /**
  * Admins & access — who can sign into the web panel and this app.
  *
- *   navy hero (how many can sign in · admins / with access / removed ·
+ *   SIGN-IN CODES card (each admin's latest code, `SignInCodes`) · navy
+ *   hero (how many can sign in · admins / with access / removed ·
  *   Add admin + My password) · "needs a password" nudge · TEAM cards: avatar
  *   with a status dot, name + YOU, Admin and status chips, email, mobile,
  *   last sign-in
@@ -70,6 +72,8 @@ export const StaffScreen: React.FC = () => {
   const account = useApi(() => authService.getProfile(), []);
   const { refetch: refetchAccount } = account;
   const myId = account.data?.id ?? cached?.id ?? null;
+  /* Only a full-access (`OWNER`) admin is shown the sign-in codes. */
+  const myRole = account.data?.role ?? cached?.role ?? null;
 
   const rows = useMemo(
     () => sortRoster(roster.data ?? [], myId),
@@ -80,9 +84,13 @@ export const StaffScreen: React.FC = () => {
 
   const [selected, setSelected] = useState<StaffRow | null>(null);
 
+  /* Bumped by a pull, which asks the sign-in codes card again too. */
+  const [codesRefresh, setCodesRefresh] = useState(0);
+
   const refresh = useCallback(() => {
     refetchRoster();
     refetchAccount();
+    setCodesRefresh(current => current + 1);
   }, [refetchAccount, refetchRoster]);
 
   const addAdmin = useCallback(
@@ -91,6 +99,11 @@ export const StaffScreen: React.FC = () => {
   );
   const myPassword = useCallback(
     () => navigation.navigate('ChangePassword'),
+    [navigation],
+  );
+  /* The card's "Customers' & drivers' codes →" — the Sign-in codes screen. */
+  const openAllCodes = useCallback(
+    () => navigation.navigate('SignInCodes'),
     [navigation],
   );
 
@@ -135,6 +148,13 @@ export const StaffScreen: React.FC = () => {
           />
         }
       >
+        {/* Each admin's latest sign-in code — where "X is signing in" lands. */}
+        <SignInCodes
+          role={myRole}
+          refreshKey={codesRefresh}
+          onOpenAll={openAllCodes}
+        />
+
         {/* Hero */}
         <HeroCard
           padding={14}
