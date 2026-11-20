@@ -16,11 +16,12 @@ import {
 } from '../src/utils/liveFleet';
 import {
   GAP_MS,
+  LINE_COLOURS,
+  LINE_WIDTHS,
   PATH_BLUE,
   STOP_COLOURS,
   lastBearing,
   movementBearing,
-  pathRuns,
   quietAt,
   resolveHeading,
   stopLabel,
@@ -207,22 +208,6 @@ describe('stretchesOf — road, guessed road, or a hole', () => {
     expect(stretchesOf([at(78)])).toEqual([]);
   });
 
-  it('joins each kind into one line, the runs sharing their ends', () => {
-    const points = [
-      at(78, T0),
-      at(78.001, T0 + MIN),
-      at(78.002, T0 + 2 * MIN),
-      at(78.1, T0 + 40 * MIN),
-      at(78.101, T0 + 41 * MIN),
-    ];
-    const runs = pathRuns(points);
-    expect(runs.map(r => r.kind)).toEqual(['road', 'hole', 'road']);
-    expect(runs.map(r => r.coordinates.length)).toEqual([3, 2, 2]);
-    expect(runs[1].coordinates[0]).toEqual(runs[0].coordinates[2]);
-    expect(runs[2].coordinates[0]).toEqual(runs[1].coordinates[1]);
-    expect(pathRuns([at(78)])).toEqual([]);
-  });
-
   it('says when the playhead is on a stretch with no readings', () => {
     const stretches = stretchesOf([at(78, T0), at(78.01, T0 + MIN, true), at(78.02, T0 + 2 * MIN), at(78.021, T0 + 3 * MIN)]);
     expect(quietAt(stretches, 0)).toBe(true);
@@ -233,8 +218,15 @@ describe('stretchesOf — road, guessed road, or a hole', () => {
     expect(quietAt([], 0)).toBe(false);
   });
 
-  it('draws in the web’s route blue', () => {
-    expect(PATH_BLUE).toBe('#2563eb');
+  it('draws a line in only two colours — the web’s completed blue and to-complete slate', () => {
+    expect(LINE_COLOURS.completed).toBe('#2563eb');
+    expect(LINE_COLOURS.toComplete).toBe('#64748b');
+    expect(PATH_BLUE).toBe(LINE_COLOURS.completed);
+    // Completed is the wider core; each rides a white casing over a soft shadow.
+    expect(LINE_WIDTHS.completed).toBeGreaterThan(LINE_WIDTHS.toComplete);
+    expect(LINE_WIDTHS.edge).toBeGreaterThan(LINE_WIDTHS.completed);
+    expect(LINE_WIDTHS.shadow).toBeGreaterThan(LINE_WIDTHS.edge);
+    expect(LINE_COLOURS.edge).toBe('#ffffff');
   });
 });
 

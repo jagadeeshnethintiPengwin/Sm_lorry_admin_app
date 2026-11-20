@@ -82,6 +82,20 @@ const authSlice = createSlice({
     sessionCleared() {
       return initialState;
     },
+    /**
+     * A stored session the server has just vouched for, on a later launch.
+     *
+     * Only a sign-in used to fill the profile, and most launches resume a
+     * session instead — so on those `profile` stayed null, and the Menu hero
+     * and the Log out sheet drew "This account" with no name until their own
+     * request came back. Splash already asks the server whether the session
+     * still works (`GET /owner/profile`), so the answer it gets is kept here,
+     * as the web's AuthGuard keeps the profile it refetches on every load.
+     */
+    profileRestored(state, action: PayloadAction<OwnerProfile>) {
+      state.profile = action.payload;
+      state.isAuthenticated = true;
+    },
   },
   extraReducers: builder => {
     builder
@@ -152,5 +166,5 @@ const authSlice = createSlice({
   },
 });
 
-export const { setMobile, sessionCleared } = authSlice.actions;
+export const { setMobile, sessionCleared, profileRestored } = authSlice.actions;
 export default authSlice.reducer;

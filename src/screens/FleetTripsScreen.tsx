@@ -145,7 +145,7 @@ export const FleetTripsScreen: React.FC = () => {
         />
 
         {list.items.map(trip => {
-          const meta = tripStatusMeta(trip.status);
+          const meta = tripStatusMeta(trip.status, trip);
           const tone = TONE[meta.tone];
           return (
             <Card
@@ -180,11 +180,17 @@ export const FleetTripsScreen: React.FC = () => {
                     {owner === 'driver' && trip.vehicle?.registration ? (
                       <View style={styles.reg}>
                         <Icon name="truck" size={10} color={palette.gold} />
-                        <Text style={styles.regText}>{trip.vehicle.registration}</Text>
+                        <Text style={styles.regText} numberOfLines={1}>
+                          {trip.vehicle.registration}
+                        </Text>
                       </View>
                     ) : null}
+                    {/* A long name yields; it never pushes the row off the card. */}
                     {owner === 'vehicle' && trip.driver?.user?.name ? (
-                      <Text style={styles.meta}> · {trip.driver.user.name}</Text>
+                      <Text style={[styles.meta, styles.shrink]} numberOfLines={1}>
+                        {' '}
+                        · {trip.driver.user.name}
+                      </Text>
                     ) : null}
                   </View>
                 </View>
@@ -214,6 +220,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center' },
   ref: { ...font(12, '800', { color: palette.navy }), flexShrink: 1 },
   pill: {
+    flexShrink: 0,
     marginLeft: s(6),
     paddingVertical: s(1.5),
     paddingHorizontal: s(6),
@@ -223,7 +230,10 @@ const styles = StyleSheet.create({
   route: { ...font(9.5, '600', { color: palette.slate500 }), marginTop: s(2) },
   metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: s(3) },
   meta: font(8.5, '700', { color: palette.slate400 }),
+  shrink: { flexShrink: 1, minWidth: 0 },
   reg: {
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     marginLeft: s(6),
@@ -232,5 +242,5 @@ const styles = StyleSheet.create({
     borderRadius: radius.xs,
     backgroundColor: palette.surfaceAlt,
   },
-  regText: { ...font(8.5, '800', { color: palette.navy }), marginLeft: s(3) },
+  regText: { ...font(8.5, '800', { color: palette.navy }), marginLeft: s(3), flexShrink: 1 },
 });

@@ -1,12 +1,14 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type ScrollViewInstance,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -40,14 +42,23 @@ import type { IconName } from '@components/common/Icon';
 import type { RootStackParamList } from '@navigation/types';
 import { reportService, type ReportRow } from '@services/report.service';
 import { useApi } from '@hooks/useApi';
-import { reportDefByKind } from './reportDefs';
-import { filterReportRows, statusOptions } from '@utils/reportFilters';
+import { cardFields, reportDefByKind } from './reportDefs';
+import {
+  filterReportRows,
+  reportPage,
+  statusOptions,
+} from '@utils/reportFilters';
 
 /**
  * One report's rows, as a searchable card list. The row shape varies by kind,
  * so the drawing is delegated to the report's definition (`reportDefs`), which
- * is the same catalogue the hub lists — headline, context, a trailing tag and
- * the money the row turns on.
+ * is the same catalogue the hub lists — a headline, the money the row turns
+ * on, and every other column of the web table under its header.
+ *
+ * As on the web report screen: the search matches every column (a place on
+ * the Trip report's route included), and the table is shown fifteen rows at a
+ * time with "Showing 1–15 of 42" under it — a year of trips no longer renders
+ * as one long scroll view.
  */
 export const ReportViewScreen: React.FC = () => {
   const navigation =
@@ -56,7 +67,7 @@ export const ReportViewScreen: React.FC = () => {
   const def = reportDefByKind(params.kind);
 
   const [query, setQuery] = useState('');
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, error, refreshing, refetch } = useApi(
     () => reportService.table(params.kind),
     [params.kind],
   );
@@ -83,11 +94,33 @@ export const ReportViewScreen: React.FC = () => {
     }
     return filterReportRows(
       rows,
-      { search: def.search, status: def.status, date: def.date },
+      // Every column, each matched on its own — the web table's search.
+      { search: def.row, status: def.status, date: def.date },
       { query, status, range },
     );
   }, [rows, query, status, range, def]);
   const filteredOut = rows.length - visible.length;
+
+  /*
+   * The page shown. Any change to what is filtered goes back to the first
+   * page, as the web screen does (`setPage(1)` beside every filter); a page
+   * past the end is held to the last by `reportPage`.
+   */
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    setPage(1);
+  }, [query, status, range, params.kind]);
+  const paging = reportPage(visible.length, filteredOut, page);
+  const pageRows = useMemo(
+    () => visible.slice(paging.start, paging.end),
+    [visible, paging.start, paging.end],
+  );
+  /* A new page starts at its top, not wherever the last one was left. */
+  const scroller = useRef<ScrollViewInstance>(null);
+  const turnPage = useCallback((next: number) => {
+    setPage(next);
+    scroller.current?.scrollTo({ y: 0, animated: false });
+  }, []);
 
   /**
    * The table on screen, as a file.
@@ -230,7 +263,14 @@ export const ReportViewScreen: React.FC = () => {
         />
       ) : null}
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
+      {/* Pulled to re-read — a trip delivered meanwhile joins the table. */}
+      <Content
+        ref={scroller}
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refetch} />}
+      >
         <ListState
           loading={loading}
           error={error}
@@ -245,28 +285,33 @@ export const ReportViewScreen: React.FC = () => {
           onRetry={refetch}
         />
 
-        {visible.map((row, i) => {
-          const meta = def.meta(row);
+        {pageRows.map((row, i) => {
           const value = def.value ? def.value(row) : null;
           // Only a row that *is* a trip can produce a trip's paperwork.
           const reference = def.tripRef?.(row) ?? '';
           return (
-            <Card key={i} padding={11}>
+            <Card key={`${paging.page}-${i}`} padding={11}>
               <View style={styles.row}>
                 <View style={styles.body}>
                   <Text style={styles.primary} numberOfLines={1}>
                     {def.primary(row)}
                   </Text>
-                  <Text style={styles.secondary} numberOfLines={1}>
-                    {def.secondary(row)}
-                  </Text>
-                  {meta && meta !== '—' ? (
-                    <Text style={styles.meta} numberOfLines={1}>
-                      {meta}
-                    </Text>
-                  ) : null}
                 </View>
                 {value ? <Text style={styles.value}>{value}</Text> : null}
+              </View>
+
+              {/* Every other column of the web table, under its header. */}
+              <View style={styles.fields}>
+                {cardFields(def, row).map(field => (
+                  <View key={field.label} style={styles.field}>
+                    <Text style={styles.fieldLabel} numberOfLines={1}>
+                      {field.label.toUpperCase()}
+                    </Text>
+                    <Text style={styles.fieldValue} numberOfLines={2}>
+                      {field.value}
+                    </Text>
+                  </View>
+                ))}
               </View>
 
               {/* The papers for this one trip, as the panel's table offers
@@ -305,6 +350,32 @@ export const ReportViewScreen: React.FC = () => {
             </Card>
           );
         })}
+
+        {/* Where the page sits in the filtered table, and the way to the next. */}
+        {visible.length > 0 ? (
+          <View style={styles.pager}>
+            <Text style={styles.pagerCaption}>{paging.caption}</Text>
+            {paging.pageCount > 1 ? (
+              <View style={styles.pagerButtons}>
+                <PagerButton
+                  icon="chevron-left"
+                  label="Previous page"
+                  disabled={paging.page <= 1}
+                  onPress={() => turnPage(paging.page - 1)}
+                />
+                <Text style={styles.pagerPage}>
+                  {paging.page} / {paging.pageCount}
+                </Text>
+                <PagerButton
+                  icon="chevron-right"
+                  label="Next page"
+                  disabled={paging.page >= paging.pageCount}
+                  onPress={() => turnPage(paging.page + 1)}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </Content>
 
       {/* The whole table, filed. Excel is what the panel writes; the PDF is
@@ -343,6 +414,30 @@ export const ReportViewScreen: React.FC = () => {
     </Screen>
   );
 };
+
+/** Previous / next page — a round button that greys out at either end. */
+const PagerButton: React.FC<{
+  icon: IconName;
+  label: string;
+  disabled: boolean;
+  onPress: () => void;
+}> = ({ icon, label, disabled, onPress }) => (
+  <Pressable
+    onPress={onPress}
+    disabled={disabled}
+    hitSlop={s(6)}
+    accessibilityRole="button"
+    accessibilityLabel={label}
+    accessibilityState={{ disabled }}
+    style={({ pressed }) => [
+      styles.pagerBtn,
+      disabled && styles.rowActionOff,
+      pressed && styles.rowActionOn,
+    ]}
+  >
+    <Icon name={icon} size={14} color={palette.navy} />
+  </Pressable>
+);
 
 /** One small pill under a report row — the paper it can produce. */
 const RowAction: React.FC<{
@@ -399,8 +494,27 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
   body: { flex: 1, minWidth: 0 },
   primary: font(12, '800', { color: palette.navy }),
-  secondary: font(9, '500', { color: palette.slate500 }),
-  meta: font(9, '700', { color: palette.slate400 }),
+  // The web table's other columns: two to a line, label over value. Margins,
+  // not `gap` — a wrapping row with gap misbehaves on the New Architecture.
+  fields: { flexDirection: 'row', flexWrap: 'wrap', marginTop: s(6) },
+  field: { width: '50%', paddingRight: s(8), marginTop: s(5) },
+  fieldLabel: font(7.5, '800', { color: palette.slate400, letterSpacing: 0.6 }),
+  fieldValue: { ...font(10, '700', { color: palette.navy }), marginTop: s(1) },
+
+  pager: { alignItems: 'center', paddingTop: s(4), paddingBottom: s(8) },
+  pagerCaption: font(9, '700', { color: palette.slate500 }),
+  pagerButtons: { flexDirection: 'row', alignItems: 'center', marginTop: s(8) },
+  pagerBtn: {
+    width: s(32),
+    height: s(32),
+    borderRadius: radius.full,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+    backgroundColor: palette.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pagerPage: { ...font(10, '800', { color: palette.navy }), marginHorizontal: s(14) },
   // Optional trailing figure: it carries the margin, so none shows without it.
   value: { ...font(13, '800', { color: palette.navy }), marginLeft: s(10) },
 

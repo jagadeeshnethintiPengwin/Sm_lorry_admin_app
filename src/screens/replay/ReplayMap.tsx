@@ -25,9 +25,10 @@ import {
 } from '@utils/replay';
 
 /**
- * The replay's map: the road driven as one blue line on a white sticker —
- * dashed where the server guessed the road across a GPS silence, dotted
- * across a silence it found no road for — the pickup pin and drop flag, a
+ * The replay's map: the road driven as one unbroken "Completed" blue line on
+ * a white casing — the whole run replayed was driven, so it is all one
+ * colour, guessed road and GPS silences included, nothing else on the line —
+ * the pickup pin and drop flag, a
  * numbered pin at every stop (the stop list's numbers), an H at every halt,
  * and the lorry: the top-down truck moving by the clock, turned the way it
  * drives, faded and saying "no GPS" while it crosses a stretch with no

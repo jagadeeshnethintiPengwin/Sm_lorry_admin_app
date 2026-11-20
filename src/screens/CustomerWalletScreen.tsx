@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -46,7 +46,7 @@ type Rt = RouteProp<RootStackParamList, 'CustomerWallet'>;
 export const CustomerWalletScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { params } = useRoute<Rt>();
-  const { data, loading, error, refetch } = useApi<CustomerWallet>(
+  const { data, loading, error, refreshing, refetch } = useApi<CustomerWallet>(
     () => customerRecordService.wallet(params.customerId),
     [params.customerId],
   );
@@ -66,7 +66,12 @@ export const CustomerWalletScreen: React.FC = () => {
         showBack
         onBackPress={navigation.goBack}
       />
-      <Content padding={12} safeBottom>
+      {/* Pulled to re-read — a bill uploaded meanwhile shows without leaving. */}
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refetch} />}
+      >
         <ListState
           loading={loading}
           error={error}

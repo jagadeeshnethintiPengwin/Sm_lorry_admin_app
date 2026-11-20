@@ -2,17 +2,18 @@
  * The SMT map spec — the pure part.
  *
  * Every map in the app draws the same few things the way the web panel's maps
- * now do (restyled after the WheelsEye fleet tracker): a truck seen from above,
- * turned to its heading and coloured by what it is doing; the road driven as
- * one blue line on a white "sticker", dashed where the road was guessed across
- * a GPS silence and dotted across a silence no road was found for; and
- * numbered round pins at the stops. What decides each of those lives here, so
- * it can be tested without a map:
+ * do: a truck seen from above, turned to its heading and coloured by what it
+ * is doing; the trip or the day as ONE clean two-colour line — solid blue
+ * where the lorry has driven, soft slate for the road it still has to drive —
+ * each on a white casing over a soft shadow, with nothing else on it (no
+ * dots, dashes or arrows); and numbered round pins at the stops. What decides
+ * each of those lives here, so it can be tested without a map:
  *
  *   - the truck's colour (`truckColour`, `truckColourOfTone`),
  *   - which way it faces (`movementBearing`, `lastBearing`, `resolveHeading`),
- *   - what each stretch of a recorded path is (`stretchesOf`, `pathRuns`,
- *     `quietAt`),
+ *   - the line's two colours and widths (`LINE_COLOURS`, `LINE_WIDTHS`),
+ *   - which stretches of a recorded path had no readings (`stretchesOf`,
+ *     `quietAt`) — the replay fades its lorry there; the line itself runs on,
  *   - the stops' numbers and labels (`stopNumbers`, `stopLabel`).
  *
  * Pure: no React, no clock.
@@ -28,27 +29,40 @@ import { bearing, formatMinutes, haversineKm } from './replay';
 
 /* ================================================================ colours */
 
-/** The recorded path's one colour — the web's route blue. */
-export const PATH_BLUE = '#2563eb';
-
 /**
- * The dots across a hole in the readings — no GPS between the two ends. Slate
- * grey whatever the line's own colour, as the web panel's map draws them, so
- * a silence never reads as road driven.
+ * The only two colours a trip or unit line is drawn in — the web panel's
+ * `LINE_COMPLETED` / `LINE_TO_COMPLETE`:
+ *
+ *   - `completed` — where the lorry has driven (trip start or day start up to
+ *     where it is now), estimated stretches and GPS gaps included: the
+ *     "Driven" blue, solid;
+ *   - `toComplete` — the planned road from the lorry to the drop, for a trip
+ *     still running: a soft slate, solid.
+ *
+ * Both ride a white casing over a soft shadow (`edge`, `shadow`).
  */
-export const GAP_GREY = '#64748b';
-
-/**
- * A trip's planned road: dark blue where driven, yellow still to go — and,
- * stepped back under a route history, the whole road faded yellow. The one
- * table `TwoToneRoute` and the legends both read.
- */
-export const ROUTE_LINE_COLOURS = {
-  completed: '#0d2647',
-  remaining: '#facc15',
-  casing: 'rgba(13,38,71,0.30)',
-  muted: 'rgba(250,204,21,0.55)',
+export const LINE_COLOURS = {
+  completed: '#2563eb',
+  toComplete: '#64748b',
+  edge: '#ffffff',
+  shadow: 'rgba(15,23,42,0.18)',
 } as const;
+
+/**
+ * The line's widths, in points — the shared spec's, not run through `s()`, so
+ * the line is the same weight in every app: the completed core the wider, a
+ * white casing round each core and a soft shadow round that. Round caps and
+ * joins throughout.
+ */
+export const LINE_WIDTHS = {
+  completed: 6,
+  toComplete: 5,
+  edge: 9,
+  shadow: 13,
+} as const;
+
+/** The completed colour — also the screens' accent for anything "driven". */
+export const PATH_BLUE = LINE_COLOURS.completed;
 
 /** A stop pin: orange once the lorry has moved on, red while it is still there. */
 export const STOP_COLOURS = { done: '#f97316', ongoing: '#dc2626' } as const;
@@ -214,34 +228,6 @@ export function stretchesOf(
   return out;
 }
 
-/** A run of one kind of stretch, as the line to draw for it. */
-export type PathRun = { kind: Stretch; coordinates: LatLng[] };
-
-/**
- * Consecutive stretches of one kind joined into one line each — a polyline
- * per run, each sharing its end point with the next so the line never breaks.
- */
-export function pathRuns(
-  points: readonly PathPoint[],
-  breaks?: readonly number[] | null,
-): PathRun[] {
-  const stretches = stretchesOf(points, breaks);
-  const at = (i: number): LatLng => ({
-    latitude: points[i].latitude,
-    longitude: points[i].longitude,
-  });
-  const runs: PathRun[] = [];
-  stretches.forEach((kind, i) => {
-    const last = runs[runs.length - 1];
-    if (last && last.kind === kind) {
-      last.coordinates.push(at(i + 1));
-    } else {
-      runs.push({ kind, coordinates: [at(i), at(i + 1)] });
-    }
-  });
-  return runs;
-}
-
 /**
  * Whether the stretch a playhead is on has no readings — road guessed or
  * none — when the replay fades the lorry and says "no GPS".
@@ -304,12 +290,7 @@ export function stopLabel(stop: {
   return `${formatMinutes(stop.minutes ?? 0)}${stop.ongoing ? ' · now' : ''}`;
 }
 
-/* ================================================================ arrows */
-
-/** The web panel's arrow spacing along a driven line, in screen points. */
-export const ARROW_SPACING_PT = 110;
-/** However long the track, no more arrows than this on one path. */
-export const MAX_ARROWS = 40;
+/* ================================================================ regions */
 
 /** What part of the world a map shows — react-native-maps' `Region`. */
 export type MapRegion = {
@@ -322,86 +303,8 @@ export type MapRegion = {
 /** A map's size on screen, in points. */
 export type MapSize = { width: number; height: number };
 
-const KM_PER_DEG = 111.32;
-
 /** Snapped to a power of two, so a small pinch or a pan changes nothing. */
 const powerOfTwo = (value: number) => 2 ** Math.round(Math.log2(value));
-
-/**
- * The ground distance between two arrows on a driven line: `spacingPt`
- * points of screen at this zoom, snapped to a power of two (a zoom level) so
- * the arrows hold still while the map is panned and only move when it is
- * zoomed. Null when the map has not been measured yet.
- */
-export function arrowSpacingKm(
-  region: MapRegion | null | undefined,
-  size: MapSize | null | undefined,
-  spacingPt: number = ARROW_SPACING_PT,
-): number | null {
-  if (!region || !size || !(size.width > 0) || !(region.longitudeDelta > 0)) {
-    return null;
-  }
-  const cos = Math.cos((region.latitude * Math.PI) / 180);
-  const kmPerPt = (region.longitudeDelta * KM_PER_DEG * Math.max(cos, 0.01)) / size.width;
-  const km = kmPerPt * spacingPt;
-  return Number.isFinite(km) && km > 0 ? powerOfTwo(km) : null;
-}
-
-/** One direction arrow along a path: where, and which way (degrees from north). */
-export type ArrowMark = LatLng & { bearing: number };
-
-/**
- * Arrows along the driven stretches of a path, one every `spacingKm` — the
- * first half a spacing in — each turned the way the lorry was going.
- *
- * Only on road actually driven: a guessed stretch or a hole says nothing
- * about direction. A long track at a wide zoom would carry hundreds, so the
- * spacing stretches to keep the count at `max`.
- */
-export function arrowMarks(
-  points: readonly PathPoint[],
-  breaks: readonly number[] | null | undefined,
-  spacingKm: number | null | undefined,
-  max: number = MAX_ARROWS,
-): ArrowMark[] {
-  if (!spacingKm || !(spacingKm > 0) || points.length < 2 || max <= 0) {
-    return [];
-  }
-  const runs = pathRuns(points, breaks).filter(run => run.kind === 'road');
-  const steps: Array<{ a: LatLng; b: LatLng; km: number }> = [];
-  let total = 0;
-  for (const run of runs) {
-    for (let i = 1; i < run.coordinates.length; i += 1) {
-      const a = run.coordinates[i - 1];
-      const b = run.coordinates[i];
-      const km = haversineKm(asLatLng(a), asLatLng(b));
-      if (km > 0) {
-        steps.push({ a, b, km });
-        total += km;
-      }
-    }
-  }
-  if (total <= 0) {
-    return [];
-  }
-  const spacing = Math.max(spacingKm, total / max);
-  const marks: ArrowMark[] = [];
-  let next = spacing / 2;
-  let walked = 0;
-  for (const step of steps) {
-    while (next <= walked + step.km && marks.length < max) {
-      const f = (next - walked) / step.km;
-      marks.push({
-        latitude: step.a.latitude + (step.b.latitude - step.a.latitude) * f,
-        longitude: step.a.longitude + (step.b.longitude - step.a.longitude) * f,
-        bearing: bearing(asLatLng(step.a), asLatLng(step.b)),
-      });
-      next += spacing;
-    }
-    walked += step.km;
-  }
-  return marks;
-}
 
 /* ================================================================ clusters */
 

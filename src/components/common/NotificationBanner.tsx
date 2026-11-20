@@ -204,6 +204,8 @@ const NotificationBannerComponent: React.FC<{
       /* Below the status bar, above every screen. */
       style={[styles.wrap, { top: insets.top + s(6) }, bannerStyle]}
       pointerEvents="box-none"
+      // Read out as it arrives, as the web toast's `aria-live="polite"` is.
+      accessibilityLiveRegion="polite"
     >
       <Pressable
         onPress={() => {
@@ -212,7 +214,9 @@ const NotificationBannerComponent: React.FC<{
           onPress?.(notification);
         }}
         accessibilityRole="button"
-        accessibilityLabel={`${current.title}. ${current.detail}`}
+        accessibilityLabel={
+          current.detail ? `${current.title}. ${current.detail}` : current.title
+        }
         style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       >
         <View style={styles.topRow}>
@@ -224,9 +228,13 @@ const NotificationBannerComponent: React.FC<{
             <Text style={styles.title} numberOfLines={1}>
               {current.title}
             </Text>
-            <Text style={styles.detail} numberOfLines={2}>
-              {current.detail}
-            </Text>
+            {/* Only when there is one — a push with no body left an empty
+                line under the title, as the web toast does not. */}
+            {current.detail ? (
+              <Text style={styles.detail} numberOfLines={2}>
+                {current.detail}
+              </Text>
+            ) : null}
           </View>
 
           <Pressable

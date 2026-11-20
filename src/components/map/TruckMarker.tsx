@@ -7,6 +7,7 @@ import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
+import { MOTION_COLOURS } from '@utils/liveFleet';
 import type { TrackSource } from '@utils/mapGraphics';
 import type { LatLng } from '@utils/polyline';
 
@@ -64,6 +65,17 @@ const PLATE_ANCHOR = { x: 0.5, y: TRUCK_BOX / 2 / WITH_PLATE_HEIGHT };
 const PLATE_OFFSET = { x: 0, y: WITH_PLATE_HEIGHT / 2 - TRUCK_BOX / 2 };
 const NO_OFFSET = { x: 0, y: 0 };
 
+/*
+ * A quiet lorry's note — "No signal · last seen yesterday 20:09" — always
+ * shown, in a second slot of the plate's height. The marker keeps one size
+ * whether the plate shows or not (the note moves up into the plate's slot
+ * while the plate is hidden), so the anchor never changes under it.
+ */
+const NOTE_WIDTH = s(184);
+const WITH_NOTE_HEIGHT = TRUCK_BOX + 2 * (PLATE_GAP + PLATE_HEIGHT) + PLATE_SHADOW;
+const NOTE_ANCHOR = { x: 0.5, y: TRUCK_BOX / 2 / WITH_NOTE_HEIGHT };
+const NOTE_OFFSET = { x: 0, y: WITH_NOTE_HEIGHT / 2 - TRUCK_BOX / 2 };
+
 export type TruckMarkerProps = {
   coordinate: LatLng;
   /** The fill — `truckColour` / `truckColourOfTone`. */
@@ -85,6 +97,11 @@ export type TruckMarkerProps = {
   selected?: boolean;
   /** Crossing a stretch with no GPS readings — drawn see-through. */
   faded?: boolean;
+  /**
+   * A line under the truck, always shown — a quiet lorry's
+   * `No signal · last seen 20:09`. Beneath the plate when that shows.
+   */
+  note?: string | null;
   /** From the map's `onMapReady` — a picture taken before then is blank. */
   mapReady: boolean;
   zIndex?: number;
@@ -105,9 +122,33 @@ const Upright: React.FC<
     /** The truck too, turned inside the view — Apple's map only. */
     truck?: number | null;
   }
-> = ({ colour, source, plate, showPlate = true, plateColor, selected, faded, truck }) => (
-  <View style={plate ? styles.plated : styles.square}>
-    <View style={[plate ? styles.plated : styles.square, faded ? styles.faded : null]}>
+> = ({ colour, source, plate, showPlate = true, plateColor, selected, faded, note, truck }) => {
+  const box = note ? styles.noted : plate ? styles.plated : styles.square;
+  const plateView = plate ? (
+    <View
+      style={[
+        styles.plate,
+        plateColor ? { backgroundColor: plateColor } : null,
+        selected ? styles.plateSelected : null,
+        showPlate ? null : styles.hidden,
+      ]}
+    >
+      <Text style={selected ? styles.plateTextSelected : styles.plateText} numberOfLines={1}>
+        {plate}
+      </Text>
+    </View>
+  ) : null;
+  const noteView = note ? (
+    <View style={styles.note}>
+      <Text style={styles.noteText} numberOfLines={1}>
+        {note}
+      </Text>
+    </View>
+  ) : null;
+  const plateShown = Boolean(plate) && showPlate;
+  return (
+  <View style={box}>
+    <View style={[box, faded ? styles.faded : null]}>
       <View style={styles.square}>
         {truck !== undefined && truck !== null ? (
           <>
@@ -119,23 +160,23 @@ const Upright: React.FC<
         ) : null}
         {source ? <SourceBadge source={source} style={styles.badgeAt} /> : null}
       </View>
-      {plate ? (
-        <View
-          style={[
-            styles.plate,
-            plateColor ? { backgroundColor: plateColor } : null,
-            selected ? styles.plateSelected : null,
-            showPlate ? null : styles.hidden,
-          ]}
-        >
-          <Text style={selected ? styles.plateTextSelected : styles.plateText} numberOfLines={1}>
-            {plate}
-          </Text>
-        </View>
-      ) : null}
+      {note ? (
+        // The note straight under the truck while the plate is hidden.
+        plateShown ? (
+          <>
+            {plateView}
+            {noteView}
+          </>
+        ) : (
+          noteView
+        )
+      ) : (
+        plateView
+      )}
     </View>
   </View>
-);
+  );
+};
 
 /** Google: the truck turns natively; badge and plate ride an upright twin. */
 const AndroidTruck: React.FC<TruckMarkerProps> = props => {
@@ -149,6 +190,7 @@ const AndroidTruck: React.FC<TruckMarkerProps> = props => {
     plateColor,
     selected = false,
     faded = false,
+    note,
     mapReady,
     zIndex = 10,
     onPress,
@@ -161,7 +203,7 @@ const AndroidTruck: React.FC<TruckMarkerProps> = props => {
   );
   const uprightTracks = useMarkerSnapshot(
     mapReady,
-    [source ?? '', plate ?? '', showPlate ? 'p' : '', plateColor ?? '', selected ? 's' : '', faded ? 'f' : ''].join('|'),
+    [source ?? '', plate ?? '', showPlate ? 'p' : '', plateColor ?? '', selected ? 's' : '', faded ? 'f' : '', note ?? ''].join('|'),
   );
   return (
     <>
@@ -188,10 +230,10 @@ const AndroidTruck: React.FC<TruckMarkerProps> = props => {
           </View>
         </View>
       </Marker>
-      {source || plate ? (
+      {source || plate || note ? (
         <Marker
           coordinate={coordinate}
-          anchor={plate ? PLATE_ANCHOR : CENTRE}
+          anchor={note ? NOTE_ANCHOR : plate ? PLATE_ANCHOR : CENTRE}
           tracksViewChanges={uprightTracks}
           // Above the truck it labels, and passing a tap on to the same lorry.
           tappable={Boolean(onPress) || Boolean(title)}
@@ -210,18 +252,18 @@ const AndroidTruck: React.FC<TruckMarkerProps> = props => {
 
 /** Apple: one live view — the truck turned inside it, badge and plate upright. */
 const AppleTruck: React.FC<TruckMarkerProps> = props => {
-  const { coordinate, heading, plate, mapReady, zIndex = 10, onPress, title } = props;
+  const { coordinate, heading, plate, note, mapReady, zIndex = 10, onPress, title } = props;
   // 3° steps: the view re-lays out on every change, and nobody sees 1°.
   const turned = (Math.round(heading / 3) * 3) % 360;
   const tracks = useMarkerSnapshot(
     mapReady,
-    [props.colour, props.source ?? '', plate ?? '', props.showPlate === false ? '' : 'p', props.selected ? 's' : '', props.faded ? 'f' : '', turned].join('|'),
+    [props.colour, props.source ?? '', plate ?? '', props.showPlate === false ? '' : 'p', props.selected ? 's' : '', props.faded ? 'f' : '', note ?? '', turned].join('|'),
   );
   return (
     <Marker
       coordinate={coordinate}
-      anchor={plate ? PLATE_ANCHOR : CENTRE}
-      centerOffset={plate ? PLATE_OFFSET : NO_OFFSET}
+      anchor={note ? NOTE_ANCHOR : plate ? PLATE_ANCHOR : CENTRE}
+      centerOffset={note ? NOTE_OFFSET : plate ? PLATE_OFFSET : NO_OFFSET}
       tracksViewChanges={tracks}
       tappable={Boolean(onPress) || Boolean(title)}
       zIndex={zIndex}
@@ -244,6 +286,11 @@ const styles = StyleSheet.create({
   plated: {
     width: PLATE_WIDTH,
     height: WITH_PLATE_HEIGHT,
+    alignItems: 'center',
+  },
+  noted: {
+    width: NOTE_WIDTH,
+    height: WITH_NOTE_HEIGHT,
     alignItems: 'center',
   },
   faded: { opacity: 0.55 },
@@ -293,5 +340,19 @@ const styles = StyleSheet.create({
     borderColor: palette.goldDark,
   },
   plateText: font(7.5, '800', { color: palette.white, letterSpacing: 0.3 }),
+  /* A quiet lorry's note: the "No signal" grey, as the web panel draws it. */
+  note: {
+    marginTop: PLATE_GAP,
+    height: PLATE_HEIGHT,
+    maxWidth: NOTE_WIDTH,
+    justifyContent: 'center',
+    paddingHorizontal: s(6),
+    backgroundColor: MOTION_COLOURS.not_reporting.tint,
+    borderRadius: radius.xs,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: MOTION_COLOURS.not_reporting.colour,
+    ...shadows.subtle,
+  },
+  noteText: font(7.5, '800', { color: '#374151', letterSpacing: 0.2 }),
   plateTextSelected: font(7.5, '800', { color: palette.navy, letterSpacing: 0.3 }),
 });

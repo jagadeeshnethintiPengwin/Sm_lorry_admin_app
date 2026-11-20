@@ -62,6 +62,7 @@ const Thumb: React.FC<{
       <Image
         source={{ uri: photo.file.uri }}
         style={styles.thumbImage}
+        resizeMethod="resize"
         accessible
         accessibilityLabel={failed ? `${label}, failed to upload` : label}
       />

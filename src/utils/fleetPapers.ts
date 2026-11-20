@@ -181,6 +181,9 @@ export function papersAlert(
   return { tone: expired.length > 0 ? 'bad' : 'warn', message: lines.join(' · ') };
 }
 
+/** Papers welcome on file that never hold a driver back — a lorry has none. */
+const OPTIONAL_KINDS: ReadonlySet<string> = new Set(['PAN', 'PAN_BACK']);
+
 /**
  * How many of a record's papers the office has not approved — every paper,
  * not only the key ones, because that is what the server counts when it
@@ -195,6 +198,15 @@ export function unapprovedPapers(
   let pending = 0;
   let rejected = 0;
   for (const row of rows) {
+    /*
+     * Except a driver's PAN card: it is optional, and the server never holds a
+     * driver back for it (`driverPapersRefusal`). Counted, a rejected PAN put
+     * "Documents not approved yet (1 rejected) — approve them … before
+     * assigning this trip" under a driver New Trip was happy to assign.
+     */
+    if (OPTIONAL_KINDS.has(String(row.kind ?? '').toUpperCase())) {
+      continue;
+    }
     const state = reviewOf(row.reviewStatus);
     if (state === 'REJECTED') {
       rejected += 1;

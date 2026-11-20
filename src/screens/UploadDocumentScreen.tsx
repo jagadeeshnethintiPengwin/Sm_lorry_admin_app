@@ -1,24 +1,32 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import {
+  Image,
+  KeyboardAvoidingView,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 
 import {
   AppHeader,
-  DateField,
   Button,
   Card,
   Content,
+  DateField,
   FieldError,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   IconWell,
   ImageSourceSheet,
   Input,
   RadialGlow,
   Screen,
-  Toggle,
   ValidityChip,
 } from '@components/index';
 import { alpha, gradients, palette } from '@theme/colors';
@@ -27,16 +35,22 @@ import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s, wp } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { IconName } from '@components/common/Icon';
 import { vehicleService } from '@services/fleet.service';
+import { settingsService } from '@services/settings.service';
 import { uploadService } from '@services/upload.service';
-import { isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
+import { useApi } from '@hooks/useApi';
+import { authedImageSource, isImageDoc, resolveMediaUrl } from '@utils/mediaUrl';
 import {
-  checkDocumentDates,
-  dayAfter,
-  toDateInput,
-  validity,
-} from '@utils/documentDates';
+  UPLOAD_HINT,
+  paperEditPlan,
+  slotOf,
+  uploadFailureMessage,
+  type PaperOnFile,
+} from '@utils/documentUpload';
+import { dayAfter, toDateInput, validity } from '@utils/documentDates';
+import { docWarningDaysOf } from '@utils/operationsSettings';
 import { useDocumentPicker, useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
 
@@ -85,6 +99,8 @@ type StoredFile = {
   url: string;
   preview: string;
   type: string;
+  /** Read back from the server rather than picked here — no local copy. */
+  remote?: boolean;
 };
 
 /**
@@ -98,7 +114,20 @@ const existingFile = (url: string): StoredFile => ({
   url,
   preview: resolveMediaUrl(url) ?? url,
   type: isImageDoc(url) ? 'image/jpeg' : 'application/pdf',
+  remote: true,
 });
+
+/*
+ * What a thumbnail loads from.
+ *
+ * A file picked here previews from its local copy, which cannot fail. A scan
+ * already on file has no local copy, and `GET /uploads/*` sits behind the
+ * bearer guard — a bare `{ uri }` was answered 401, so reopening a filed paper
+ * showed an empty square where its scan should be. It goes with the session
+ * token instead, as every other stored picture in the app does.
+ */
+const previewSource = (file: StoredFile) =>
+  file.remote ? authedImageSource(file.url) ?? { uri: file.preview } : { uri: file.preview };
 
 /** `904 KB`, `1.2 MB` — the caption under an attached file. */
 const readableSize = (bytes: number): string => {
@@ -125,7 +154,8 @@ const readableSize = (bytes: number): string => {
  * that question, and asking it twice in one screen is noise.
  */
 export const UploadDocumentScreen: React.FC = () => {
-  const navigation = useNavigation();
+  const navigation =
+    useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route =
     useRoute<RouteProp<RootStackParamList, 'UploadDocument'>>();
 
@@ -139,6 +169,13 @@ export const UploadDocumentScreen: React.FC = () => {
   const kind = route.params?.kind ?? 'RC';
   const kindLabel = route.params?.kindLabel ?? 'RC Book';
   const form = DOC_FORM[kind] ?? DOC_FORM.RC;
+  /*
+   * Only the RC is a two-sided card. Insurance, fitness and PUC are one sheet
+   * each — the web panel and the vehicle's own paper list give them no back —
+   * yet every one of them was offered a BACK SIDE "required" here, inviting an
+   * `INS_BACK` record nothing else reads. A back already on file still shows.
+   */
+  const twoSided = slotOf(kind).twoSided;
 
   /*
    * Empty, because nothing has been uploaded.
@@ -162,7 +199,19 @@ export const UploadDocumentScreen: React.FC = () => {
    */
   const [issuedOn, setIssuedOn] = useState('');
   const [validTill, setValidTill] = useState('');
-  const [reminder, setReminder] = useState(true);
+  /*
+   * What the paper held when the screen opened — what a save is diffed
+   * against, so only what changed is sent (`paperEditPlan`). Empty until the
+   * read lands, or for a paper never filed.
+   */
+  const [onFile, setOnFile] = useState<PaperOnFile>({});
+  /*
+   * The fleet's document-warning lead time — Settings → Operations, shared
+   * with the web panel. The "Expiry Reminder" switch this replaces saved
+   * nothing anywhere: there is no per-paper reminder, only this one setting.
+   */
+  const storedSettings = useApi(() => settingsService.all(), []);
+  const warningDays = docWarningDaysOf(storedSettings.data?.operations);
 
   const [uploading, setUploading] = useState<'front' | 'back' | null>(null);
   const [saving, setSaving] = useState(false);
@@ -171,7 +220,6 @@ export const UploadDocumentScreen: React.FC = () => {
   // are all filled in, and the two dates agree with each other.
   const [errors, setErrors] = useState<{
     front?: string;
-    number?: string;
     issuedOn?: string;
     validTill?: string;
   }>({});
@@ -212,6 +260,12 @@ export const UploadDocumentScreen: React.FC = () => {
         if (!alive || !paper) {
           return;
         }
+        setOnFile({
+          number: paper.number ?? null,
+          issuedAt: paper.issuedAt ?? null,
+          expiresAt: paper.expiresAt ?? null,
+          fileUrl: paper.fileUrl ?? null,
+        });
         if (paper.number) {
           setDocNumber(prev => (prev ? prev : paper.number!.trim()));
         }
@@ -263,7 +317,11 @@ export const UploadDocumentScreen: React.FC = () => {
       setError(null);
       setUploading(side);
       try {
-        const stored = await uploadService.upload(file);
+        // Named, so the server keeps the vehicle's paper off the public file
+        // domain — an office upload with no kind is stored as public.
+        const stored = await uploadService.upload(file, {
+          kind: side === 'back' ? `${kind}_BACK` : kind,
+        });
         const held: StoredFile = {
           name: file.fileName,
           size: stored.size ?? file.fileSize,
@@ -278,65 +336,45 @@ export const UploadDocumentScreen: React.FC = () => {
           setBack(held);
         }
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : 'That file could not be uploaded',
-        );
+        // `uploadFailureMessage` turns multer's bare 413 into the 5 MB limit.
+        setError(uploadFailureMessage(err));
       } finally {
         setUploading(null);
       }
     },
-    [target],
+    [kind, target],
   );
 
   /**
-   * Files the scan against the truck's paper.
+   * Files the paper — a new scan, a corrected number or dates, or both.
    *
-   * The Save button called `goBack` and nothing else, so everything typed here
-   * was discarded — which is why `fileUrl` was null on every vehicle document
-   * in the fleet and the eye button had nothing to open.
+   * The Save button once called `goBack` and nothing else, which is why
+   * `fileUrl` was null on every vehicle document in the fleet. It then went
+   * the other way and demanded a front scan, a number and an expiry on every
+   * save, re-sending all three: a misread date could not be fixed without
+   * photographing the card again, and the re-sent number sent an approved
+   * paper back to PENDING. Now only what changed is sent, as the web viewer's
+   * "Edit number & dates" does (`paperEditPlan`).
    */
   const save = useCallback(async () => {
     if (saving) {
       return;
     }
-
-    /*
-     * Nothing is filed until the record is complete: the scan, the number and
-     * the expiry are all required. Each missing one is flagged against its own
-     * field rather than swallowed into a single line, so the operator sees at a
-     * glance what is left to fill.
-     */
-    /*
-     * The dates are held to the server's two rules — issued no later than
-     * today, expiring after the issue — in the server's own words, so the
-     * operator sees the same sentence here as the API would have sent back.
-     */
-    const dateErrors = checkDocumentDates({
+    const newFront = front && !front.remote ? front.url : null;
+    const newBack = back && !back.remote ? back.url : null;
+    const plan = paperEditPlan(kind, onFile, {
+      number: docNumber,
       issuedAt: issuedOn,
       expiresAt: validTill,
+      newFileUrl: newFront,
     });
-    const nextErrors: {
-      front?: string;
-      number?: string;
-      issuedOn?: string;
-      validTill?: string;
-    } = {};
-    if (!front) {
-      nextErrors.front = 'Attach the front of the document.';
-    }
-    if (!docNumber.trim()) {
-      nextErrors.number = `Enter the ${form.numberLabel.toLowerCase()}.`;
-    }
-    if (dateErrors.issuedAt) {
-      nextErrors.issuedOn = dateErrors.issuedAt;
-    }
-    if (!validTill) {
-      nextErrors.validTill = 'Choose the expiry date.';
-    } else if (dateErrors.expiresAt) {
-      nextErrors.validTill = dateErrors.expiresAt;
-    }
+    const nextErrors = {
+      front: plan.errors.front,
+      issuedOn: plan.errors.issuedAt,
+      validTill: plan.errors.expiresAt,
+    };
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
+    if (nextErrors.front || nextErrors.issuedOn || nextErrors.validTill) {
       setError(null);
       return;
     }
@@ -346,35 +384,39 @@ export const UploadDocumentScreen: React.FC = () => {
       return;
     }
 
+    // Nothing moved: leave, as the web form does, without a write.
+    if (Object.keys(plan.patch).length === 0 && !newBack) {
+      navigation.goBack();
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
-      const vehicle = await vehicleService.get(ownerId);
-      const rows = Array.isArray(vehicle.documents)
-        ? (vehicle.documents as Array<{ id: string; kind: string }>)
-        : [];
-      // File against the paper the caller chose. Filing every kind against the
-      // RC row is exactly the bug this replaces — pick Insurance and it landed
-      // on the RC. Each kind has its own pre-seeded row.
-      const paper = rows.find(row => row.kind === kind);
-      if (!paper) {
-        throw new Error(`That vehicle has no ${kindLabel} record to file against`);
+      if (Object.keys(plan.patch).length > 0) {
+        const vehicle = await vehicleService.get(ownerId);
+        const rows = Array.isArray(vehicle.documents)
+          ? (vehicle.documents as Array<{ id: string; kind: string }>)
+          : [];
+        /*
+         * File against the paper the caller chose — each kind has its own row.
+         * A lorry added before the four rows were seeded may have none for
+         * this kind; it is created then, by kind, through the same upsert the
+         * back of a card uses, rather than refused.
+         */
+        const paper = rows.find(row => row.kind === kind);
+        if (paper) {
+          await vehicleService.saveDocument(paper.id, plan.patch);
+        } else {
+          await vehicleService.saveDocumentByKind(ownerId, { kind, ...plan.patch });
+        }
       }
-
-      await vehicleService.saveDocument(paper.id, {
-        fileUrl: front!.url,
-        number: docNumber.trim(),
-        // Only when given: an absent issue date leaves the one on file alone.
-        ...(issuedOn ? { issuedAt: issuedOn } : {}),
-        expiresAt: validTill,
-      });
-      // The back of the card is a separate record: the papers table holds one
-      // row per [vehicleId, kind], so the reverse cannot share the front's row.
-      // Filed under `${kind}_BACK`, and only when a back scan was attached.
-      if (back) {
+      // The back of the card is a separate record (`${kind}_BACK`), filed only
+      // when a new back scan was attached on this visit.
+      if (newBack) {
         await vehicleService.saveDocumentByKind(ownerId, {
           kind: `${kind}_BACK`,
-          fileUrl: back.url,
+          fileUrl: newBack,
         });
       }
       navigation.goBack();
@@ -388,12 +430,11 @@ export const UploadDocumentScreen: React.FC = () => {
   }, [
     back,
     docNumber,
-    form.numberLabel,
     front,
     issuedOn,
     kind,
-    kindLabel,
     navigation,
+    onFile,
     ownerId,
     saving,
     validTill,
@@ -415,6 +456,15 @@ export const UploadDocumentScreen: React.FC = () => {
         padding left them almost touching the edges. Only the horizontal side
         is overridden — the vertical rhythm between cards is unchanged.
       */}
+      {/*
+        * Lifts the form, the error line and the footer clear of the
+        * keyboard, which otherwise sits over the number field being typed
+        * into. Both platforms: see `FORM_KEYBOARD_BEHAVIOR`.
+        */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
       <Content contentStyle={styles.page}>
         {/* Document type hero */}
         <LinearGradient
@@ -467,8 +517,9 @@ export const UploadDocumentScreen: React.FC = () => {
                   /* The local file, so it appears instantly and cannot 401 —
                      `GET /uploads/*` is behind the bearer guard. */
                   <Image
-                    source={{ uri: front.preview }}
+                    source={previewSource(front)}
                     style={styles.previewThumb}
+                    resizeMethod="resize"
                   />
                 ) : (
                   <View style={styles.previewTile}>
@@ -524,7 +575,9 @@ export const UploadDocumentScreen: React.FC = () => {
               <Text style={styles.emptyTitle}>
                 {uploading === 'front' ? 'Uploading…' : 'Upload front side'}
               </Text>
-              <Text style={styles.emptyMeta}>Both sides required</Text>
+              <Text style={styles.emptyMeta}>
+                {twoSided ? 'Both sides required' : 'Not uploaded yet'}
+              </Text>
             </View>
             <View style={styles.tagRed}>
               <Text style={styles.tagRedText}>FRONT</Text>
@@ -533,7 +586,9 @@ export const UploadDocumentScreen: React.FC = () => {
         )}
         {errors.front ? <FieldError>{errors.front}</FieldError> : null}
 
-        {/* BACK SIDE */}
+        {/* BACK SIDE — the RC's, or a back already on file. */}
+        {twoSided || back ? (
+          <>
         <Text style={[styles.section, styles.sectionGap]}>
           BACK SIDE{' '}
           {back ? (
@@ -556,8 +611,9 @@ export const UploadDocumentScreen: React.FC = () => {
                   /* The local file, so it appears instantly and cannot 401 —
                      `GET /uploads/*` is behind the bearer guard. */
                   <Image
-                    source={{ uri: back.preview }}
+                    source={previewSource(back)}
                     style={styles.previewThumb}
+                    resizeMethod="resize"
                   />
                 ) : (
                   <View style={styles.previewTile}>
@@ -618,23 +674,23 @@ export const UploadDocumentScreen: React.FC = () => {
             </Pressable>
           )}
         </View>
+          </>
+        ) : null}
 
         {/* Document details */}
         <Text style={[styles.section, styles.sectionGap]}>DOCUMENT DETAILS</Text>
         <Card padding={12}>
+          {/*
+            Optional, as on the web: a scan can be replaced, or a date fixed,
+            without retyping it. Sent only when it differs from the one on
+            file — a changed number sends the paper back for review.
+          */}
           <Input
             label={form.numberLabel}
-            required
             value={docNumber}
-            onChangeText={text => {
-              setDocNumber(text);
-              if (errors.number) {
-                setErrors(prev => ({ ...prev, number: undefined }));
-              }
-            }}
+            onChangeText={setDocNumber}
             placeholder={form.numberPlaceholder}
             autoCapitalize="characters"
-            error={errors.number}
             marginBottom={10}
             inputStyle={styles.numberInput}
           />
@@ -668,7 +724,7 @@ export const UploadDocumentScreen: React.FC = () => {
             <View style={styles.dateCol}>
               <DateField
                 label="Valid Till"
-                required
+                required={!onFile.expiresAt}
                 value={validTill}
                 onChange={iso => {
                   setValidTill(iso);
@@ -692,8 +748,20 @@ export const UploadDocumentScreen: React.FC = () => {
           ) : null}
         </Card>
 
-        {/* Reminder toggle */}
-        <Card padding={11} marginBottom={0} style={styles.reminderRow}>
+        {/*
+          The expiry warning, as it really works: one lead time for the whole
+          fleet, set in Settings → Operations ("Document Warning (days)", the
+          web panel's field). This was a per-paper switch that saved nothing —
+          there is no per-paper reminder to save it to. Tapping opens the
+          setting.
+        */}
+        <Card
+          padding={11}
+          marginBottom={0}
+          style={styles.reminderRow}
+          onPress={() => navigation.navigate('OperationsSettings')}
+          accessibilityLabel={`Expiry warning, ${warningDays} days before. Change it in Operations settings`}
+        >
           <IconWell
             icon="bell-ring"
             size={38}
@@ -703,14 +771,13 @@ export const UploadDocumentScreen: React.FC = () => {
             borderRadius={radius.lg}
           />
           <View style={styles.reminderBody}>
-            <Text style={styles.reminderTitle}>Expiry Reminder</Text>
-            <Text style={styles.reminderMeta}>Notify 30 days before expiry</Text>
+            <Text style={styles.reminderTitle}>Expiry Warning</Text>
+            <Text style={styles.reminderMeta}>
+              {warningDays} days before expiry · the fleet-wide setting in
+              Operations
+            </Text>
           </View>
-          <Toggle
-            value={reminder}
-            onValueChange={setReminder}
-            accessibilityLabel="Expiry reminder"
-          />
+          <Icon name="chevron-right" size={14} color={palette.slate400} />
         </Card>
       </Content>
 
@@ -744,6 +811,7 @@ export const UploadDocumentScreen: React.FC = () => {
           onPress={save}
         />
       </Footer>
+      </KeyboardAvoidingView>
 
       <ImageSourceSheet
         visible={target !== null}
@@ -752,13 +820,14 @@ export const UploadDocumentScreen: React.FC = () => {
         onGallery={() => attach(fromGallery)}
         onDocument={() => attach(pickDocument)}
         title={target === 'back' ? 'Back Side' : 'Front Side'}
-        subtitle="JPG · PNG · PDF · Max 5 MB"
+        subtitle={UPLOAD_HINT}
       />
     </Screen>
   );
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   /** Page gutter, as a share of the display rather than a scaled mock value. */
   page: { paddingHorizontal: wp(5) },
   hero: {

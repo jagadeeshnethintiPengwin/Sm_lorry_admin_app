@@ -1,5 +1,6 @@
 import { palette } from '@theme/colors';
 import type { LiveTrip } from '@services/fleet.service';
+import { tripPhase } from './tripPhase';
 
 /**
  * How a row of the live board is read — one set of rules for every surface.
@@ -254,6 +255,166 @@ export function isPlottable(
   return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }
 
+/* ============================================================ quiet feeds */
+
+/**
+ * Whether a lorry can be placed, and whether that place is current — the web
+ * panel's `signalOf`, rule for rule.
+ *
+ * `live` — a position that is still a whereabouts. `stale` — the feed went
+ * quiet: drawn grey at its last known spot, never dropped (a server that
+ * predates the contract dropped the point, so such a row is listed with its
+ * last-seen time and simply not drawn). `none` — nothing has ever reported.
+ */
+export type Signal = 'live' | 'stale' | 'none';
+
+type SignalRow = {
+  location?: { lat: number; lng: number } | null;
+  lastSeenAt?: string | null;
+  lastPingAt?: string | null;
+  stale?: boolean;
+};
+
+/** When the lorry was last heard from — the contract's `lastSeenAt`, else `lastPingAt`. */
+export function lastSeenOf(row: Pick<SignalRow, 'lastSeenAt' | 'lastPingAt'>): string | null {
+  return row.lastSeenAt ?? row.lastPingAt ?? null;
+}
+
+export function signalOf(row: SignalRow): Signal {
+  const seen = lastSeenOf(row);
+  if (!isPlottable(row.location)) {
+    return seen ? 'stale' : 'none';
+  }
+  if (typeof row.stale === 'boolean') {
+    return row.stale ? 'stale' : 'live';
+  }
+  /*
+   * No verdict: a server before the contract. It dropped any position it no
+   * longer trusted (half an hour on a trip, a week for a lorry in the yard),
+   * so one it still sends is current — only the age check it already made.
+   */
+  return 'live';
+}
+
+const IST_OFFSET_MS = 330 * 60_000;
+const DAY_MS = 86_400_000;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const two = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * `20:09` today, `yesterday 20:09`, `5 Oct, 20:09` before that (with the year
+ * once it is not this one) — India time, worked out by hand so every phone
+ * and every test reads the same clock. Null without a usable time.
+ */
+export function lastSeenClock(
+  at: string | number | Date | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (at === null || at === undefined || at === '') {
+    return null;
+  }
+  const ms = at instanceof Date ? at.getTime() : typeof at === 'number' ? at : Date.parse(at);
+  if (!Number.isFinite(ms)) {
+    return null;
+  }
+  const local = new Date(ms + IST_OFFSET_MS);
+  const time = `${two(local.getUTCHours())}:${two(local.getUTCMinutes())}`;
+  const days =
+    Math.floor((now + IST_OFFSET_MS) / DAY_MS) - Math.floor((ms + IST_OFFSET_MS) / DAY_MS);
+  if (days <= 0) {
+    return time;
+  }
+  if (days === 1) {
+    return `yesterday ${time}`;
+  }
+  const year = local.getUTCFullYear();
+  const thisYear = new Date(now + IST_OFFSET_MS).getUTCFullYear();
+  return `${local.getUTCDate()} ${MONTHS[local.getUTCMonth()]}${
+    year === thisYear ? '' : ` ${year}`
+  }, ${time}`;
+}
+
+/** The label on a quiet lorry's truck: `No signal · last seen 20:09`. */
+export function noSignalNote(at: string | null | undefined, now: number = Date.now()): string {
+  const clock = lastSeenClock(at, now);
+  return clock ? `No signal · last seen ${clock}` : 'No signal';
+}
+
+/** The line on a quiet lorry's card: `No signal since 20:09`, or `No position yet`. */
+export function noSignalSince(at: string | null | undefined, now: number = Date.now()): string {
+  const clock = lastSeenClock(at, now);
+  return clock ? `No signal since ${clock}` : 'No position yet';
+}
+
+/** The feed that last placed a lorry, as the quiet line names it. */
+export function feedName(source: string | null | undefined): string | null {
+  if (source === 'tracker') {
+    return 'GPS unit';
+  }
+  // `last-known` is the driver's own last ping, kept on their row — the phone.
+  return source === 'app' || source === 'last-known' ? 'Driver mobile' : null;
+}
+
+/**
+ * What the trip screens say when the position has gone stale — the web
+ * panel's words exactly: which feed fell quiet, when, and the one thing that
+ * brings it back.
+ */
+export function quietFeedLine(
+  source: string | null | undefined,
+  at: string | null | undefined,
+  now: number = Date.now(),
+): string {
+  const clock = lastSeenClock(at, now);
+  const who = source === 'tracker' ? 'The lorry\u2019s GPS unit' : 'Driver\u2019s phone';
+  return `${who} ${clock ? `last reported at ${clock}` : 'has not reported yet'} \u2014 ask the driver to open the SMT Driver app`;
+}
+
+/** A position on a trip's tracking feed (`/trips/:id/tracking`). */
+export type TrackingFix = {
+  lat: number;
+  lng: number;
+  recordedAt?: string | null;
+  source?: string | null;
+};
+
+/**
+ * The lorry's position on a trip's tracking feed, live or not — the web
+ * panel's `trackingFixOf`.
+ *
+ * The contract keeps the last known `location` with `lastSeenAt` and `stale`;
+ * a server before it moved a stale point to `lastSeen` and nulled `location`.
+ * Either way this hands back the point to draw, when it was taken, which feed
+ * took it and whether it is still a whereabouts.
+ */
+export function trackingFixOf(
+  tracking:
+    | {
+        location?: TrackingFix | null;
+        lastSeen?: TrackingFix | null;
+        lastSeenAt?: string | null;
+        stale?: boolean;
+      }
+    | null
+    | undefined,
+): { fix: TrackingFix | null; at: string | null; source: string | null; signal: Signal } {
+  if (!tracking) {
+    return { fix: null, at: null, source: null, signal: 'none' };
+  }
+  const live = isPlottable(tracking.location) ? tracking.location! : null;
+  const fix = live ?? (isPlottable(tracking.lastSeen) ? tracking.lastSeen! : null);
+  const at = tracking.lastSeenAt ?? fix?.recordedAt ?? null;
+  const source = fix?.source ?? null;
+  if (!fix) {
+    return { fix: null, at, source, signal: at ? 'stale' : 'none' };
+  }
+  if (typeof tracking.stale === 'boolean') {
+    return { fix, at, source, signal: tracking.stale ? 'stale' : 'live' };
+  }
+  // No verdict (an older server): `location` was only sent while fresh, `lastSeen` after.
+  return { fix, at, source, signal: live !== null ? 'live' : 'stale' };
+}
+
 /** Whole seconds since the last fix; `null` when there has never been one. */
 export function fixAgeSeconds(
   at: string | null | undefined,
@@ -338,6 +499,13 @@ export function toneOf(row: LiveTrip, now: number = Date.now()): FleetTone {
   if (!isPlottable(row.location)) {
     return 'no_signal';
   }
+  /*
+   * Past the server's half hour the position is kept — grey at its last known
+   * spot — but the lorry is not reporting, whatever the unit last said.
+   */
+  if (signalOf(row) === 'stale') {
+    return 'no_signal';
+  }
   // Off a trip and not being driven: in the yard, whatever the unit says.
   if (row.status === 'IDLE' && row.motion !== 'moving') {
     return 'yard';
@@ -376,6 +544,10 @@ export function truckOf(
   if (!row) {
     return { tone: null, heading: null, source: null };
   }
+  // Gone quiet: the "No signal" grey, facing north, the clock badge.
+  if (signalOf(row) === 'stale') {
+    return { tone: 'no_signal', heading: 0, source: 'last-known' };
+  }
   return {
     tone: mapTone(toneOf(row, now), row.motion),
     heading: typeof row.heading === 'number' ? row.heading : null,
@@ -403,7 +575,7 @@ export function bucketOf(row: LiveTrip, tone: FleetTone): FleetBucket {
  * lorry's own unit reported one; the phone feed carries none.
  */
 export function pillOf(
-  row: LiveTrip,
+  row: LiveTrip & { events?: unknown },
   tone: FleetTone,
 ): { label: string; kind: PillKind } {
   if (row.status === 'IDLE') {
@@ -415,10 +587,20 @@ export function pillOf(
   if (tone === 'no_signal') {
     return { label: 'NO SIGNAL', kind: 'no_signal' };
   }
+  /*
+   * IN_TRANSIT is set at Start, before the pickup. A lorry still driving out
+   * to load (or standing at the pickup) is said to be, rather than reading
+   * like one carrying the load — from the timeline where the row has one,
+   * else the board's distance summary.
+   */
+  const phase = row.status === 'IN_TRANSIT' ? tripPhase(row) : null;
   if (tone === 'moving') {
-    return { label: `MOVING${speedSuffix(row.speedKmph)}`, kind: 'moving' };
+    return {
+      label: `${phase === 'started' ? 'TO PICKUP' : 'MOVING'}${speedSuffix(row.speedKmph)}`,
+      kind: 'moving',
+    };
   }
-  if (row.status === 'SCHEDULED') {
+  if (row.status === 'SCHEDULED' || phase === 'at-pickup') {
     return { label: 'AT PICKUP', kind: 'at_pickup' };
   }
   return tone === 'idling'

@@ -86,6 +86,25 @@ describe('lapsedPapers', () => {
     );
     expect(lapsedPapers(undefined, NOW)).toEqual([]);
   });
+
+  /*
+   * A new lorry's four placeholders arrive stamped EXPIRING with no date — the
+   * server's default for a paper nobody has filed. They are not running out:
+   * the banner read "Fitness certificate is expiring · Insurance is expiring ·
+   * …" on a lorry added a minute ago (the web's B11, seen in the app too).
+   */
+  it('does not call a dateless placeholder "expiring"', () => {
+    const fresh = ['RC', 'INS', 'FIT', 'PUC'].map(kind => ({
+      kind,
+      expiresAt: null,
+      health: 'EXPIRING',
+    }));
+    expect(lapsedPapers(fresh, NOW)).toEqual([]);
+    // A real date still counts, whatever was stamped.
+    expect(
+      lapsedPapers([{ kind: 'INS', expiresAt: '2026-10-10', health: 'EXPIRING' }], NOW),
+    ).toEqual([{ kind: 'INS', label: 'insurance', state: 'EXPIRING' }]);
+  });
 });
 
 describe('fix freshness', () => {

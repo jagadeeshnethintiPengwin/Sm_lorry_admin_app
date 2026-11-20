@@ -106,9 +106,16 @@ export const DRIVER_SORTS = [
 // --------------------------------------------------------------- customers
 
 /**
- * The states an account can be filed under — the web panel's list and the
- * Add Customer form's, together, spelled out in full as both store them (the
- * server filters `state` by exact match, so an abbreviation finds nothing).
+ * The states an account can be filed under — the web panel's `STATES`
+ * (`lib/customers.ts`), word for word and in its order, spelled out in full as
+ * it stores them (the server filters `state` by exact match, so an
+ * abbreviation finds nothing).
+ *
+ * The phone's list carried a sixth, Maharashtra, that the panel never offers:
+ * an account filed under it here could not be found by the panel's state
+ * filter, nor picked again in its edit form. An account already stored under a
+ * state off this list is still shown and kept by the edit form, which offers
+ * the stored value as an option of its own.
  */
 export const CUSTOMER_STATES: readonly string[] = [
   'Telangana',
@@ -116,7 +123,6 @@ export const CUSTOMER_STATES: readonly string[] = [
   'Tamil Nadu',
   'Karnataka',
   'Kerala',
-  'Maharashtra',
 ];
 
 // ------------------------------------------------------------------ shared
@@ -140,4 +146,34 @@ export function listParams(
     }
   }
   return params;
+}
+
+// ------------------------------------------------------------ live trip
+
+/**
+ * The vehicles list's trip line — the web table's wording.
+ *
+ * Under the trip-completion rule a lorry stays held after its delivery, until
+ * the customer confirms and the office approves. The web list says so —
+ * "Awaiting approval · #SMT181" once the trip carries `deliveredAt` — while
+ * the phone read "On trip" to the end, so a lorry standing at the drop waiting
+ * on the office could not be told from one still on the road. Null for a lorry
+ * on no trip.
+ */
+export function liveTripLine(
+  trip: { reference?: string | null; deliveredAt?: string | null } | null | undefined,
+): { lead: string; reference: string; awaiting: boolean } | null {
+  if (!trip) {
+    return null;
+  }
+  const reference = trip.reference ? `#${trip.reference}` : '';
+  const awaiting = Boolean(trip.deliveredAt);
+  const lead = awaiting
+    ? reference
+      ? 'Awaiting approval · '
+      : 'Awaiting approval'
+    : reference
+      ? 'On trip '
+      : 'On a trip';
+  return { lead, reference, awaiting };
 }

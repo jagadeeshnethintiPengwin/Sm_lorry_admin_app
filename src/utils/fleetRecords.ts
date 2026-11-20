@@ -3,8 +3,10 @@ import {
   carriesExpiry,
   documentLabel,
   liveHealth,
+  storedHealthWithoutDate,
   type DateLike,
 } from './documentDates';
+import { PHASE_SHORT, tripPhase, type PhaseSource } from './tripPhase';
 
 /**
  * The record behind a lorry or a driver — its trip history, what it has
@@ -72,11 +74,24 @@ export const TRIP_STATUS_META: Record<string, { label: string; tone: TripTone }>
   CANCELLED: { label: 'CANCELLED', tone: 'red' },
 };
 
-export const tripStatusMeta = (status: string | null | undefined) =>
-  TRIP_STATUS_META[String(status ?? '').toUpperCase()] ?? {
+/**
+ * `trip`, when given, words a running one by its phase — the server sets
+ * IN_TRANSIT at Start, so a trip still heading to its pickup is not yet
+ * "in transit" (see `tripPhase`).
+ */
+export const tripStatusMeta = (
+  status: string | null | undefined,
+  trip?: PhaseSource | null,
+): { label: string; tone: TripTone } => {
+  const meta = TRIP_STATUS_META[String(status ?? '').toUpperCase()] ?? {
     label: String(status ?? '—').replace(/_/g, ' '),
     tone: 'navy' as TripTone,
   };
+  const phase = trip ? tripPhase({ ...trip, status }) : null;
+  return phase === 'started' || phase === 'at-pickup'
+    ? { ...meta, label: PHASE_SHORT[phase].toUpperCase() }
+    : meta;
+};
 
 /** `Vizag → Hyderabad`, or a dash for a trip with no booking behind it. */
 export function tripRoute(trip: Pick<HistoryTrip, 'booking'>): string {
@@ -141,8 +156,9 @@ type PaperRow = {
  * Not from the stored `health`: that is stamped when a paper is saved and
  * nothing re-reads it, so a policy saved in good time last year still said
  * VALID after it lapsed. A paper with no date on file falls back to what was
- * stamped; a card's back and the truck's photos carry no date of their own and
- * are left out.
+ * stamped — except the EXPIRING the server gives every placeholder a new lorry
+ * starts with (see `storedHealthWithoutDate`); a card's back and the truck's
+ * photos carry no date of their own and are left out.
  */
 export function lapsedPapers(
   documents: unknown,
@@ -155,9 +171,8 @@ export function lapsedPapers(
     if (!kind || kind.endsWith('_BACK') || !carriesExpiry(kind)) {
       continue;
     }
-    const live = liveHealth(row.expiresAt, now);
-    const stored = String(row.health ?? '').toUpperCase();
-    const state = live ?? (stored === 'EXPIRED' || stored === 'EXPIRING' ? stored : null);
+    // No date: the stamp, less the EXPIRING every unfiled placeholder carries.
+    const state = liveHealth(row.expiresAt, now) ?? storedHealthWithoutDate(row.health);
     if (state === 'EXPIRED' || state === 'EXPIRING') {
       out.push({ kind, label: documentLabel(kind), state });
     }
@@ -174,4 +189,42 @@ export function lapsedLine(papers: readonly LapsedPaper[]): string {
       return `${name} ${p.state === 'EXPIRED' ? 'has expired' : 'is expiring'}`;
     })
     .join(' · ');
+}
+
+/**
+ * The trip a driver is on now, as the profile's Current Trip card draws it.
+ *
+ * The web profile takes it from the driver's *own* trips — the one IN_TRANSIT
+ * (`DriverProfile.tsx`). The app matched the live board on the plate of the
+ * lorry assigned to the driver, so a driver running a trip in another lorry
+ * (a swap after a breakdown, a reassignment) read "Not on a trip right now".
+ *
+ * Now the trip comes from the driver's trips, and the live board row with the
+ * same trip id supplies the distance and route it carries; when the board has
+ * no row for it (yet), the history row is enough to name it and open it.
+ */
+export function driverCurrentTrip<
+  Live extends { tripId: string; reference?: string; route?: string },
+>(
+  ownTrips: readonly HistoryTrip[] | null | undefined,
+  board: readonly Live[] | null | undefined,
+): Live | { tripId: string; reference: string; route: string; status: string } | null {
+  const current = (ownTrips ?? []).find(
+    trip => String(trip.status ?? '').toUpperCase() === 'IN_TRANSIT',
+  );
+  if (!current) {
+    return null;
+  }
+  const row = (board ?? []).find(item => item.tripId === current.id);
+  if (row) {
+    return row;
+  }
+  const pickup = current.booking?.pickupPlace?.trim();
+  const drop = current.booking?.dropPlace?.trim();
+  return {
+    tripId: current.id,
+    reference: current.reference,
+    route: pickup || drop ? `${pickup || '—'} → ${drop || '—'}` : '',
+    status: String(current.status),
+  };
 }

@@ -239,9 +239,10 @@ describe('Fleet replay — one lorry alone', () => {
     await act(async () => {
       rows(root).find(r => r.plate === 'TS09UB8801')!.press();
     });
-    expect(vm.markers.map(m => m.id)).toEqual(['TS09UB8801']);
-    expect(vm.paths?.map(p => p.id)).toEqual(['TS09UB8801:1h|all']);
-    expect(vm.fitKey).toBe('replay:1h|all:solo:TS09UB8801');
+    // Keyed by unit — a lorry's box and its driver's phone are two trails.
+    expect(vm.markers.map(m => m.id)).toEqual(['tracker:TS09UB8801']);
+    expect(vm.paths?.map(p => p.id)).toEqual(['tracker:TS09UB8801:1h|all']);
+    expect(vm.fitKey).toBe('replay:1h|all:solo:tracker:TS09UB8801');
     expect(vm.fitCoordinates).toHaveLength(3);
     expect(vm.fitCoordinates?.[0]).toMatchObject({ latitude: 12.9, longitude: 83.2 });
     expect(saysPart(root, 'Showing TS09UB8801 only')).toBe(true);
@@ -256,18 +257,18 @@ describe('Fleet replay — one lorry alone', () => {
     await act(async () => {
       rows(root).find(r => r.plate === 'AP31TE6165')!.press();
     });
-    expect(vm.markers.map(m => m.id)).toEqual(['AP31TE6165']);
+    expect(vm.markers.map(m => m.id)).toEqual(['tracker:AP31TE6165']);
     await act(async () => {
       rows(root).find(r => r.plate === 'AP31TE6165')!.press();
     });
-    expect(vm.markers.map(m => m.id)).toEqual(['AP31TE6165']);
+    expect(vm.markers.map(m => m.id)).toEqual(['tracker:AP31TE6165']);
   });
 
   it('does the same for a lorry tapped on the map, and "Show all" brings the rest back', async () => {
     const root = await render();
     const allKey = vm.fitKey;
     await act(async () => vm.onSelectMarker('KA01C2222'));
-    expect(vm.markers.map(m => m.id)).toEqual(['KA01C2222']);
+    expect(vm.markers.map(m => m.id)).toEqual(['tracker:KA01C2222']);
     await pressLabel(root, 'Show all lorries');
     expect(vm.markers).toHaveLength(5);
     expect(vm.paths).toHaveLength(5);
@@ -291,7 +292,8 @@ describe('Fleet replay — one lorry alone', () => {
     await act(async () => vm.onSelectMarker('AP39ZZ0001'));
     expect(vm.markers).toHaveLength(1);
     await pressLabel(root, '3 hours');
-    expect(mockTrails).toHaveBeenLastCalledWith({ minutes: '180' });
+    // Every unit — the drivers' phones too.
+    expect(mockTrails).toHaveBeenLastCalledWith({ minutes: '180', phones: '1' });
     expect(vm.markers).toHaveLength(5);
     expect(saysPart(root, 'only')).toBe(false);
   });
@@ -301,7 +303,7 @@ describe('Fleet replay — finding a lorry', () => {
   it('filters the list by plate or place when there are more than four', async () => {
     const root = await render();
     const field = root.findAll(n => n.type === TextInput)[0];
-    expect(field.props.placeholder).toBe('Find among 5 lorries — plate or place');
+    expect(field.props.placeholder).toBe('Find among 5 units — plate, driver or place');
     await act(async () => field.props.onChangeText('6165'));
     expect(rows(root).map(r => r.plate)).toEqual(['AP31TE6165']);
     await act(async () => field.props.onChangeText('bengaluru'));
@@ -319,20 +321,20 @@ describe('Fleet replay — finding a lorry', () => {
 
   it('searches every unit in the picker, with each lorry’s distance, and loads the one picked alone', async () => {
     const root = await render();
-    expect(saysPart(root, 'All lorries · search a registration')).toBe(true);
-    await pressLabel(root, 'All lorries. Search a registration');
+    expect(saysPart(root, 'All lorries · search a plate, driver or mobile')).toBe(true);
+    await pressLabel(root, 'All lorries. Search a plate, driver or mobile');
     const sheet = mockSheet.props!;
-    expect(sheet.plates).toEqual([
-      'AP31TE6165',
-      'AP39ZZ0001',
-      'GJ05AA0001',
-      'KA01C2222',
-      'MH12ZZ9999',
-      'TS09UB8801',
+    expect(sheet.units.map((u: { id: string }) => u.id)).toEqual([
+      'tracker:AP31TE6165',
+      'tracker:AP39ZZ0001',
+      'tracker:GJ05AA0001',
+      'tracker:KA01C2222',
+      'tracker:MH12ZZ9999',
+      'tracker:TS09UB8801',
     ]);
-    expect(sheet.noteFor('AP31TE6165')).toBe('41.6 km');
+    expect(sheet.noteFor('tracker:AP31TE6165')).toBe('41.6 km');
     // A unit with no readings in the window has nothing to say.
-    expect(sheet.noteFor('GJ05AA0001')).toBeNull();
+    expect(sheet.noteFor('tracker:GJ05AA0001')).toBeNull();
 
     mockTrails.mockResolvedValue({ ...TRAILS, vehicles: [TRAILS.vehicles[0]] });
     await act(async () => sheet.onPick('AP31TE6165'));
@@ -342,7 +344,7 @@ describe('Fleet replay — finding a lorry', () => {
     // Clear → all lorries.
     mockTrails.mockResolvedValue(TRAILS);
     await pressLabel(root, 'Show all lorries');
-    expect(mockTrails).toHaveBeenLastCalledWith({ minutes: '60' });
+    expect(mockTrails).toHaveBeenLastCalledWith({ minutes: '60', phones: '1' });
     expect(vm.markers).toHaveLength(5);
   });
 

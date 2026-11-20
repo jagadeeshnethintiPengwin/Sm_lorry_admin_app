@@ -98,3 +98,64 @@ describe('useServerPages', () => {
     expect(latest?.items).toEqual([]);
   });
 });
+
+describe('useServerPages — re-reads', () => {
+  it('shows a retry after a failed first page as loading, then the rows', async () => {
+    let release: (value: Page<Row>) => void = () => undefined;
+    const fetchPage = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Server down'))
+      .mockReturnValueOnce(new Promise<Page<Row>>(resolve => (release = resolve)));
+    await act(async () => {
+      TestRenderer.create(<Probe filter="x" fetchPage={fetchPage} />);
+    });
+    await flush();
+    expect(latest?.error).toBe('Server down');
+
+    let done: Promise<void> = Promise.resolve();
+    act(() => {
+      done = latest!.refresh();
+    });
+    expect(latest?.loading).toBe(true);
+    expect(latest?.refreshing).toBe(false);
+    expect(latest?.error).toBeNull();
+
+    await act(async () => {
+      release(page([{ id: 'a' }], 1));
+      await done;
+    });
+    expect(latest?.loading).toBe(false);
+    expect(latest?.items.map(r => r.id)).toEqual(['a']);
+  });
+
+  it('keeps the rows and a standing error through a quiet refresh', async () => {
+    let release: (value: Page<Row>) => void = () => undefined;
+    const fetchPage = jest
+      .fn()
+      .mockResolvedValueOnce(page([{ id: 'a' }, { id: 'b' }], 3))
+      .mockRejectedValueOnce(new Error('Could not load more'))
+      .mockReturnValueOnce(new Promise<Page<Row>>(resolve => (release = resolve)));
+    await act(async () => {
+      TestRenderer.create(<Probe filter="y" fetchPage={fetchPage} />);
+    });
+    await flush();
+    await act(async () => {
+      latest?.loadMore();
+    });
+    await flush();
+    expect(latest?.error).toBe('Could not load more');
+
+    act(() => {
+      latest!.refresh();
+    });
+    expect(latest?.refreshing).toBe(true);
+    expect(latest?.error).toBe('Could not load more');
+    expect(latest?.items.map(r => r.id)).toEqual(['a', 'b']);
+
+    await act(async () => {
+      release(page([{ id: 'a' }, { id: 'b' }], 3));
+    });
+    expect(latest?.error).toBeNull();
+    expect(latest?.refreshing).toBe(false);
+  });
+});

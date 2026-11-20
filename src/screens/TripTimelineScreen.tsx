@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 
@@ -28,6 +28,7 @@ import {
   kmProgress,
   type TripDistance,
 } from '@utils/distance';
+import { tripPhase } from '@utils/tripPhase';
 
 /**
  * Screen 20 — Trip Timeline.
@@ -175,7 +176,25 @@ function buildSteps(trip: AdminTrip | null): TimelineStep[] {
     return steps;
   }
 
-  if (status === 'IN_TRANSIT') {
+  /*
+   * The live step says where the run really is. IN_TRANSIT is set at Start,
+   * before the pickup, so it read "In Transit" while the lorry was still
+   * driving out to load; the timeline's own pickup milestones decide it.
+   */
+  const phase = tripPhase(trip);
+  if (phase === 'started' || phase === 'at-pickup') {
+    steps.push({
+      title: phase === 'started' ? 'Heading to pickup' : 'At pickup',
+      detail:
+        phase === 'started'
+          ? 'Trip started — driving out to load'
+          : 'Waiting for the load to be confirmed aboard',
+      state: 'current',
+      icon: phase === 'started' ? 'truck' : 'map-pin',
+      badge: 'LIVE',
+      tone: 'navy',
+    });
+  } else if (status === 'IN_TRANSIT') {
     steps.push({
       title: 'In Transit',
       detail:
@@ -203,10 +222,27 @@ export const TripTimelineScreen: React.FC = () => {
   const route = useRoute<RouteProp<RootStackParamList, 'TripTimeline'>>();
   const { tripId } = route.params;
 
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, refreshing, error, refetch } = useApi(
     () => tripService.get(tripId),
     [tripId],
+    { cacheKey: 'trip-timeline' },
   );
+
+  /*
+   * Pull to refresh: the timeline of a running trip grows while it is read,
+   * and nothing else re-reads it short of leaving the screen. The spinner is
+   * the pull's own, so a quiet re-read on returning does not spin it.
+   */
+  const [pulled, setPulled] = useState(false);
+  const pullToRefresh = useCallback(() => {
+    setPulled(true);
+    refetch();
+  }, [refetch]);
+  useEffect(() => {
+    if (!refreshing) {
+      setPulled(false);
+    }
+  }, [refreshing]);
 
   const steps = useMemo(() => buildSteps(data), [data]);
 
@@ -226,12 +262,26 @@ export const TripTimelineScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content safeBottom>
+      <Content
+        safeBottom
+        refreshControl={
+          <RefreshControl
+            refreshing={pulled}
+            onRefresh={pullToRefresh}
+            tintColor={palette.navy}
+          />
+        }
+      >
+        {/* "this trip" read "No this trip yet" when the trip was not found;
+            the words now match Trip Details. A failed re-read keeps the
+            timeline on screen. */}
         <ListState
           loading={loading}
-          error={error}
+          error={data ? null : error}
           empty={!data}
-          what="this trip"
+          what="trip"
+          emptyIcon="truck"
+          emptyHint="This trip could not be found."
           onRetry={refetch}
         />
 

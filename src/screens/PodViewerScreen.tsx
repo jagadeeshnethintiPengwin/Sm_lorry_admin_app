@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 
@@ -28,6 +29,8 @@ import { documentService, tripService } from '@services/fleet.service';
 import { exportTripPod } from '@services/tripReport.service';
 import { resolveMediaUrl } from '@utils/mediaUrl';
 import { distanceOf, formatPlanned } from '@utils/distance';
+import { tripStatusLabel } from '@utils/tripPhase';
+import { tripDocIsPdf } from '@utils/tripDocuments';
 import { useApi } from '@hooks/useApi';
 
 /**
@@ -44,6 +47,10 @@ const spanOf = (from?: string | null, to?: string | null): string => {
     return '—';
   }
   const mins = Math.max(0, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 60000));
+  // An unreadable stamp drew "NaNm".
+  if (!Number.isFinite(mins)) {
+    return '—';
+  }
   const h = Math.floor(mins / 60);
   return h ? `${h}h ${mins % 60}m` : `${mins}m`;
 };
@@ -66,9 +73,22 @@ export const PodViewerScreen: React.FC = () => {
    * now comes from the trip it belongs to.
    */
   const trip = useApi(() => tripService.get(tripId), [tripId]);
-  const photos = useApi(() => documentService.podPhotos(tripId), [tripId]);
-
   const record = (trip.data ?? null) as Record<string, any> | null;
+  /*
+   * Asked for by the trip's own id once it is known. A notification opens this
+   * screen with the trip's reference (`/trips/SMT181/pod`), and photos are
+   * filed against the id — asking with the reference answered "no photos" on
+   * a trip that had four.
+   */
+  const photoTripId = record?.id ? String(record.id) : '';
+  const photos = useApi(
+    () =>
+      photoTripId
+        ? documentService.podPhotos(photoTripId)
+        : Promise.resolve([] as Awaited<ReturnType<typeof documentService.podPhotos>>),
+    [photoTripId],
+  );
+
   const booking = record?.booking;
   const shots = photos.data ?? [];
 
@@ -138,7 +158,16 @@ export const PodViewerScreen: React.FC = () => {
   ];
 
   const tripInfo = [
-    { label: 'CUSTOMER', value: booking?.customer?.company ?? booking?.customer?.contactName ?? '—' },
+    {
+      label: 'CUSTOMER',
+      // The customer's name sits on their user, as on every other screen —
+      // an individual customer has no company and read "—" here.
+      value:
+        booking?.customer?.company ||
+        booking?.customer?.user?.name ||
+        booking?.customer?.contactName ||
+        '—',
+    },
     { label: 'DRIVER', value: record?.driver?.user?.name ?? '—' },
     { label: 'VEHICLE', value: record?.vehicle?.registration ?? '—' },
     {
@@ -161,10 +190,21 @@ export const PodViewerScreen: React.FC = () => {
       .map((w: string) => w[0]?.toUpperCase() ?? '')
       .join('') || '—';
 
+  // Opened on the same resolved link the tile draws from.
   const openPhoto = useCallback(
     (url: string) => () => {
-      Linking.openURL(url).catch(() => undefined);
+      Linking.openURL(resolveMediaUrl(url) ?? url).catch(() => undefined);
     },
+    [],
+  );
+
+  /*
+   * Tiles whose image did not draw — a link that expired or a file that will
+   * not decode — say so, as the web gallery does, rather than sitting blank.
+   */
+  const [broken, setBroken] = useState<Record<string, true>>({});
+  const markBroken = useCallback(
+    (id: string) => () => setBroken(prev => ({ ...prev, [id]: true })),
     [],
   );
 
@@ -179,9 +219,10 @@ export const PodViewerScreen: React.FC = () => {
 
       {/* The footer below clears the home indicator once the PDF is offered. */}
       <Content safeBottom={!(record && delivered)}>
+        {/* A failed re-read keeps the proof on screen. */}
         <ListState
           loading={trip.loading}
-          error={trip.error}
+          error={record ? null : trip.error}
           empty={!trip.loading && !trip.error && !record}
           what="proof of delivery"
           emptyIcon="check"
@@ -257,7 +298,7 @@ export const PodViewerScreen: React.FC = () => {
                     hour: 'numeric',
                     minute: '2-digit',
                   })
-                : (record?.status ?? '—')}
+                : tripStatusLabel(record) || '—'}
             </Text>
           </View>
         </LinearGradient>
@@ -306,6 +347,22 @@ export const PodViewerScreen: React.FC = () => {
           <Card padding={14}>
             <Text style={styles.noPhotos}>Loading photos…</Text>
           </Card>
+        ) : photos.error && !shots.length ? (
+          /* A failed read is not "no photos" — on the record a dispute is
+             settled on, that difference matters. */
+          <Card padding={14}>
+            <Pressable
+              onPress={photos.refetch}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading the delivery photos"
+              style={({ pressed }) => [styles.photoRetry, pressed && styles.pressed]}
+            >
+              <Icon name="alert-circle" size={14} color={palette.red} />
+              <Text style={styles.photoRetryText}>
+                Could not load the photos. Tap to try again.
+              </Text>
+            </Pressable>
+          </Card>
         ) : !shots.length ? (
           <Card padding={14}>
             <Text style={styles.noPhotos}>
@@ -313,36 +370,63 @@ export const PodViewerScreen: React.FC = () => {
             </Text>
           </Card>
         ) : (
+          /*
+            Three to a row, as the web gallery lays them out. Each tile was
+            `flex: 1` in a wrapping row, which never wraps — a delivery with
+            eight photos drew eight slivers on one line.
+          */
           <View style={styles.photoGrid}>
-            {shots.map(shot => (
-              <Pressable
-                key={shot.id}
-                onPress={openPhoto(shot.url)}
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${shot.name}`}
-                style={({ pressed }) => [
-                  styles.photoWrap,
-                  pressed && styles.pressed,
-                ]}
-              >
-                {/*
-                  A signed link, which is what makes this render at all.
-                  
-                  `<Image>` sends no Authorization header, and `/uploads/:name`
-                  is guarded — the stored `fileUrl` would come back 401 and
-                  draw a grey box. `podPhotos` exchanges each one for a link
-                  that authorises that single file.
-                */}
-                <Image
-                  source={{ uri: resolveMediaUrl(shot.url) ?? shot.url }}
-                  style={styles.photo}
-                  resizeMode="cover"
-                />
-                <View style={styles.expand}>
-                  <Icon name="expand" size={11} color={palette.navy} />
-                </View>
-              </Pressable>
-            ))}
+            {shots.map(shot => {
+              // The proof of delivery may be a scanned PDF; `<Image>` draws
+              // nothing for one, so it gets a file tile that opens it.
+              const pdf = tripDocIsPdf({ name: shot.name, fileUrl: shot.url });
+              return (
+                <Pressable
+                  key={shot.id}
+                  onPress={openPhoto(shot.url)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${shot.name}`}
+                  style={({ pressed }) => [
+                    styles.photoCell,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.photoWrap}>
+                    {pdf || broken[shot.id] ? (
+                      <View style={[styles.photo, styles.fileTile]}>
+                        <Icon
+                          name={pdf ? 'file-text' : 'image'}
+                          size={20}
+                          color={palette.slate400}
+                        />
+                        <Text style={styles.fileTileText} numberOfLines={1}>
+                          {pdf ? 'PDF' : 'Unavailable'}
+                        </Text>
+                      </View>
+                    ) : (
+                      /*
+                        A signed link, which is what makes this render at all.
+
+                        `<Image>` sends no Authorization header, and
+                        `/uploads/:name` is guarded — the stored `fileUrl`
+                        would come back 401 and draw a grey box. `podPhotos`
+                        exchanges each one for a link that authorises that
+                        single file.
+                      */
+                      <Image
+                        source={{ uri: resolveMediaUrl(shot.url) ?? shot.url }}
+                        style={styles.photo}
+                        resizeMode="cover"
+                        onError={markBroken(shot.id)}
+                      />
+                    )}
+                    <View style={styles.expand}>
+                      <Icon name="expand" size={11} color={palette.navy} />
+                    </View>
+                  </View>
+                </Pressable>
+              );
+            })}
           </View>
         )}
 
@@ -502,19 +586,37 @@ const styles = StyleSheet.create({
   photoGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    // Negative margins absorb each photo's trailing right/bottom margin, so the
-    // growing tiles still end flush and the space below stays s(10).
+    // The negative margin absorbs the last tile's right padding in each row,
+    // so the row ends flush and the space below stays s(10).
     marginRight: -s(8),
     marginBottom: s(10) - s(8),
   },
   noPhotos: font(11, '600', { color: palette.slate500 }),
-  photoWrap: { flex: 1, marginRight: s(8), marginBottom: s(8) },
+  photoRetry: { flexDirection: 'row', alignItems: 'center' },
+  photoRetryText: {
+    ...font(11, '600', { color: palette.slate500 }),
+    flex: 1,
+    marginLeft: s(8),
+  },
+  // A third of the row each; the gutter is padding inside the cell, so three
+  // always fit and a fourth starts the next row.
+  photoCell: { width: '33.333%', paddingRight: s(8), paddingBottom: s(8) },
+  photoWrap: { position: 'relative' },
   photo: {
     height: s(88),
     borderRadius: radius.lg,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
+  },
+  fileTile: {
+    backgroundColor: palette.surfaceAlt,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+  },
+  fileTileText: {
+    ...font(9, '800', { color: palette.slate500 }),
+    marginTop: s(4),
   },
   expand: {
     position: 'absolute',

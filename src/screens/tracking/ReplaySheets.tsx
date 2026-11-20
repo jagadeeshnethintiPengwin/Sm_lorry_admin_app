@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import {
   Animated,
   Easing,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -43,8 +44,9 @@ import {
   withIstDate,
   withIstTime,
 } from './replayWindows';
-import { matchPlates } from './plateSearch';
-import { SearchField } from './ui';
+import { toValidDate } from './helpers';
+import { matchUnits, subtitleQuery, type UnitOption } from './units';
+import { SearchField, SearchHighlight } from './ui';
 
 /**
  * The Replay view's two sheets: a custom start–end range, and the lorry to
@@ -64,12 +66,20 @@ const IST_ZONE = 'Asia/Kolkata';
  * reanimated's entering/exiting presets do not play on the New Architecture.
  * Exported for the Fleet screen's Sort sheet, so both rise the same way.
  */
+/**
+ * A dismiss that plays the sheet's exit first. A plain `onClose` unmounts the
+ * window at once; passed one of these, a control slides the sheet back down
+ * and only then hands off — so a pick or a tap-away leaves the way it came in.
+ */
+export type SheetClose = (after: () => void) => void;
+
 export const SheetModal: React.FC<{
   title: string;
   subtitle: string;
   icon: IconName;
   onClose: () => void;
-  children: React.ReactNode;
+  /** Plain nodes, or a function given the animated close for its own controls. */
+  children: React.ReactNode | ((closeWith: SheetClose) => React.ReactNode);
 }> = ({ title, subtitle, icon, onClose, children }) => (
   <Modal
     visible
@@ -92,11 +102,12 @@ const SheetFrame: React.FC<{
   subtitle: string;
   icon: IconName;
   onClose: () => void;
-  children: React.ReactNode;
+  children: React.ReactNode | ((closeWith: SheetClose) => React.ReactNode);
 }> = ({ title, subtitle, icon, onClose, children }) => {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const rise = useRef(new Animated.Value(0)).current;
+  const closing = useRef(false);
 
   useEffect(() => {
     Animated.timing(rise, {
@@ -107,66 +118,104 @@ const SheetFrame: React.FC<{
     }).start();
   }, [rise]);
 
+  /*
+   * Slide the sheet back down, then hand off — so dismissing it, or picking a
+   * lorry from it, leaves with the same motion it arrived on instead of the
+   * window blinking out over the map. Guarded so a second tap mid-slide (two
+   * quick picks, a pick and a tap-away) does not start the exit twice or fire
+   * the handoff twice.
+   */
+  const closeWith = useCallback<SheetClose>(
+    after => {
+      if (closing.current) {
+        return;
+      }
+      closing.current = true;
+      Animated.timing(rise, {
+        toValue: 0,
+        duration: 200,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }).start(() => after());
+    },
+    [rise],
+  );
+
   const bottom = Math.max(insets.bottom, initialWindowMetrics?.insets.bottom ?? 0);
   const top = Math.max(insets.top, initialWindowMetrics?.insets.top ?? 0);
 
+  /*
+   * The lorry sheet types into a search at its top. A Modal is a window of its
+   * own: iOS never resizes it for the keyboard, and Android's edge-to-edge
+   * modal (translucent bars) does not either — so a search that narrowed the
+   * list to a few rows shrank the sheet down behind the keyboard, field and
+   * all. Padded clear of the keyboard here (the upload sheet's way), with the
+   * sheet allowed to shrink, so its search stays on screen and the list
+   * scrolls in what is left.
+   */
   return (
     <View style={styles.scrim}>
       <Pressable
         style={styles.backdrop}
-        onPress={onClose}
+        onPress={() => closeWith(onClose)}
         accessibilityRole="button"
         accessibilityLabel="Dismiss"
       />
-      <Animated.View
-        accessibilityViewIsModal
-        style={[
-          styles.sheet,
-          {
-            maxHeight: height - top - s(16),
-            paddingBottom: bottom + s(12),
-            opacity: rise,
-            transform: [
-              {
-                translateY: rise.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [s(60), 0],
-                }),
-              },
-            ],
-          },
-        ]}
+      <KeyboardAvoidingView
+        behavior="padding"
+        style={[styles.avoid, { paddingTop: top + s(16) }]}
+        pointerEvents="box-none"
       >
-        <View style={styles.handle} />
-        <View style={styles.head}>
-          <IconWell
-            icon={icon}
-            size={36}
-            iconSize={17}
-            backgroundColor={palette.goldTint}
-            color={palette.gold}
-            borderRadius={radius.lg}
-          />
-          <View style={styles.headBody}>
-            <Text style={styles.title} numberOfLines={1}>
-              {title}
-            </Text>
-            <Text style={styles.sub} numberOfLines={2}>
-              {subtitle}
-            </Text>
+        <Animated.View
+          accessibilityViewIsModal
+          style={[
+            styles.sheet,
+            {
+              maxHeight: height - top - s(16),
+              paddingBottom: bottom + s(12),
+              opacity: rise,
+              transform: [
+                {
+                  translateY: rise.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [s(60), 0],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <View style={styles.handle} />
+          <View style={styles.head}>
+            <IconWell
+              icon={icon}
+              size={36}
+              iconSize={17}
+              backgroundColor={palette.goldTint}
+              color={palette.gold}
+              borderRadius={radius.lg}
+            />
+            <View style={styles.headBody}>
+              <Text style={styles.title} numberOfLines={1}>
+                {title}
+              </Text>
+              <Text style={styles.sub} numberOfLines={2}>
+                {subtitle}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => closeWith(onClose)}
+              hitSlop={s(8)}
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+              style={({ pressed }) => [styles.close, pressed ? styles.pressed : null]}
+            >
+              <Icon name="x" size={15} color={palette.slate500} />
+            </Pressable>
           </View>
-          <Pressable
-            onPress={onClose}
-            hitSlop={s(8)}
-            accessibilityRole="button"
-            accessibilityLabel="Close"
-            style={({ pressed }) => [styles.close, pressed ? styles.pressed : null]}
-          >
-            <Icon name="x" size={15} color={palette.slate500} />
-          </Pressable>
-        </View>
-        {children}
-      </Animated.View>
+          {typeof children === 'function' ? children(closeWith) : children}
+        </Animated.View>
+      </KeyboardAvoidingView>
     </View>
   );
 };
@@ -287,7 +336,7 @@ export const ReplayRangeSheet: React.FC<{
         {open && Platform.OS === 'ios' ? (
           <View style={styles.wheel}>
             <DateTimePicker
-              value={new Date(value)}
+              value={toValidDate(value)}
               mode={open}
               display="spinner"
               timeZoneName={IST_ZONE}
@@ -367,7 +416,7 @@ export const ReplayRangeSheet: React.FC<{
 
       {picker && Platform.OS === 'android' ? (
         <DateTimePicker
-          value={new Date(picker.field === 'from' ? from : to)}
+          value={toValidDate(picker.field === 'from' ? from : to)}
           mode={picker.mode}
           display="default"
           timeZoneName={IST_ZONE}
@@ -421,38 +470,66 @@ const PickChip: React.FC<{
  * The web panel's `PlatePicker`.
  */
 export const ReplayLorrySheet: React.FC<{
-  plates: readonly string[];
+  /** Every unit to pick from — lorries' WheelsEye boxes and drivers' phones. */
+  units: readonly UnitOption[];
+  /** The unit replayed alone (its unit id); null for all of them. */
   selected: string | null;
-  /** A word beside a plate — its distance in this window, when it has readings. */
-  noteFor?: (plate: string) => string | null;
+  /** A word beside a unit — its distance in this window, when it has readings. */
+  noteFor?: (unitId: string) => string | null;
   onClose: () => void;
-  onPick: (plate: string | null) => void;
-}> = memo(({ plates, selected, noteFor, onClose, onPick }) => {
+  onPick: (unitId: string | null) => void;
+}> = memo(({ units, selected, noteFor, onClose, onPick }) => {
   const [query, setQuery] = useState('');
-  // "All lorries" leads while nothing is typed; a search lists only plates.
+  // "All lorries" leads while nothing is typed; a search lists only units.
   const typed = query.trim().length > 0;
-  const shown = useMemo(() => (typed ? matchPlates(plates, query) : plates), [plates, query, typed]);
+  const shown = useMemo(() => (typed ? matchUnits(units, query) : units), [units, query, typed]);
 
-  const option = (plate: string | null) => {
-    const on = plate === selected;
-    const note = plate && noteFor ? noteFor(plate) : null;
+  const option = (unit: UnitOption | null, closeWith: SheetClose) => {
+    const id = unit?.id ?? null;
+    const on = id === selected;
+    const note = unit && noteFor ? noteFor(unit.id) : null;
+    const phone = unit?.kind === 'phone';
     return (
       <Pressable
-        key={plate ?? '*'}
-        onPress={() => onPick(plate)}
+        key={id ?? '*'}
+        // Slide the sheet down first, then load the lorry — the map it reveals
+        // is already framed on that lorry's trail.
+        onPress={() => closeWith(() => onPick(id))}
         accessibilityRole="button"
         accessibilityState={{ selected: on }}
-        accessibilityLabel={plate ? `${plate}${note ? `, ${note}` : ''}` : 'All lorries'}
+        accessibilityLabel={
+          unit
+            ? `${unit.title}${phone ? ', driver mobile' : ''}${note ? `, ${note}` : ''}`
+            : 'All lorries'
+        }
         style={({ pressed }) => [
           styles.option,
           on ? styles.optionOn : null,
           pressed ? styles.pressed : null,
         ]}
       >
-        <Icon name={plate ? 'truck' : 'layers'} size={14} color={on ? palette.navy : palette.slate500} />
-        <Text style={[styles.optionText, plate ? styles.optionPlate : null]} numberOfLines={1}>
-          {plate ?? 'All lorries'}
-        </Text>
+        <Icon
+          name={unit ? (phone ? 'smartphone' : 'truck') : 'layers'}
+          size={14}
+          color={phone ? palette.goldText : on ? palette.navy : palette.slate500}
+        />
+        <View style={styles.optionBody}>
+          {/* The digits typed, lit up in the plate. */}
+          <SearchHighlight
+            text={unit ? unit.title : 'All lorries'}
+            query={unit ? query : ''}
+            style={[styles.optionText, unit?.registration ? styles.optionPlate : null]}
+            numberOfLines={1}
+          />
+          {unit?.subtitle ? (
+            <SearchHighlight
+              text={unit.subtitle}
+              query={subtitleQuery(unit, query)}
+              style={styles.optionSub}
+              numberOfLines={1}
+            />
+          ) : null}
+        </View>
         {note ? <Text style={styles.optionNote}>{note}</Text> : null}
         {on ? <Icon name="check" size={15} color={palette.gold} /> : null}
       </Pressable>
@@ -462,34 +539,38 @@ export const ReplayLorrySheet: React.FC<{
   return (
     <SheetModal
       title="Lorry"
-      subtitle="Replay one lorry alone, or the whole fleet"
+      subtitle="Replay one lorry or driver’s phone alone, or the whole fleet"
       icon="truck"
       onClose={onClose}
     >
-      <View style={styles.search}>
-        <SearchField
-          value={query}
-          onChange={setQuery}
-          placeholder="Search registration — e.g. 6165"
-          accessibilityLabel="Search lorries"
-        />
-      </View>
-      <ScrollView
-        bounces={false}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {typed ? null : option(null)}
-        {shown.map(plate => option(plate))}
-        {shown.length === 0 ? (
-          <Text style={styles.noMatch}>No lorry matches “{query.trim()}”.</Text>
-        ) : null}
-      </ScrollView>
-      <Text style={styles.listFoot}>
-        {typed
-          ? `${shown.length} of ${plates.length} ${plates.length === 1 ? 'lorry' : 'lorries'}`
-          : `${plates.length} ${plates.length === 1 ? 'lorry' : 'lorries'}`}
-      </Text>
+      {closeWith => (
+        <>
+          <View style={styles.search}>
+            <SearchField
+              value={query}
+              onChange={setQuery}
+              placeholder="Plate, driver or mobile — e.g. 6165"
+              accessibilityLabel="Search lorries and drivers"
+            />
+          </View>
+          <ScrollView
+            bounces={false}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {typed ? null : option(null, closeWith)}
+            {shown.map(unit => option(unit, closeWith))}
+            {shown.length === 0 ? (
+              <Text style={styles.noMatch}>No lorry or driver matches “{query.trim()}”.</Text>
+            ) : null}
+          </ScrollView>
+          <Text style={styles.listFoot}>
+            {typed
+              ? `${shown.length} of ${units.length} ${units.length === 1 ? 'unit' : 'units'}`
+              : `${units.length} ${units.length === 1 ? 'unit' : 'units'}`}
+          </Text>
+        </>
+      )}
     </SheetModal>
   );
 });
@@ -499,7 +580,10 @@ const styles = StyleSheet.create({
 
   scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  avoid: { flex: 1, justifyContent: 'flex-end' },
   sheet: {
+    // Shrinks into the room the keyboard leaves; its list scrolls inside.
+    flexShrink: 1,
     backgroundColor: palette.white,
     borderTopLeftRadius: radius.sheet,
     borderTopRightRadius: radius.sheet,
@@ -593,7 +677,9 @@ const styles = StyleSheet.create({
     borderColor: palette.border,
   },
   optionOn: { borderColor: palette.gold, backgroundColor: palette.goldTint },
-  optionText: { ...font(12, '700', { color: palette.navy }), flex: 1, marginLeft: s(10) },
+  optionBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
+  optionText: font(12, '700', { color: palette.navy }),
+  optionSub: { ...font(9.5, '600', { color: palette.slate500 }), marginTop: s(1) },
   optionPlate: { letterSpacing: 0.5 },
   optionNote: { ...font(9.5, '600', { color: palette.slate500 }), marginRight: s(8) },
   listFoot: {

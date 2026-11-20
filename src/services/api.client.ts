@@ -5,6 +5,7 @@ import {
 } from '@env';
 import { session } from './storage';
 import { apiLog } from './api.log';
+import { installHttpCache } from './apiCacheAdapter';
 
 /**
  * Axios instance shared by every service. Screens never call the network
@@ -183,6 +184,15 @@ export const apiClient: AxiosInstance = axios.create({
   headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
 });
 
+/*
+ * App-level read cache, installed on the one client every service uses: GETs
+ * are de-duplicated, reused for a short window, and fall back to the last good
+ * copy offline, so screens stop re-fetching what they just fetched. Writes and
+ * an explicit refresh bypass it; real-time reads are never cached. See
+ * `apiCacheAdapter`.
+ */
+installHttpCache(apiClient);
+
 /** Attaches the bearer token to every non-anonymous request. */
 apiClient.interceptors.request.use(
   async (config: InternalAxiosRequestConfig) => {
@@ -212,11 +222,29 @@ apiClient.interceptors.request.use(
  *
  * Uses a bare axios call rather than `apiClient`, so a failure here cannot
  * re-enter the interceptor below and recurse.
+ *
+ * Three outcomes, and only one of them ends the session:
+ *
+ *   - `token`: renewed — the request is replayed with it;
+ *   - `ended`: the server said no (400/401/403) — the refresh token is spent,
+ *     revoked or the account is blocked, so the session is cleared;
+ *   - `failed`: the question was never answered — a 5xx during a deploy, a
+ *     429, a timeout, no signal. This used to clear the session too, so one
+ *     bad minute on the server signed every operator out mid-task. The tokens
+ *     are kept and the next request simply tries again.
  */
-async function renewSession(): Promise<string | null> {
+export type Renewal =
+  | { kind: 'token'; token: string }
+  | { kind: 'ended' }
+  | { kind: 'failed'; error: ApiError };
+
+/** The statuses with which `/auth/refresh` says the session is over. */
+const SESSION_OVER = new Set([400, 401, 403]);
+
+export async function renewSession(): Promise<Renewal> {
   const refreshToken = session.getRefreshToken();
   if (!refreshToken) {
-    return null;
+    return { kind: 'ended' };
   }
   try {
     const { data } = await axios.post<{
@@ -226,12 +254,46 @@ async function renewSession(): Promise<string | null> {
       timeout: DEFAULT_TIMEOUT,
       headers: { 'Content-Type': 'application/json' },
     });
+    /*
+     * Signed out (or in as someone else) while this was in flight: the pair
+     * belongs to a session that is over, and storing it would quietly sign the
+     * handset back in behind the login form.
+     */
+    if (session.getRefreshToken() !== refreshToken) {
+      return { kind: 'ended' };
+    }
+    if (!data?.token) {
+      return {
+        kind: 'failed',
+        error: new ApiError(
+          'The server could not renew your session just now. Try again in a minute.',
+          502,
+        ),
+      };
+    }
     session.save(data.token, data.refreshToken ?? refreshToken);
-    return data.token;
-  } catch {
-    // The refresh token is spent or revoked; the session is genuinely over.
-    session.clear();
-    return null;
+    return { kind: 'token', token: data.token };
+  } catch (error) {
+    const status = (error as AxiosError | undefined)?.response?.status ?? 0;
+    if (SESSION_OVER.has(status)) {
+      // Only the session this verdict is about — not one signed in since.
+      if (session.getRefreshToken() === refreshToken) {
+        session.clear();
+      }
+      return { kind: 'ended' };
+    }
+    const timedOut = (error as AxiosError | undefined)?.code === 'ECONNABORTED';
+    return {
+      kind: 'failed',
+      error: new ApiError(
+        status
+          ? 'The server could not renew your session just now. Try again in a minute.'
+          : timedOut
+            ? 'Request timed out'
+            : 'No connection. Check your network and try again.',
+        status || (timedOut ? 408 : 0),
+      ),
+    };
   }
 }
 
@@ -243,13 +305,91 @@ async function renewSession(): Promise<string | null> {
  * and every refresh after the first would present a token the previous one had
  * already rotated away — turning a recoverable expiry into a forced logout.
  */
-let renewal: Promise<string | null> | null = null;
+let renewal: Promise<Renewal> | null = null;
 
-function renewOnce(): Promise<string | null> {
+/*
+ * The slot is cleared by the shared promise itself, whatever it settles to —
+ * a resolved "ended" or "failed" left cached would hand every later 401 the
+ * same stale answer and the session could never be renewed again.
+ */
+export function renewOnce(): Promise<Renewal> {
   renewal ??= renewSession().finally(() => {
     renewal = null;
   });
   return renewal;
+}
+
+/**
+ * Who is told when a session ends in the middle of use.
+ *
+ * Clearing the tokens was all this client used to do when the server refused
+ * a session — the refresh token revoked, the password reset by another admin,
+ * access removed. Nothing navigated, so the operator was left on whatever
+ * screen they had open, with every panel and every poll failing on a 401 until
+ * they found Logout or killed the app. The web panel sends a 401 that survives
+ * its one retry straight to sign-in (`client-api.ts` → `signOut`); the app now
+ * does the same, through whatever subscribes here — the root navigator, which
+ * is the one place that can reset the stack.
+ *
+ * A listener rather than an import of the navigator: every service imports
+ * this file, and the navigator imports screens that import services, so the
+ * dependency has to point this way round.
+ */
+type SessionEndedListener = () => void;
+
+const sessionEndedListeners = new Set<SessionEndedListener>();
+
+export function onSessionEnded(listener: SessionEndedListener): () => void {
+  sessionEndedListeners.add(listener);
+  return () => {
+    sessionEndedListeners.delete(listener);
+  };
+}
+
+/**
+ * The bearer whose ending was last announced.
+ *
+ * A screen fires several requests at once, so a dead session arrives as a
+ * burst of 401s that all share one refused renewal. Each would otherwise
+ * reset the stack again, wiping the sign-in form while it was being typed in.
+ */
+let announcedEnd: string | null = null;
+
+/**
+ * Announces that the session a request carried is over.
+ *
+ * Only that session, and only once:
+ *
+ *   - a request sent with no bearer (sign-in, the code steps) has no session
+ *     to end — its 401 is "wrong password", not "signed out";
+ *   - the `/auth/*` calls answer for themselves — `logout` is sent after the
+ *     tokens are already cleared and may well 401, and that is not news;
+ *   - a session signed in since the request left is a different one, and is
+ *     left alone — the same rule `renewSession` keeps for the tokens.
+ */
+function announceSessionEnded(request: InternalAxiosRequestConfig): void {
+  const sent = request.headers?.Authorization;
+  const bearer = typeof sent === 'string' ? sent : null;
+  if (!bearer || (request.url ?? '').replace(/^\/+/, '').startsWith('auth/')) {
+    return;
+  }
+  const current = session.getToken();
+  if (current && `Bearer ${current}` !== bearer) {
+    return;
+  }
+  // Whatever is left of it goes too — the web's `endSession` does the same.
+  session.clear();
+  if (announcedEnd === bearer) {
+    return;
+  }
+  announcedEnd = bearer;
+  sessionEndedListeners.forEach(listener => {
+    try {
+      listener();
+    } catch {
+      // One listener failing must not stop the others, or the rejection.
+    }
+  });
 }
 
 /**
@@ -315,7 +455,17 @@ apiClient.interceptors.response.use(
       session.getRefreshToken()
     ) {
       request.retried = true;
-      const token = await renewOnce();
+      const renewed = await renewOnce();
+      /*
+       * The renewal could not be asked, so the session stands — and this
+       * request is answered with why, not with the 401 that started it. A 401
+       * reads as "signed out" to every caller (the splash clears the session
+       * on one), which is exactly what a server blip must not cause.
+       */
+      if (renewed.kind === 'failed') {
+        return Promise.reject(renewed.error);
+      }
+      const token = renewed.kind === 'token' ? renewed.token : null;
       /*
        * A multipart upload cannot be replayed from here: React Native consumes
        * a FormData's file parts on the first send, so re-issuing this config
@@ -328,6 +478,21 @@ apiClient.interceptors.response.use(
         request.headers.Authorization = `Bearer ${token}`;
         return apiClient(request);
       }
+      /*
+       * The server refused the renewal: the session is over, and the operator
+       * goes back to sign-in rather than staying on a screen that can only
+       * fail from here on.
+       */
+      if (renewed.kind === 'ended') {
+        announceSessionEnded(request);
+      }
+    } else if (error.response?.status === 401 && request) {
+      /*
+       * A 401 that survived its one retry, or one with no refresh token to
+       * try: either way nothing can renew this session. The web panel signs
+       * out on exactly this (`client-api.ts:71`).
+       */
+      announceSessionEnded(request);
     }
 
     if (error.response) {

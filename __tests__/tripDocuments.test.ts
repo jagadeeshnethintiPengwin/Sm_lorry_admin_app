@@ -59,7 +59,7 @@ describe('kinds', () => {
 describe('tripDocumentsOf', () => {
   const TRIP = 'trip-1';
 
-  it('marks the trip’s own papers editable and the customer’s booking scans view-only', () => {
+  it('tells the trip’s own papers from the booking’s, and lets the office edit both', () => {
     const rows = tripDocumentsOf({
       tripId: TRIP,
       listed: [
@@ -70,7 +70,8 @@ describe('tripDocumentsOf', () => {
     const byId = Object.fromEntries(rows.map(r => [r.id, r]));
     expect(byId.a.editable).toBe(true);
     expect(byId.a.origin).toBe('trip');
-    expect(byId.b.editable).toBe(false);
+    // The booking's papers go through the trip's routes, as on the web panel.
+    expect(byId.b.editable).toBe(true);
     expect(byId.b.origin).toBe('booking');
   });
 
@@ -88,10 +89,11 @@ describe('tripDocumentsOf', () => {
     // The list's copy wins; an embedded trip document is the trip's own.
     expect(rows.find(r => r.id === 'a')?.name).toBe('From list');
     expect(rows.find(r => r.id === 'c')?.editable).toBe(true);
-    expect(rows.find(r => r.id === 'd')?.editable).toBe(false);
+    expect(rows.find(r => r.id === 'd')?.editable).toBe(true);
+    expect(rows.find(r => r.id === 'd')?.origin).toBe('booking');
   });
 
-  it('upgrades a booking row to editable when the trip also lists it', () => {
+  it('counts a booking row as the trip’s own when the trip also lists it', () => {
     const rows = tripDocumentsOf({
       tripId: TRIP,
       bookingDocuments: [{ id: 'x', name: 'Bill', kind: 'INVOICE', tripId: null }],
@@ -99,6 +101,7 @@ describe('tripDocumentsOf', () => {
     });
     expect(rows).toHaveLength(1);
     expect(rows[0].editable).toBe(true);
+    expect(rows[0].origin).toBe('trip');
   });
 
   it('puts the e-way bill and invoice first, then the rest in filing order', () => {
@@ -138,7 +141,9 @@ describe('tripDocumentsOf', () => {
       tripId: '',
       listed: [{ id: 'a', name: 'x', kind: 'LR', tripId: null }],
     });
+    // No trip id, no route to send a change on.
     expect(row.editable).toBe(false);
+    expect(row.origin).toBe('booking');
   });
 });
 

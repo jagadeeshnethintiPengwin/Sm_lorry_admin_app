@@ -10,22 +10,17 @@ import React, {
 } from 'react';
 import { PixelRatio, Platform, StyleSheet, View } from 'react-native';
 import MapView, {
-  Polyline,
   PROVIDER_DEFAULT,
   PROVIDER_GOOGLE,
+  type MapPressEvent,
   type Region,
 } from 'react-native-maps';
 
-import { PathLines, StopPin, TruckMarker } from '@components/map';
+import { LineSticker, PathLines, StopPin, TruckMarker } from '@components/map';
+import { SignalLayer, useSignalDots } from '@components/map/SignalLayer';
 import { palette } from '@theme/colors';
-import {
-  GAP_GREY,
-  ROUTE_LINE_COLOURS,
-  arrowSpacingKm,
-  stopLabel,
-  type MapSize,
-  type PathPoint,
-} from '@utils/mapGraphics';
+import { stopLabel, type MapSize, type PathPoint } from '@utils/mapGraphics';
+import type { MapSignalPoint, MapSignals } from '@utils/gpsSignals';
 import type { LatLng } from '@utils/polyline';
 import {
   STOP_ZOOM_DELTA,
@@ -35,14 +30,16 @@ import {
 } from '@utils/routeHistory';
 
 /**
- * The route history's map: the road driven as one blue line on a white
- * sticker (`PathLines` — dashed where the server guessed the road across a
- * GPS silence, grey dots across a hole it found no road for, small white
- * arrows along it the way the lorry went), a trip's planned road faded
- * underneath when it is known, a numbered pin at
- * every stop (orange, red while the lorry is still standing there — the
- * list's numbers), and, while the history is live, the truck at the latest
- * point. Tapping a pin picks that stop.
+ * The route history's map, in the two SMT line colours and nothing else on
+ * the line: the road driven as one unbroken "Completed" blue line on a white
+ * casing (`PathLines` — guessed road and GPS silences are simply part of it),
+ * and, for a trip still running, its planned road from the lorry to the drop
+ * in the "To complete" slate; a numbered pin at every stop (orange, red while
+ * the lorry is still standing there — the list's numbers), and, while the
+ * history is live, the truck at the latest point — where the colours meet.
+ * Tapping a pin picks that stop. With the optional "Show GPS points"
+ * diagnostic on (off by default), every fix behind the line is a small dot
+ * (`SignalLayer`); tapping near a dot picks it.
  *
  * Its own `MapView`: the camera only moves when asked — framed once per
  * history, flown to a stop when one is picked — so a live re-read never
@@ -56,6 +53,12 @@ export type RouteHistoryMapHandle = {
   fit: (topRoom?: number) => void;
   /** Fly to a stop, settling it half a card (`room`) below the middle. */
   flyTo: (position: LatLng, room: number) => void;
+  /**
+   * Keep a point clear of a card `room` points tall over the map's top: if
+   * it lies under the card, pan (never zoom) so it sits half a card below
+   * the middle. A tapped GPS dot, whose card must not hide it.
+   */
+  reveal: (position: LatLng, room: number) => void;
 };
 
 export type HistoryTruck = {
@@ -67,7 +70,6 @@ export type HistoryTruck = {
 
 type Props = {
   path: PathPoint[];
-  breaks: number[];
   stops: RouteHistoryStop[];
   /** The picked stop's number — its pin spells out where. */
   picked: number | null;
@@ -77,12 +79,21 @@ type Props = {
   fitKey: string;
   onStopPress: (stop: RouteHistoryStop) => void;
   /**
-   * A trip's planned road, drawn thin and faded under the driven line — how
-   * far the lorry strayed, not a line to read. Not framed.
+   * A running trip's planned road from the lorry on to the drop — the "To
+   * complete" line (`twoToneLine`). Not framed.
    */
-  road?: LatLng[] | null;
+  toComplete?: LatLng[] | null;
   /** The driver's reason for a stop — it leads the picked pin's label. */
   noteFor?: (stop: RouteHistoryStop) => string | null;
+  /**
+   * The GPS points to draw — the history's `signals` while "Show GPS points"
+   * is on, null while it is off (or from a server that sends none).
+   */
+  signals?: MapSignals | null;
+  /** The dot whose card is open — ringed. */
+  pickedSignal?: MapSignalPoint | null;
+  /** A tap on the map: the dot it landed on, or null when it hit none. */
+  onSignalPress?: (point: MapSignalPoint | null) => void;
 };
 
 /** A margin round a fit. */
@@ -126,14 +137,32 @@ const HistoryStopPin: React.FC<{
 HistoryStopPin.displayName = 'HistoryStopPin';
 
 const RouteHistoryMapComponent = forwardRef<RouteHistoryMapHandle, Props>(
-  ({ path, breaks, stops, picked, truck, mapType, fitKey, onStopPress, road, noteFor }, ref) => {
+  (
+    {
+      path,
+      stops,
+      picked,
+      truck,
+      mapType,
+      fitKey,
+      onStopPress,
+      toComplete,
+      noteFor,
+      signals = null,
+      pickedSignal = null,
+      onSignalPress,
+    },
+    ref,
+  ) => {
     const mapRef = useRef<MapView | null>(null);
     const [mapReady, setMapReady] = useState(false);
     const size = useRef({ width: 0, height: 0 });
-    /* The zoom, from each settled camera move — the arrows keep ~110 points apart. */
+    /* The zoom, from each settled camera move — the GPS dots keep their size. */
     const [region, setRegion] = useState<Region>(DEFAULT_REGION);
+    const regionRef = useRef(region);
+    regionRef.current = region;
     const [mapSize, setMapSize] = useState<MapSize | null>(null);
-    const arrowKm = useMemo(() => arrowSpacingKm(region, mapSize), [region, mapSize]);
+    const { dots, scale, hit } = useSignalDots(signals, region, mapSize);
 
     /* What a fit frames: the line and every stop. */
     const coordinates = useMemo<LatLng[]>(
@@ -178,7 +207,30 @@ const RouteHistoryMapComponent = forwardRef<RouteHistoryMapHandle, Props>(
       );
     }, []);
 
-    useImperativeHandle(ref, () => ({ fit, flyTo }), [fit, flyTo]);
+    const reveal = useCallback((position: LatLng, room: number) => {
+      const { height } = size.current;
+      const now = regionRef.current;
+      if (!height || now.latitudeDelta <= 0) {
+        return;
+      }
+      const latPerPoint = now.latitudeDelta / height;
+      const top = now.latitude + now.latitudeDelta / 2;
+      const y = (top - position.latitude) / latPerPoint;
+      if (y > room + 12 && y < height - 12) {
+        return;
+      }
+      mapRef.current?.animateToRegion(
+        {
+          latitude: position.latitude + (room / 2) * latPerPoint,
+          longitude: position.longitude,
+          latitudeDelta: now.latitudeDelta,
+          longitudeDelta: now.longitudeDelta,
+        },
+        350,
+      );
+    }, []);
+
+    useImperativeHandle(ref, () => ({ fit, flyTo, reveal }), [fit, flyTo, reveal]);
 
     // The whole route once the map exists — and again for a new trip or day.
     const hasPoints = coordinates.length > 0;
@@ -191,6 +243,20 @@ const RouteHistoryMapComponent = forwardRef<RouteHistoryMapHandle, Props>(
     }, [mapReady, hasPoints, fitKey, fit]);
 
     const onMapReady = useCallback(() => setMapReady(true), []);
+    /*
+     * Circles cannot be tapped, so a tap on the map is matched to the nearest
+     * dot drawn. Android also reports a marker's tap here (`marker-press`) —
+     * that one belongs to the pin.
+     */
+    const onPress = useCallback(
+      (event: MapPressEvent) => {
+        if (!onSignalPress || event.nativeEvent.action === 'marker-press') {
+          return;
+        }
+        onSignalPress(signals ? hit(event.nativeEvent.coordinate) : null);
+      },
+      [onSignalPress, signals, hit],
+    );
     const onLayout = useCallback(
       (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
         const { width, height } = event.nativeEvent.layout;
@@ -214,6 +280,7 @@ const RouteHistoryMapComponent = forwardRef<RouteHistoryMapHandle, Props>(
           mapType={mapType}
           onMapReady={onMapReady}
           onRegionChangeComplete={setRegion}
+          onPress={onPress}
           // North-up: the truck is turned against the screen (see `TruckMarker`).
           rotateEnabled={false}
           pitchEnabled={false}
@@ -225,23 +292,19 @@ const RouteHistoryMapComponent = forwardRef<RouteHistoryMapHandle, Props>(
           loadingBackgroundColor={palette.screenBg}
           loadingIndicatorColor={palette.gold}
         >
-          {road && road.length > 1 ? (
-            <Polyline
-              coordinates={road}
-              strokeColor={ROUTE_LINE_COLOURS.muted}
-              strokeWidth={4}
-              lineCap="round"
-              lineJoin="round"
-              zIndex={2}
+          {toComplete && toComplete.length > 1 ? (
+            <LineSticker coordinates={toComplete} tone="toComplete" />
+          ) : null}
+          <PathLines points={path} />
+          {signals ? (
+            <SignalLayer
+              dots={dots}
+              signals={signals}
+              scale={scale}
+              picked={pickedSignal}
+              mapReady={mapReady}
             />
           ) : null}
-          <PathLines
-            points={path}
-            breaks={breaks}
-            gapColor={GAP_GREY}
-            arrowSpacingKm={arrowKm}
-            mapReady={mapReady}
-          />
           {stops.map(stop => (
             <HistoryStopPin
               key={`stop:${stop.number}:${stop.startedAt}`}

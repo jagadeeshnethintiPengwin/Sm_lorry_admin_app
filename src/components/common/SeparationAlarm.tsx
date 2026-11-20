@@ -128,7 +128,13 @@ const SeparationAlarmComponent: React.FC = () => {
           </View>
 
           <View style={styles.body}>
-            <Text style={styles.title} numberOfLines={1}>
+            {/*
+              * Two lines, not one: beside the View trip / Silence column a
+              * 360dp phone has room for barely "Driver away from the lorry",
+              * and the ellipsis ate the trip reference — the one part that
+              * says which trip is ringing.
+              */}
+            <Text style={styles.title} numberOfLines={2}>
               Driver away from the lorry · #{alert.reference}
             </Text>
             <Text style={styles.detail} numberOfLines={3}>

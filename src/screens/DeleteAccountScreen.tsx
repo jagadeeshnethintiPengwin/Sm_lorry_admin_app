@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BackHandler,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -17,6 +17,7 @@ import {
   ConfirmDialog,
   Content,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   IconWell,
   ListState,
@@ -190,8 +191,39 @@ export const DeleteAccountScreen: React.FC = () => {
     navigation.goBack();
   }, [navigation, step]);
 
+  /*
+   * Android's back button does what the header's does.
+   *
+   * Only the header's chevron knew the code step goes back to the review, so
+   * the hardware button walked straight out of the flow — mid-deletion too,
+   * leaving the request to finish on a screen nobody was looking at.
+   */
+  useEffect(() => {
+    if (step !== 'confirm' && !deleting) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        if (!deleting) {
+          back();
+        }
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [back, deleting, step]);
+
   const data = info.data;
   const blocked = data !== null && !data.canDelete;
+  /*
+   * The three lists, never undefined. They are drawn with `.map` and
+   * `.length`, so one missing from an older API build's answer threw on render
+   * and left a store-mandated screen blank.
+   */
+  const blockers = data?.blockers ?? [];
+  const removes = data?.removes ?? [];
+  const keeps = data?.keeps ?? [];
 
   const renderReview = () => {
     if (!data) {
@@ -214,7 +246,7 @@ export const DeleteAccountScreen: React.FC = () => {
           <Text style={styles.blockedTitle}>
             This account can&apos;t be deleted yet
           </Text>
-          {data.blockers.map(blocker => (
+          {blockers.map(blocker => (
             <View key={blocker} style={styles.blocker}>
               <Icon name="alert-circle" size={13} color={palette.red} />
               <Text style={styles.blockerText}>{blocker}</Text>
@@ -247,11 +279,11 @@ export const DeleteAccountScreen: React.FC = () => {
           </View>
         </View>
 
-        {data.removes.length > 0 ? (
+        {removes.length > 0 ? (
           <>
             <Text style={styles.section}>WHAT WILL BE DELETED</Text>
             <Card padding={12} style={styles.listCard}>
-              {data.removes.map((item, index) => (
+              {removes.map((item, index) => (
                 <View
                   key={item}
                   style={[styles.item, index > 0 && styles.itemGap]}
@@ -264,11 +296,11 @@ export const DeleteAccountScreen: React.FC = () => {
           </>
         ) : null}
 
-        {data.keeps.length > 0 ? (
+        {keeps.length > 0 ? (
           <>
             <Text style={styles.section}>WHAT WE KEEP</Text>
             <Card padding={12} style={styles.listCard}>
-              {data.keeps.map((item, index) => (
+              {keeps.map((item, index) => (
                 <View
                   key={item}
                   style={[styles.item, index > 0 && styles.itemGap]}
@@ -436,7 +468,7 @@ export const DeleteAccountScreen: React.FC = () => {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
       >
         <Content>
           {step === 'review' ? renderReview() : renderConfirm()}

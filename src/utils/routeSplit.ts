@@ -29,9 +29,9 @@ export type PlannedRoute = {
   lengthKm: number | null;
 };
 
-/** The road cut at the lorry's progress, ready for three `<Polyline>`s. */
+/** The road cut at the lorry's progress — the planned half of `twoToneLine`. */
 export type RouteSplit = {
-  /** The whole road — the white casing runs under both colours. */
+  /** The whole road, uncut. */
   path: LatLng[];
   /** Driven: the start up to the split point. Empty before pickup. */
   completed: LatLng[];
@@ -178,6 +178,65 @@ export function splitEncodedRoute(
   return splitRoute(readRoute({ polyline, version }), progress);
 }
 
+/* -------------------------------------------------------- the two-tone line */
+
+/**
+ * The one line every admin map draws for a trip or a GPS unit — in exactly two
+ * colours (`LINE_COLOURS`), nothing else on it:
+ *
+ *   - `completed` — where the lorry has driven, from the trip's start (or the
+ *     day's) up to where it is now. A recorded path (the route history, a
+ *     unit's day) when there is one, every point of it as ONE unbroken line —
+ *     road guessed across a GPS silence and the silences themselves included;
+ *     otherwise the planned road up to the lorry's progress.
+ *   - `toComplete` — the planned road from the lorry on to the drop, while the
+ *     trip is still running. Empty for a unit with no trip, and for a finished
+ *     trip, which is all `completed`.
+ *
+ * Each holds two distinct points or none — anything less draws nothing.
+ */
+export type TwoToneLine = {
+  completed: LatLng[];
+  toComplete: LatLng[];
+};
+
+/** Nothing on the map — a stable value for "no line". */
+export const NO_TWO_TONE: TwoToneLine = { completed: [], toComplete: [] };
+
+/** A path as plain points, repeats dropped; empty unless it has two distinct ones. */
+const lineOf = (points: readonly LatLng[] | null | undefined): LatLng[] =>
+  points?.length ? drawable(points.map(p => ({ latitude: p.latitude, longitude: p.longitude }))) : [];
+
+/**
+ * The completed / to-complete split a map draws, from what the screen has:
+ *
+ *   - `driven` — the recorded path, when one is drawn (it wins over the planned
+ *     road's driven part — it is where the lorry actually went);
+ *   - `route` — the trip's planned road cut at its progress (`splitRoute`),
+ *     null for a unit with no trip;
+ *   - `running` — false once the trip is finished: then nothing is left to
+ *     complete, and without a recorded path the whole planned road is drawn
+ *     completed.
+ */
+export function twoToneLine({
+  driven = null,
+  route = null,
+  running = true,
+}: {
+  driven?: readonly LatLng[] | null;
+  route?: Pick<RouteSplit, 'path' | 'completed' | 'remaining'> | null;
+  running?: boolean;
+}): TwoToneLine {
+  const recorded = lineOf(driven);
+  if (!running) {
+    return { completed: recorded.length ? recorded : lineOf(route?.path), toComplete: [] };
+  }
+  return {
+    completed: recorded.length ? recorded : lineOf(route?.completed),
+    toComplete: lineOf(route?.remaining),
+  };
+}
+
 /* ------------------------------------------------------------ the legend */
 
 /** One entry in the map's route legend: a colour swatch (or none) and text. */
@@ -187,9 +246,10 @@ export type RouteLegendItem = {
 };
 
 /**
- * The legend over a two-colour route:
+ * The legend over a two-colour route — its swatches are the line's two
+ * colours, worded as the line legends are ("Completed", "To complete"):
  *
- *   ● Covered 128 km   ● Remaining 492 km   Total 620 km
+ *   ● Completed 128 km   ● To complete 492 km   Total 620 km
  *
  * `On the way to pickup · Total 620 km` before the load is on board (the whole
  * road is still to go, and nothing has been covered on it), and
@@ -210,11 +270,11 @@ export function routeLegendOf(d: TripDistance): RouteLegendItem[] {
     return [{ tone: null, text: total ? `Delivered · ${total}` : 'Delivered' }];
   }
   const items: RouteLegendItem[] = [
-    { tone: 'covered', text: `Covered ${formatKm(d.coveredKm)}` },
+    { tone: 'covered', text: `Completed ${formatKm(d.coveredKm)}` },
   ];
   if (total) {
     items.push(
-      { tone: 'remaining', text: `Remaining ${formatRemaining(d)}` },
+      { tone: 'remaining', text: `To complete ${formatRemaining(d)}` },
       { tone: null, text: `Total ${total}` },
     );
   }

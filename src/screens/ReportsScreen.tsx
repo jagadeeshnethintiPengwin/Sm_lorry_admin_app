@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -55,10 +55,31 @@ export const ReportsScreen: React.FC = () => {
 
   /** The year on screen — null is "the current one", which the server picks. */
   const [fy, setFy] = useState<number | null>(null);
-  const { data, loading, error, refetch } = useApi(
-    () => reportService.financialYear(fy ?? undefined),
+  /*
+   * Each answer carries the year it was asked for, so the screen can tell an
+   * answer for the year on the picker from one left over from the last year.
+   *
+   * A refetch keeps the previous answer on screen until the new one lands, so
+   * picking another year used to leave the old year's figures up — under the
+   * new year's name in the picker, with no spinner — and, if the read failed,
+   * the old year's figures stayed under the error as though they were the new
+   * year's.
+   */
+  const {
+    data: answer,
+    loading,
+    error,
+    refreshing,
+    refetch,
+  } = useApi(
+    () =>
+      reportService
+        .financialYear(fy ?? undefined)
+        .then(year => ({ asked: fy, year })),
     [fy],
+    { cacheKey: 'report-financial' },
   );
+  const data = answer && answer.asked === fy ? answer.year : null;
 
   /*
    * The picker's years are kept once seen.
@@ -70,12 +91,25 @@ export const ReportsScreen: React.FC = () => {
    */
   const [years, setYears] = useState<FinancialYear['availableFYs']>([]);
   useEffect(() => {
-    const offered = data?.availableFYs ?? [];
+    const offered = answer?.year?.availableFYs ?? [];
     setYears(prev => (offered.length >= prev.length ? offered : prev));
-  }, [data]);
+  }, [answer]);
 
-  const volume = useApi(() => reportService.tripsPerMonth(), []);
-  const ranking = useApi(() => reportService.topCustomers(), []);
+  const volume = useApi(() => reportService.tripsPerMonth(), [], {
+    cacheKey: 'report-volume',
+  });
+  const ranking = useApi(() => reportService.topCustomers(), [], {
+    cacheKey: 'report-ranking',
+  });
+
+  /* Pull to refresh re-reads all three — the year, the volume and the ranking. */
+  const refetchVolume = volume.refetch;
+  const refetchRanking = ranking.refetch;
+  const refreshAll = useCallback(() => {
+    refetch();
+    refetchVolume();
+    refetchRanking();
+  }, [refetch, refetchRanking, refetchVolume]);
 
   const [exporting, setExporting] = useState(false);
   const exportAll = useCallback(async () => {
@@ -127,7 +161,7 @@ export const ReportsScreen: React.FC = () => {
       icon: 'activity',
       label: 'NET PROFIT',
       value: rupeesShort(kpis?.netProfit ?? 0),
-      sub: kpis ? `${kpis.marginPct}% margin` : undefined,
+      sub: kpis ? `${Number(kpis.marginPct) || 0}% margin` : undefined,
       accent: (kpis?.netProfit ?? 0) >= 0 ? palette.navy : palette.red,
     },
     {
@@ -147,7 +181,7 @@ export const ReportsScreen: React.FC = () => {
       icon: 'users',
       label: 'ACTIVE CUSTOMERS',
       value: String(kpis?.activeCustomers ?? 0),
-      sub: kpis ? `${kpis.bookings} bookings` : undefined,
+      sub: kpis ? `${Number(kpis.bookings) || 0} bookings` : undefined,
       accent: VIOLET,
     },
   ];
@@ -177,7 +211,11 @@ export const ReportsScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content padding={12} safeBottom>
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refreshAll} />}
+      >
         <ListState
           loading={loading && !data}
           error={error}
@@ -194,44 +232,55 @@ export const ReportsScreen: React.FC = () => {
               label: y.label,
               value: String(y.startYear),
             }))}
-            value={data ? String(data.fy.startYear) : fy ? String(fy) : ''}
+            // The year asked for, while its answer is still on the way.
+            value={
+              fy !== null
+                ? String(fy)
+                : data?.fy?.startYear != null
+                  ? String(data.fy.startYear)
+                  : ''
+            }
             onChange={value => setFy(Number(value))}
             marginBottom={12}
           />
         ) : null}
 
-        {/* Headline figures */}
-        <View style={styles.tiles}>
-          {tiles.map((tile, index) => (
-            <View
-              key={tile.label}
-              style={[styles.tile, index % 2 === 0 && styles.tileLeft]}
-            >
-              <View style={styles.tileHead}>
-                <View
-                  style={[
-                    styles.tileIcon,
-                    { backgroundColor: `${tile.accent}1a` },
-                  ]}
-                >
-                  <Icon name={tile.icon} size={13} color={tile.accent} />
-                </View>
-                {tile.sub ? (
-                  <Text
-                    style={[styles.tileSub, { color: tile.accent }]}
-                    numberOfLines={1}
+        {/* Headline figures — once there are some. Drawn before, they read
+            ₹0 revenue and 0 trips under the spinner and under a failed read,
+            as the web's cards never do. */}
+        {data ? (
+          <View style={styles.tiles}>
+            {tiles.map((tile, index) => (
+              <View
+                key={tile.label}
+                style={[styles.tile, index % 2 === 0 && styles.tileLeft]}
+              >
+                <View style={styles.tileHead}>
+                  <View
+                    style={[
+                      styles.tileIcon,
+                      { backgroundColor: `${tile.accent}1a` },
+                    ]}
                   >
-                    {tile.sub}
-                  </Text>
-                ) : null}
+                    <Icon name={tile.icon} size={13} color={tile.accent} />
+                  </View>
+                  {tile.sub ? (
+                    <Text
+                      style={[styles.tileSub, { color: tile.accent }]}
+                      numberOfLines={1}
+                    >
+                      {tile.sub}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text style={styles.tileValue} numberOfLines={1}>
+                  {tile.value}
+                </Text>
+                <Text style={styles.tileLabel}>{tile.label}</Text>
               </View>
-              <Text style={styles.tileValue} numberOfLines={1}>
-                {tile.value}
-              </Text>
-              <Text style={styles.tileLabel}>{tile.label}</Text>
-            </View>
-          ))}
-        </View>
+            ))}
+          </View>
+        ) : null}
 
         {/* Monthly revenue vs expenses */}
         {months.length > 0 ? (
@@ -283,7 +332,7 @@ export const ReportsScreen: React.FC = () => {
                     />
                   </View>
                   <Text style={styles.chartLabel} numberOfLines={1}>
-                    {bar.label.slice(0, 3)}
+                    {String(bar.label ?? '').slice(0, 3)}
                   </Text>
                 </View>
               ))}
@@ -313,7 +362,7 @@ export const ReportsScreen: React.FC = () => {
                 <View style={styles.totalRow}>
                   <Text style={styles.totalText}>Total</Text>
                   <Text style={styles.totalText}>
-                    {rupeesFull(data.kpis.totalExpenses)}
+                    {rupeesFull(kpis?.totalExpenses ?? 0)}
                   </Text>
                 </View>
               </>
@@ -354,22 +403,22 @@ export const ReportsScreen: React.FC = () => {
             <View style={[styles.plRow, styles.plFoot]}>
               <Text style={[styles.plMonth, styles.plStrong]}>Total</Text>
               <Text style={[styles.plCell, styles.plStrong]}>
-                {rupeesShort(data.kpis.totalRevenue)}
+                {rupeesShort(kpis?.totalRevenue ?? 0)}
               </Text>
               <Text style={[styles.plCell, styles.plStrong]}>
-                {rupeesShort(data.kpis.totalExpenses)}
+                {rupeesShort(kpis?.totalExpenses ?? 0)}
               </Text>
               <Text
                 style={[
                   styles.plCell,
                   styles.plStrong,
-                  { color: data.kpis.netProfit >= 0 ? GREEN : palette.red },
+                  { color: (kpis?.netProfit ?? 0) >= 0 ? GREEN : palette.red },
                 ]}
               >
-                {rupeesShort(data.kpis.netProfit)}
+                {rupeesShort(kpis?.netProfit ?? 0)}
               </Text>
               <Text style={[styles.plTrips, styles.plStrong]}>
-                {data.kpis.tripsCompleted}
+                {kpis?.tripsCompleted ?? 0}
               </Text>
             </View>
           </Card>
@@ -403,6 +452,11 @@ export const ReportsScreen: React.FC = () => {
           <Text style={styles.cardTitle}>{trend.period}</Text>
           {volume.loading && !volume.data ? (
             <View style={styles.volumeSkeleton} />
+          ) : volume.error && !volume.data ? (
+            // A failed read is not six empty months.
+            <Text style={styles.empty}>
+              Could not load the trip volume. Pull down to try again.
+            </Text>
           ) : (
             <View style={styles.volume}>
               {trend.bars.map((bar, index) => (
@@ -435,6 +489,11 @@ export const ReportsScreen: React.FC = () => {
           </Text>
           {ranking.loading && !ranking.data ? (
             <View style={styles.volumeSkeletonShort} />
+          ) : ranking.error && !ranking.data ? (
+            // Not "No customer activity yet" — that is a claim about the book.
+            <Text style={styles.empty}>
+              Could not load the ranking. Pull down to try again.
+            </Text>
           ) : busiest.length === 0 ? (
             <Text style={styles.empty}>No customer activity yet.</Text>
           ) : (

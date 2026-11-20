@@ -99,6 +99,12 @@ const ExpenseSheetComponent: React.FC<ExpenseSheetProps> = ({
     }
   }, [form, onClose, onSubmit, saving, today]);
 
+  /*
+   * `scrollable`: two lines of category chips, Amount and Date, and the note.
+   * Lifted whole above the keyboard, the heading and chips went off the top
+   * of a small phone with no way back to them while typing — the scrolling
+   * body keeps the field being typed into in view and the rest a scroll away.
+   */
   return (
     <BottomSheet
       visible
@@ -106,6 +112,7 @@ const ExpenseSheetComponent: React.FC<ExpenseSheetProps> = ({
       dismissOnBackdropPress={!saving}
       paddingTop={12}
       paddingBottom={12}
+      scrollable
     >
       <View style={styles.head}>
         <IconWell

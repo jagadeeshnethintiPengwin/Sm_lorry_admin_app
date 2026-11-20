@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import {
+  Image,
+  KeyboardAvoidingView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 
 import {
@@ -10,7 +17,9 @@ import {
   ConfirmDialog,
   Content,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Input,
+  ListState,
   Screen,
   Select,
 } from '@components/index';
@@ -51,7 +60,7 @@ export const BusinessDetailsScreen: React.FC = () => {
    * the form is filled from it once it loads, and only once — a background
    * refetch must not undo what is being typed.
    */
-  const profile = useApi(() => authService.getProfile(), []);
+  const profile = useApi(() => authService.getProfile(), [], { cacheKey: 'profile' });
 
   const [form, setForm] = useState<CompanyForm | null>(null);
   const [saving, setSaving] = useState(false);
@@ -117,131 +126,155 @@ export const BusinessDetailsScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
-        {/* The business mark — what the invoices and trip PDFs carry. */}
-        <Card padding={14} style={styles.logoCard}>
-          <LinearGradient
-            colors={gradients.navyHero as unknown as string[]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.logoTile}
-          >
-            <Image
-              source={require('@assets/images/logo.png')}
-              style={styles.logo}
-              resizeMode="contain"
-              accessibilityLabel="SMT"
+      {/*
+        Content and footer rise together with the keyboard, as on Change
+        password — the CONTACT fields are the last on the page and the
+        keyboard covered them and Save. Both platforms: see
+        `FORM_KEYBOARD_BEHAVIOR`.
+      */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
+        <Content>
+          {/* The business mark — what the invoices and trip PDFs carry. */}
+          <Card padding={14} style={styles.logoCard}>
+            <LinearGradient
+              colors={gradients.navyHero as unknown as string[]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.logoTile}
+            >
+              <Image
+                source={require('@assets/images/logo.png')}
+                style={styles.logo}
+                resizeMode="contain"
+                accessibilityLabel="SMT"
+              />
+            </LinearGradient>
+
+            <View style={styles.logoBody}>
+              <Text style={styles.logoTitle} numberOfLines={1}>
+                {form?.name || 'Your company'}
+              </Text>
+              <Text style={styles.logoMeta}>
+                Printed on invoices and trip papers
+              </Text>
+            </View>
+          </Card>
+
+          {/*
+            A profile that never arrived, said so with a retry.
+
+            The form is filled from it, so without this a failed request left
+            every field greyed out and Save disabled for good, with nothing on
+            screen to say why or to try again.
+          */}
+          <ListState
+            error={form ? null : profile.error}
+            what="business details"
+            onRetry={profile.refetch}
+          />
+
+          {/* BUSINESS INFO */}
+          <Text style={styles.section}>BUSINESS INFO</Text>
+          <Card padding={12}>
+            <Input
+              label="Company Name"
+              required
+              value={form?.name ?? ''}
+              onChangeText={set('name')}
+              marginBottom={0}
+              editable={form !== null}
             />
-          </LinearGradient>
+          </Card>
 
-          <View style={styles.logoBody}>
-            <Text style={styles.logoTitle} numberOfLines={1}>
-              {form?.name || 'Your company'}
-            </Text>
-            <Text style={styles.logoMeta}>
-              Printed on invoices and trip papers
-            </Text>
-          </View>
-        </Card>
+          {/* TAX */}
+          <Text style={[styles.section, styles.sectionGap]}>TAX</Text>
+          <Card padding={12}>
+            <Input
+              label="GSTIN"
+              value={form?.gstin ?? ''}
+              onChangeText={text => set('gstin')(text.toUpperCase())}
+              autoCapitalize="characters"
+              maxLength={15}
+              placeholder="15-character GSTIN, or blank"
+              marginBottom={0}
+              inputStyle={styles.gstin}
+              editable={form !== null}
+            />
+          </Card>
 
-        {/* BUSINESS INFO */}
-        <Text style={styles.section}>BUSINESS INFO</Text>
-        <Card padding={12}>
-          <Input
-            label="Company Name"
-            required
-            value={form?.name ?? ''}
-            onChangeText={set('name')}
-            marginBottom={0}
-            editable={form !== null}
+          {/* REGISTERED ADDRESS */}
+          <Text style={[styles.section, styles.sectionGap]}>
+            REGISTERED ADDRESS
+          </Text>
+          <Card padding={12}>
+            <Input
+              value={form?.address ?? ''}
+              onChangeText={set('address')}
+              multiline
+              numberOfLines={3}
+              minHeight={56}
+              marginBottom={10}
+              editable={form !== null}
+            />
+
+            <Input
+              label="City"
+              value={form?.city ?? ''}
+              onChangeText={set('city')}
+              marginBottom={10}
+              editable={form !== null}
+            />
+
+            <Select
+              label="State"
+              options={states}
+              value={form?.state ?? ''}
+              placeholder="Select a state"
+              onChange={set('state')}
+              marginBottom={0}
+            />
+          </Card>
+
+          {/* CONTACT */}
+          <Text style={[styles.section, styles.sectionGap]}>CONTACT</Text>
+          <Card padding={12} marginBottom={0}>
+            <Input
+              label="Contact Number"
+              value={form?.mobile ?? ''}
+              onChangeText={set('mobile')}
+              keyboardType="phone-pad"
+              marginBottom={10}
+              editable={form !== null}
+            />
+            <Input
+              label="Operations Email"
+              required
+              value={form?.email ?? ''}
+              onChangeText={set('email')}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              marginBottom={0}
+              editable={form !== null}
+            />
+          </Card>
+        </Content>
+
+        <Footer>
+          <Button
+            label={saving ? 'Saving…' : 'Save Changes'}
+            variant="gold"
+            icon="check"
+            padding={12}
+            fontSize={13}
+            loading={saving}
+            disabled={saving || form === null}
+            onPress={save}
           />
-        </Card>
-
-        {/* TAX */}
-        <Text style={[styles.section, styles.sectionGap]}>TAX</Text>
-        <Card padding={12}>
-          <Input
-            label="GSTIN"
-            value={form?.gstin ?? ''}
-            onChangeText={text => set('gstin')(text.toUpperCase())}
-            autoCapitalize="characters"
-            maxLength={15}
-            placeholder="15-character GSTIN, or blank"
-            marginBottom={0}
-            inputStyle={styles.gstin}
-            editable={form !== null}
-          />
-        </Card>
-
-        {/* REGISTERED ADDRESS */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          REGISTERED ADDRESS
-        </Text>
-        <Card padding={12}>
-          <Input
-            value={form?.address ?? ''}
-            onChangeText={set('address')}
-            multiline
-            numberOfLines={3}
-            minHeight={56}
-            marginBottom={10}
-            editable={form !== null}
-          />
-
-          <Input
-            label="City"
-            value={form?.city ?? ''}
-            onChangeText={set('city')}
-            marginBottom={10}
-            editable={form !== null}
-          />
-
-          <Select
-            label="State"
-            options={states}
-            value={form?.state ?? ''}
-            placeholder="Select a state"
-            onChange={set('state')}
-            marginBottom={0}
-          />
-        </Card>
-
-        {/* CONTACT */}
-        <Text style={[styles.section, styles.sectionGap]}>CONTACT</Text>
-        <Card padding={12} marginBottom={0}>
-          <Input
-            label="Contact Number"
-            value={form?.mobile ?? ''}
-            onChangeText={set('mobile')}
-            keyboardType="phone-pad"
-            marginBottom={10}
-            editable={form !== null}
-          />
-          <Input
-            label="Operations Email"
-            required
-            value={form?.email ?? ''}
-            onChangeText={set('email')}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            marginBottom={0}
-            editable={form !== null}
-          />
-        </Card>
-      </Content>
-
-      <Footer>
-        <Button
-          label={saving ? 'Saving…' : 'Save Changes'}
-          variant="gold"
-          icon="check"
-          padding={12}
-          fontSize={13}
-          loading={saving}
-          disabled={saving || form === null}
-          onPress={save}
-        />
-      </Footer>
+        </Footer>
+      </KeyboardAvoidingView>
 
       <ConfirmDialog
         visible={errorMsg !== null}
@@ -258,6 +291,7 @@ export const BusinessDetailsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   logoCard: { flexDirection: 'row', alignItems: 'center' },
   logoTile: {
     width: s(60),

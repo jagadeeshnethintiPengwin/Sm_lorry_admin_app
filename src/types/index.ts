@@ -127,12 +127,37 @@ export type AdminNotification = {
   imageUrl?: string | null;
 };
 
+/**
+ * The company section of Settings, as `GET /owner/profile` nests it under
+ * `company` (and `PUT /settings/company` writes it). Null until the office has
+ * saved one.
+ */
+export type CompanyProfile = {
+  name?: string;
+  gstin?: string;
+  email?: string;
+  mobile?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+};
+
+/**
+ * The signed-in admin, exactly as the API sends it.
+ *
+ * Sign-in (`otp/verify`, `login`, `login/verify`, `pin/*`) answers
+ * `{ id, name, mobile, email, role }`; `GET /owner/profile` answers the same
+ * five fields plus `company`. This type used to promise `initials`,
+ * `businessName`, `gstin`, `pan` and `address` too — none of which any of
+ * those routes has ever sent, so a screen reading them always got
+ * `undefined`. Initials come from `name`; the GSTIN and address live on
+ * `company`.
+ */
 export type OwnerProfile = {
   id: string;
   name: string;
-  initials: string;
   mobile: string;
-  email?: string;
+  email?: string | null;
   /**
    * The server's role for this account — `OWNER` for every admin now.
    *
@@ -142,8 +167,25 @@ export type OwnerProfile = {
    * checks that read it (sending a notification) pass for every admin.
    */
   role?: string;
-  businessName: string;
-  gstin?: string;
-  pan?: string;
-  address?: string;
+  /** Only on `GET /owner/profile` — the session's profile carries none. */
+  company?: CompanyProfile | null;
+  /**
+   * Never sent by the API. Kept optional only so the one screen still reading
+   * it (`LogoutConfirmScreen`, as a fallback after `name`) compiles; derive
+   * initials from `name` instead.
+   *
+   * @deprecated
+   */
+  initials?: string;
+};
+
+/**
+ * What `PUT /owner/profile` accepts — the three fields `UpdateStaffProfileDto`
+ * declares. The API rejects any other key (`forbidNonWhitelisted`), so the
+ * whole profile can never be sent back as the body.
+ */
+export type OwnerProfileChanges = {
+  name?: string;
+  mobile?: string;
+  email?: string;
 };

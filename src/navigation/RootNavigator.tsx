@@ -64,7 +64,16 @@ import { TripFinanceScreen } from '@screens/TripFinanceScreen';
 import { useTheme } from '@theme/ThemeProvider';
 import { palette } from '@theme/colors';
 import { watchNotificationTaps } from '@services/push';
-import { navigationRef, openNotificationLink } from './navigationRef';
+import { onSessionEnded } from '@services/api.client';
+import { disconnectRealtime } from '@services/realtime';
+import { useAppDispatch } from '@store/index';
+import { sessionCleared } from '@store/slices/auth.slice';
+import {
+  followPendingNotificationLink,
+  navigationRef,
+  openNotificationLink,
+  returnToSignIn,
+} from './navigationRef';
 import type { RootStackParamList } from './types';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -83,18 +92,35 @@ export const RootNavigator: React.FC = () => {
    *
    * Two cases, both handled inside the watcher: the app backgrounded and
    * brought forward, and the app closed with the tap being what launched it.
-   * A cold start races the navigator being ready, so the link is retried once
-   * rather than dropped — `openNotificationLink` answers false instead of
-   * throwing when the ref is not mounted yet.
+   * A cold start's tap lands while the navigator is still on Splash (or Sign
+   * in), so `openNotificationLink` holds it, and the container's `onReady` /
+   * `onStateChange` below follow it once the dashboard is up.
+   *
+   * It used to navigate at once (retrying after 600 ms when the navigator was
+   * not mounted yet) — pushing the trip over Splash, whose reset to the
+   * dashboard a moment later wiped it.
    */
+  useEffect(() => watchNotificationTaps(openNotificationLink), []);
+
+  /*
+   * A session the server ended mid-use goes back to sign-in.
+   *
+   * The client clears the tokens when `/auth/refresh` is refused or a 401
+   * survives its retry, and used to stop there — every screen kept failing
+   * until Logout or a restart. Now the socket the dead token opened is closed,
+   * the account is forgotten in redux (Menu must not keep naming it), and the
+   * stack is reset to the sign-in form with a line saying why — the web
+   * panel's `signOut(next)`.
+   */
+  const dispatch = useAppDispatch();
   useEffect(
     () =>
-      watchNotificationTaps(link => {
-        if (!openNotificationLink(link)) {
-          setTimeout(() => openNotificationLink(link), 600);
-        }
+      onSessionEnded(() => {
+        disconnectRealtime();
+        dispatch(sessionCleared());
+        returnToSignIn();
       }),
-    [],
+    [dispatch],
   );
 
   const navTheme = useMemo<Theme>(
@@ -115,10 +141,28 @@ export const RootNavigator: React.FC = () => {
   );
 
   return (
-    <NavigationContainer ref={navigationRef} theme={navTheme}>
+    <NavigationContainer
+      ref={navigationRef}
+      theme={navTheme}
+      onReady={followPendingNotificationLink}
+      onStateChange={followPendingNotificationLink}
+    >
       <Stack.Navigator
         initialRouteName="Auth"
-        screenOptions={{ headerShown: false, animation: 'slide_from_right' }}
+        screenOptions={{
+          headerShown: false,
+          animation: 'slide_from_right',
+          /*
+           * Freeze a screen once it is navigated away from, so it stops
+           * re-rendering while off-screen. The app holds a live socket that
+           * pushes trip, fleet and notification updates continuously; without
+           * this, every screen left on the stack re-renders on each update —
+           * work that competes with the JS thread exactly when the next
+           * screen is trying to animate in, which is what makes navigation
+           * feel slow. react-native-screens revives the screen on focus.
+           */
+          freezeOnBlur: true,
+        }}
       >
         <Stack.Screen
           name="Auth"

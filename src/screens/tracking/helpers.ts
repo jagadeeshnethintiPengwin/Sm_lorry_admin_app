@@ -2,6 +2,16 @@ import { MOTION_TEXT, type Motion } from '@utils/liveFleet';
 import { movementBearing } from '@utils/mapGraphics';
 
 import type { TrackerDevice, TrailPoint, VehicleTrail } from './types';
+import {
+  inSource,
+  unitIdOf,
+  unitKind,
+  unitMatchesQuery,
+  unitMotionOf,
+  unitTitle,
+  type UnitLike,
+  type UnitSource,
+} from './units';
 
 /**
  * The pure parts of Live Tracking — no React, no network — so the rules the
@@ -22,24 +32,38 @@ export const UNIT_FILTERS: Array<{ key: UnitFilter; label: string }> = [
 ];
 
 /**
- * Whether a unit passes the filter and the search.
+ * The motion a unit files under — a stale one is "No signal" whatever it was
+ * last doing, so the No signal chip catches every quiet box and phone (the web
+ * panel's `unitFilter`). A phone knows no ignition: moving or parked by its
+ * speed, quiet past a quarter of an hour (`unitMotionOf`).
+ */
+export function unitMotion(device: UnitLike): Motion {
+  return unitMotionOf(device);
+}
+
+/**
+ * Whether a unit passes the filters and the search.
  *
- * Units are keyed by the squashed plate (`AP31XX1234`), so the search is
- * squashed and upper-cased the same way — `ap 31 xx` finds it.
+ * The search takes any part of the plate — squashed and upper-cased, so
+ * `ap 31 xx` finds `AP31XX1234` — or a phone's driver by name or mobile.
+ * `source` narrows to the WheelsEye boxes or the drivers' phones.
  */
 export function unitMatches(
   device: TrackerDevice,
   filter: UnitFilter,
   query: string,
+  source: UnitSource = 'all',
 ): boolean {
-  if (filter !== 'all' && device.motion !== filter) {
+  if (!inSource(device, source)) {
     return false;
   }
-  const wanted = query.trim().toUpperCase().replace(/[\s-]/g, '');
-  return !wanted || device.registration.toUpperCase().includes(wanted);
+  if (filter !== 'all' && unitMotion(device) !== filter) {
+    return false;
+  }
+  return unitMatchesQuery(device, query);
 }
 
-/** How many units each filter holds. */
+/** How many units each motion filter holds. */
 export function unitCounts(
   devices: readonly TrackerDevice[],
 ): Record<UnitFilter, number> {
@@ -51,24 +75,14 @@ export function unitCounts(
     not_reporting: 0,
   };
   for (const device of devices) {
-    tally[device.motion] += 1;
+    tally[unitMotion(device)] += 1;
   }
   return tally;
 }
 
-/** A unit's day is drawn in the web panel's trail blue. */
-export const UNIT_TRAIL_COLOUR = '#2563eb';
-/**
- * The same blue, thin and see-through, for a unit on a trip — the trip's
- * two-colour road is then the line to read, and the day's trail sits under it.
- */
-// Muted slate, not blue: under a trip's route it must not read as the
-// dark-blue "covered" line.
-export const UNIT_TRAIL_FAINT = 'rgba(71,85,105,0.45)';
-
 /** The speed to quote for a unit: the measured one, then the reported one. */
 export function unitSpeed(device: TrackerDevice): number | null {
-  if (device.motion !== 'moving') {
+  if (unitMotion(device) !== 'moving') {
     return null;
   }
   const speed = device.measuredSpeedKmph ?? device.speedKmph;
@@ -87,9 +101,29 @@ export function istToday(now: number = Date.now()): string {
 
 /** `YYYY-MM-DD` moved by whole days. */
 export function shiftDay(day: string, delta: number): string {
-  return new Date(Date.parse(`${day}T00:00:00Z`) + delta * DAY_MS)
-    .toISOString()
-    .slice(0, 10);
+  const base = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(base)) {
+    // A malformed `day` would make `.toISOString()` throw a RangeError; leave
+    // the day unmoved rather than take the screen down over a bad input.
+    return day;
+  }
+  return new Date(base + delta * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * A Date the native date picker can safely accept.
+ *
+ * `new Date(badInput)` yields an Invalid Date, and handing one to the native
+ * `DateTimePicker` as its `value` can throw *inside* the native module — a
+ * crash no try/catch around the JSX would catch. The picker only needs a
+ * sensible starting point, so anything unparseable falls back to now.
+ */
+export function toValidDate(
+  input: Date | string | number,
+  fallback: Date = new Date(),
+): Date {
+  const date = input instanceof Date ? input : new Date(input);
+  return Number.isNaN(date.getTime()) ? fallback : date;
 }
 
 /** A picked calendar date, as the IST day it names. */
@@ -135,12 +169,15 @@ export const REPLAY_PALETTE = [
  */
 export { REPLAY_SPEEDS } from './replayWindows';
 
-/** The colour of each lorry, by its place in the (plate-sorted) list. */
+/**
+ * The colour of each unit, by its place in the (plate-sorted) list — keyed by
+ * unit id, as a lorry's box and its driver's phone are two trails.
+ */
 export function replayColours(
   vehicles: readonly VehicleTrail[],
 ): Map<string, string> {
   return new Map(
-    vehicles.map((v, i) => [v.registration, REPLAY_PALETTE[i % REPLAY_PALETTE.length]]),
+    vehicles.map((v, i) => [unitIdOf(v), REPLAY_PALETTE[i % REPLAY_PALETTE.length]]),
   );
 }
 
@@ -312,7 +349,8 @@ export function replayTable(
     .sort((a, b) => Date.parse(a.p.at) - Date.parse(b.p.at))
     .map(({ v, p }) => [
       formatTime(p.at),
-      v.registration,
+      // A phone's readings say so — a lorry's box and phone are two rows a minute.
+      unitKind(v) === 'phone' ? `${unitTitle(v)} (Driver mobile)` : unitTitle(v),
       MOTION_TEXT[p.motion as Motion]?.short ?? p.motion,
       Math.round(p.speedKmph),
       p.ignition == null ? '' : p.ignition ? 'On' : 'Off',

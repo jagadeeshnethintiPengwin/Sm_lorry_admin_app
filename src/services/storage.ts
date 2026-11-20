@@ -1,5 +1,8 @@
 import { createMMKV } from 'react-native-mmkv';
 
+import { clearApiCache } from '../utils/apiCache';
+import { resetHttpCache } from './apiCacheAdapter';
+
 /**
  * Where the panel keeps the session.
  *
@@ -56,6 +59,12 @@ export const session = {
   clear(): void {
     storage.remove(TOKEN_KEY);
     storage.remove(REFRESH_KEY);
+    // The cached API reads belong to the session that just ended — drop both
+    // the persisted copies and the in-memory read cache so the next operator
+    // (or a re-login after the server rejected us) starts on live data, never
+    // the previous session's rows.
+    clearApiCache();
+    resetHttpCache();
   },
 
   /**
@@ -69,5 +78,33 @@ export const session = {
    */
   hasSession(): boolean {
     return Boolean(storage.getString(TOKEN_KEY));
+  },
+};
+
+/**
+ * Small switches the office flips and expects to find as they left them —
+ * "Show GPS points" on the route-history maps — kept on this phone.
+ *
+ * Every read and write is guarded: a switch that cannot be read is its
+ * default (`null` here), and one that cannot be kept still flips for the
+ * session (the caller holds it). A preference is never worth a crash.
+ */
+export const prefs = {
+  /** The stored value, or null when none was kept (or it cannot be read). */
+  getBool(key: string): boolean | null {
+    try {
+      const value = storage.getBoolean(key);
+      return typeof value === 'boolean' ? value : null;
+    } catch {
+      return null;
+    }
+  },
+
+  setBool(key: string, value: boolean): void {
+    try {
+      storage.set(key, value);
+    } catch {
+      // Not kept — the switch still flips for this session.
+    }
   },
 };

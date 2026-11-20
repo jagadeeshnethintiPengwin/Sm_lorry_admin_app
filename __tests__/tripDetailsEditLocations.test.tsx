@@ -88,6 +88,11 @@ jest.mock('@components/trips/TripWatch', () => ({
 }));
 jest.mock('@components/trips/OfficeRequestsCard', () => ({ OfficeRequestsCard: () => null }));
 jest.mock('@components/trips/TripFactsCard', () => ({ TripFactsCard: () => null }));
+// The GPS signals panel has its own test (`gpsSignalsPanel.test.tsx`).
+jest.mock('@components/fleet/GpsSignalsPanel', () => ({ TripGpsSignals: () => null }));
+// So is the driver-app card (`driverAppStatus.test.tsx`); its status poll
+// re-arms a timer every read, which kept Jest from exiting after this file.
+jest.mock('@components/fleet/DriverAppStatus', () => ({ DriverAppCard: () => null }));
 jest.mock('@components/bookings/BookingChangeHistory', () => ({
   BookingChangeHistory: () => null,
 }));
@@ -111,6 +116,9 @@ jest.mock('react-native-linear-gradient', () => {
 });
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  // The full-screen map's Modal measures its own safe area.
+  SafeAreaProvider: ({ children }: { children?: unknown }) => children,
+  initialWindowMetrics: null,
 }));
 jest.mock('react-native-responsive-screen', () => ({
   widthPercentageToDP: (value: string) => parseFloat(value),

@@ -59,9 +59,9 @@ import { RoundButton } from './tracking/ui';
 /**
  * Trip Replay — the whole trip played back on the map.
  *
- *   the road driven in one blue line on a white edge (no planned road — the
- *   web replay dropped it), dashed where the server guessed the road across a
- *   GPS silence and dotted across one it found no road for · the lorry (the
+ *   the road driven as one unbroken "Completed" blue line on a white casing
+ *   (no planned road — the web replay dropped it; guessed road and GPS
+ *   silences are simply part of the line) · the lorry (the
  *   top-down truck) moving by the clock, turned the way it drives, parked
  *   across every standstill, faded with "no GPS" across a silence · the
  *   pickup pin and drop flag, a numbered pin at every stop (the list's
@@ -370,17 +370,16 @@ export const TripReplayScreen: React.FC = () => {
   const [panelHeight, setPanelHeight] = useState(s(230));
   const showPanel = hasTrack && Boolean(track);
 
-  /* The legend — only what the map is drawing (the web lists the same four). */
+  /* The legend — only what the map is drawing (the web lists the same). */
   const legendItems = useMemo<ReplayLegendItems>(
     () => ({
       route: hasTrack,
-      estimated: hasTrack && stretches.includes('est'),
       pickup: Boolean(pickup),
       drop: Boolean(drop),
       stops: stops.length > 0,
       halts: (replay?.halts.length ?? 0) > 0,
     }),
-    [hasTrack, stretches, pickup, drop, stops, replay],
+    [hasTrack, pickup, drop, stops, replay],
   );
   // Under the top bar, left of the controls; the map frames below it.
   const [legendHeight, setLegendHeight] = useState(0);
@@ -554,7 +553,12 @@ export const TripReplayScreen: React.FC = () => {
         />
       ) : null}
 
-      {loading && !replay ? (
+      {/*
+        A retry is a refresh (`refetch`): it clears the error but never sets
+        `loading`, so with only `loading` here "Try again" emptied the screen
+        — no notice, no spinner — until the answer came back.
+      */}
+      {(loading || refreshing) && !replay ? (
         <View style={[styles.notice, { top: topBottom + s(60) }]}>
           <ActivityIndicator size="small" color={palette.navy} />
           <Text style={styles.noticeTitle}>Loading the trip’s recorded track…</Text>
@@ -586,7 +590,8 @@ export const TripReplayScreen: React.FC = () => {
       <TopBar
         top={insets.top + s(8)}
         title="Trip replay"
-        subtitle={subtitle || 'Loading…'}
+        // "Loading…" only while a read is out — not over a failed load's notice.
+        subtitle={subtitle || ((loading || refreshing) && !replay ? 'Loading…' : '—')}
         live="replay"
         onBack={navigation.goBack}
         onBottom={onTopBottom}

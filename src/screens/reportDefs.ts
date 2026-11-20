@@ -2,12 +2,16 @@ import type { IconName } from '@components/index';
 import type { ReportRow } from '@services/report.service';
 
 /**
- * The report catalogue, mirroring the web admin's `/reports/*` screens.
+ * The report catalogue, mirroring the web admin's `/reports/*` screens
+ * (`reports/report-defs.ts`).
  *
- * Each report is drawn as a card list rather than a wide table: a heading, a
- * route or context line, a secondary detail, and the money the row turns on
- * (revenue or expenses). Rows come from `GET /reports/table/:kind` — the same
- * endpoint the web reports read — so the two surfaces can never disagree.
+ * Each report is drawn as a card list rather than a wide table — a heading,
+ * the money the row turns on, then every other column of the web table, each
+ * under its own header — and searched over those same columns. The cards used
+ * to show four chosen fields, so the Trip report hid its customer, vehicle and
+ * delivery date, and a search for a place ("Vizag") found nothing. Rows come
+ * from `GET /reports/table/:kind` — the same endpoint the web reports read —
+ * so the two surfaces can never disagree.
  */
 
 /** Reads a nested value by dotted path without a dependency. */
@@ -41,22 +45,21 @@ export type ReportDef = {
   icon: IconName;
   /** The row's headline. */
   primary: (r: ReportRow) => string;
-  /** The quieter line under it. */
-  secondary: (r: ReportRow) => string;
-  /** A short trailing tag (driver, vehicle, location). */
-  meta: (r: ReportRow) => string;
   /** The money the report turns on, right-aligned; null hides the chip. */
   value: ((r: ReportRow) => string) | null;
-  /** What a search box matches against. */
-  search: (r: ReportRow) => string;
   /**
-   * The columns an exported table carries — the same headings the web panel's
-   * report table shows, so a workbook written from the phone and one written
-   * from the browser are the same file. The card list on screen shows a
-   * summary of these; an export is not the place to lose the rest.
+   * The web table's columns — its headings, and one row's cells under them.
+   * The card shows every one (`cardFields`), the search matches every one,
+   * and an export carries them, so a workbook written from the phone and one
+   * written from the browser are the same file.
    */
   headers: string[];
   row: (r: ReportRow) => string[];
+  /**
+   * The columns the card's headline and money chip already show, so the grid
+   * under them does not repeat them.
+   */
+  cardSkip: string[];
   /**
    * The trip this row is about, for the per-row document downloads — the trip
    * report, and the invoice on the reports that bill one. Absent on the
@@ -100,22 +103,11 @@ export const REPORT_DEFS: ReportDef[] = [
   {
     kind: 'trips',
     title: 'Trip Report',
-    blurb: 'Every completed trip — route, driver, revenue and date',
+    // The blurbs are the web report cards' descriptions, word for word.
+    blurb: 'Every completed trip — route, driver, vehicle, revenue and date',
     icon: 'package-search',
     primary: r => `#${text(at(r, 'reference'))}`,
-    secondary: r =>
-      `${text(at(r, 'booking.pickupPlace'))} → ${text(at(r, 'booking.dropPlace'))}`,
-    meta: r => text(at(r, 'driver.user.name')),
     value: r => rupee(at(r, 'booking.fareEstimate')),
-    search: r =>
-      [
-        at(r, 'reference'),
-        at(r, 'booking.customer.company'),
-        at(r, 'driver.user.name'),
-        at(r, 'vehicle.registration'),
-      ]
-        .map(text)
-        .join(' '),
     headers: [
       'Trip ID',
       'Customer',
@@ -134,6 +126,7 @@ export const REPORT_DEFS: ReportDef[] = [
       rupee(at(r, 'booking.fareEstimate')),
       dateCol(at(r, 'deliveredAt')),
     ],
+    cardSkip: ['Trip ID', 'Revenue'],
     tripRef: r => String(at(r, 'reference') ?? ''),
     date: r => isoAt(r, 'deliveredAt'),
     dateLabel: 'Delivered',
@@ -146,13 +139,7 @@ export const REPORT_DEFS: ReportDef[] = [
     blurb: 'Billed invoices — one per delivered trip, fare and GST',
     icon: 'file-text',
     primary: r => `#${text(at(r, 'booking.reference'))}`,
-    secondary: r => text(at(r, 'booking.customer.company')),
-    meta: r => `Trip #${text(at(r, 'reference'))}`,
     value: r => rupee(at(r, 'booking.fareEstimate')),
-    search: r =>
-      [at(r, 'booking.reference'), at(r, 'booking.customer.company'), at(r, 'reference')]
-        .map(text)
-        .join(' '),
     headers: ['Invoice No', 'Trip ID', 'Customer', 'Amount', 'GST', 'Delivered'],
     row: r => [
       text(at(r, 'booking.reference')),
@@ -162,6 +149,7 @@ export const REPORT_DEFS: ReportDef[] = [
       rupee(at(r, 'booking.gstAmount')),
       dateCol(at(r, 'deliveredAt')),
     ],
+    cardSkip: ['Invoice No', 'Amount'],
     tripRef: r => String(at(r, 'reference') ?? ''),
     date: r => isoAt(r, 'deliveredAt'),
     dateLabel: 'Delivered',
@@ -169,17 +157,10 @@ export const REPORT_DEFS: ReportDef[] = [
   {
     kind: 'vehicles',
     title: 'Vehicle Report',
-    blurb: 'Fleet performance — trips run, revenue and costs',
+    blurb: 'Fleet performance — trips run, revenue billed and costs per lorry',
     icon: 'package-check',
     primary: r => text(at(r, 'registration')),
-    secondary: r =>
-      `${text(at(r, 'tripCount'))} trips · ${text(at(r, 'type'))}`,
-    meta: r => text(at(r, 'driver.user.name')),
     value: r => rupee(at(r, 'revenue')),
-    search: r =>
-      [at(r, 'registration'), at(r, 'type'), at(r, 'driver.user.name')]
-        .map(text)
-        .join(' '),
     headers: [
       'Reg Number',
       'Type',
@@ -200,6 +181,7 @@ export const REPORT_DEFS: ReportDef[] = [
       text(at(r, 'status')),
       dateCol(at(r, 'createdAt')),
     ],
+    cardSkip: ['Reg Number', 'Revenue'],
     date: r => isoAt(r, 'createdAt'),
     dateLabel: 'Added',
     status: r => text(at(r, 'status')),
@@ -207,17 +189,10 @@ export const REPORT_DEFS: ReportDef[] = [
   {
     kind: 'drivers',
     title: 'Driver Report',
-    blurb: 'Roster & performance — trips run and expenses',
+    blurb: 'Roster & performance — trips run, expenses, rating and status',
     icon: 'user-cog',
     primary: r => text(at(r, 'user.name')),
-    secondary: r =>
-      `${text(at(r, 'totalTrips'))} trips · ${text(at(r, 'status'))}`,
-    meta: r => text(at(r, 'vehicle.registration')),
     value: r => rupee(at(r, 'expenses')),
-    search: r =>
-      [at(r, 'user.name'), at(r, 'user.mobile'), at(r, 'vehicle.registration')]
-        .map(text)
-        .join(' '),
     headers: [
       'Driver',
       'Mobile',
@@ -238,6 +213,7 @@ export const REPORT_DEFS: ReportDef[] = [
       text(at(r, 'status')),
       dateCol(at(r, 'joinedAt')),
     ],
+    cardSkip: ['Driver', 'Expenses'],
     date: r => isoAt(r, 'joinedAt'),
     dateLabel: 'Joined',
     status: r => text(at(r, 'status')),
@@ -245,16 +221,10 @@ export const REPORT_DEFS: ReportDef[] = [
   {
     kind: 'customers',
     title: 'Customer Report',
-    blurb: 'Accounts — bookings placed and revenue billed',
+    blurb: 'Accounts — contact, location, bookings placed and revenue billed',
     icon: 'building-2',
     primary: r => text(at(r, 'company')),
-    secondary: r => `${text(at(r, '_count.bookings'))} bookings`,
-    meta: r => `${text(at(r, 'city'))}, ${text(at(r, 'state'))}`,
     value: r => rupee(at(r, 'revenue')),
-    search: r =>
-      [at(r, 'company'), at(r, 'contactName'), at(r, 'city'), at(r, 'state')]
-        .map(text)
-        .join(' '),
     headers: ['Company', 'Contact', 'Location', 'Bookings', 'Revenue', 'Since'],
     row: r => [
       text(at(r, 'company')),
@@ -264,6 +234,7 @@ export const REPORT_DEFS: ReportDef[] = [
       rupee(at(r, 'revenue')),
       dateCol(at(r, 'since')),
     ],
+    cardSkip: ['Company', 'Revenue'],
     date: r => isoAt(r, 'since'),
     dateLabel: 'Since',
   },
@@ -274,3 +245,16 @@ export const VISIBLE_REPORT_DEFS: ReportDef[] = REPORT_DEFS.filter(d => !d.hidde
 
 export const reportDefByKind = (kind: string): ReportDef | undefined =>
   REPORT_DEFS.find(d => d.kind === kind);
+
+/**
+ * The columns a card shows under its headline — every web column but the
+ * ones the headline and chip already carry, each as its header and cell. A
+ * dash stays a dash, so a missing value reads as missing rather than leaving
+ * the column out (and the grid's columns shifting from card to card).
+ */
+export function cardFields(def: ReportDef, r: ReportRow): Array<{ label: string; value: string }> {
+  const cells = def.row(r);
+  return def.headers
+    .map((label, i) => ({ label, value: cells[i] ?? '—' }))
+    .filter(field => !def.cardSkip.includes(field.label));
+}

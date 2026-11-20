@@ -2,6 +2,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 
 import type { StaffRow } from '@services/staff.service';
 import type { FleetTone } from '@utils/liveFleet';
+import type { TripEntity } from '@utils/tripSuggest';
 
 /** Bottom tabs — `.tabs` in the mock (Home / Vehicles / Drivers / Bookings / Menu). */
 export type TabParamList = {
@@ -25,7 +26,11 @@ export type TabParamList = {
 /** Section 01 — Authentication. */
 export type AuthStackParamList = {
   Splash: undefined;
-  Login: undefined;
+  /**
+   * `notice` is one line above the form saying why they are here — the server
+   * ended the session mid-use (see `returnToSignIn`), not the operator.
+   */
+  Login: { notice?: string } | undefined;
   /**
    * `verificationId` travels with the number.
    *
@@ -155,7 +160,12 @@ export type RootStackParamList = {
   VehicleTypes: undefined;
   VehicleRequests: undefined;
   VehicleRequestDetails: { requestId: string };
-  Trips: undefined;
+  /**
+   * `entity` opens the list narrowed to one customer's, driver's or lorry's
+   * trips (a "View trips" link, or a suggestion picked in the list's search)
+   * — kept as the screen's param, so Back from a trip lands on it again.
+   */
+  Trips: { entity?: TripEntity } | undefined;
   NewTrip: { driverId?: string; vehicleId?: string } | undefined;
   /**
    * `focus` opens the trip already acting on an alert — the web panel's
@@ -193,16 +203,21 @@ export type RootStackParamList = {
   TripTrail: { tripId: string; reference?: string; date?: string };
   /**
    * Route History, WheelsEye-style — every drive and numbered stop, newest
-   * first, over the road driven: a trip's (`tripId`), or one GPS unit's day
-   * (`registration`, `day` IST `YYYY-MM-DD`, today when absent).
+   * first, over the road driven: a trip's (`tripId`), one GPS unit's day
+   * (`registration`, `day` IST `YYYY-MM-DD`, today when absent), or one
+   * driver's day (`driverId`, `day`, `name` for the subtitle).
    */
-  RouteHistory: { tripId: string; reference?: string } | { registration: string; day?: string };
+  RouteHistory:
+    | { tripId: string; reference?: string }
+    | { registration: string; day?: string }
+    | { driverId: string; day?: string; name?: string };
   /**
    * Live Tracking — the web panel's three views: trips on the road, GPS units, replay.
    * `view: 'replay'` opens the replay — on `plate` alone and `day` (IST
-   * `YYYY-MM-DD`) when given, as a unit's route history "Play route" does.
+   * `YYYY-MM-DD`) when given, as a unit's route history "Play route" does;
+   * `unit` (`phone:<driverId>`) opens it on a driver's phone instead.
    */
-  LiveFleetMap: { view?: 'replay'; plate?: string; day?: string } | undefined;
+  LiveFleetMap: { view?: 'replay'; plate?: string; unit?: string; day?: string } | undefined;
   /** Full-screen driver + lorry map, opened from a detail screen's map card. */
   GeoMap: {
     title?: string;

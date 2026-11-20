@@ -34,6 +34,18 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!--
+      Not required, so Google Play lists the app for every phone and tablet.
+      Location and Wi-Fi are what the permissions in this manifest (and the
+      libraries') imply, and Play treats an implied feature as hardware a
+      device must have — filtering out phones and tablets without it as "not
+      compatible". The app asks for location at runtime and copes without it.
+    -->
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
+    <!--
       What this app needs to see of the rest of the phone.
 
       Since Android 11 an app is shown only the other apps it declares an
@@ -67,12 +79,18 @@
     </queries>
 
 
+    <!-- largeHeap: a document photo decodes to a full bitmap for the preview, on
+         top of the panel's own heap. On a memory-tight phone the capture-and-decode
+         after the camera returns was enough to OOM-kill the app — a crash the
+         operator reads as "it closed after I took the photo". A larger heap gives
+         that decode the headroom it needs. -->
     <application
       android:name=".MainApplication"
       android:label="@string/app_name"
       android:icon="@mipmap/ic_launcher"
       android:roundIcon="@mipmap/ic_launcher_round"
       android:allowBackup="false"
+      android:largeHeap="true"
       android:theme="@style/AppTheme"
       android:usesCleartextTraffic="${usesCleartextTraffic}"
       android:supportsRtl="true">

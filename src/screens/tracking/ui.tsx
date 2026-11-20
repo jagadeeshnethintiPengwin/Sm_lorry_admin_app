@@ -7,6 +7,7 @@ import {
   TextInput,
   View,
   type StyleProp,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native';
 
@@ -18,11 +19,13 @@ import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
 import {
+  MOTION_COLOURS,
   PILL_STYLE,
   clockTime,
   formatMetres,
   type PillKind,
 } from '@utils/liveFleet';
+import { highlightParts } from '@utils/searchNormalise';
 
 /**
  * Small pieces the three Live Tracking views share, so a pill, a chip or a
@@ -179,6 +182,8 @@ export type ChipSpec<K extends string> = {
   count?: number;
   /** A colour dot before the label (the replay's lorry colours). */
   dot?: string;
+  /** A small icon before the label — a phone for "Driver mobile". */
+  icon?: IconName;
 };
 
 /**
@@ -225,6 +230,11 @@ export function ChipRow<K extends string>({
             {chip.dot ? (
               <View style={[styles.chipDot, { backgroundColor: chip.dot }]} />
             ) : null}
+            {chip.icon ? (
+              <View style={styles.chipIcon}>
+                <Icon name={chip.icon} size={11} color={on ? palette.white : palette.slate500} />
+              </View>
+            ) : null}
             <Text style={on ? styles.chipTextOn : styles.chipText} numberOfLines={1}>
               {chip.label}
             </Text>
@@ -243,6 +253,37 @@ export function ChipRow<K extends string>({
 }
 
 /* ================================================================ search */
+
+/**
+ * `text` with the part a search matched lit up — "6165" in AP31TE6165, the
+ * spaces and hyphens inside a match kept (`@utils/searchNormalise`). Plain
+ * text when nothing is typed or nothing matched. The web panel's
+ * `SearchHighlight`.
+ */
+export const SearchHighlight: React.FC<{
+  text: string;
+  query: string;
+  style?: StyleProp<TextStyle>;
+  numberOfLines?: number;
+}> = memo(({ text, query, style, numberOfLines }) => {
+  const parts = highlightParts(text, query);
+  return (
+    <Text style={style} numberOfLines={numberOfLines}>
+      {parts.some(part => part.hit)
+        ? parts.map((part, i) =>
+            part.hit ? (
+              <Text key={i} style={styles.searchHit} testID="search-hit">
+                {part.text}
+              </Text>
+            ) : (
+              part.text
+            ),
+          )
+        : text}
+    </Text>
+  );
+});
+SearchHighlight.displayName = 'SearchHighlight';
 
 export const SearchField: React.FC<{
   value: string;
@@ -292,6 +333,20 @@ export const Stat: React.FC<{ label: string; value: string; style?: StyleProp<Vi
   ));
 
 /** The white rounded card every floating panel is drawn on. */
+/**
+ * The feed has gone quiet on a trip — "Driver's phone last reported at 20:09
+ * — ask the driver to open the SMT Driver app" (`quietFeedLine`), the web
+ * panel's words. Shared by Live Tracking, Track trip and Trip details.
+ */
+export const QuietNotice: React.FC<{ text: string; style?: StyleProp<ViewStyle> }> = memo(
+  ({ text, style }) => (
+    <View style={[styles.quietNotice, style]} accessible accessibilityLabel={text}>
+      <Icon name="wifi-off" size={12} color={MOTION_COLOURS.not_reporting.colour} />
+      <Text style={styles.quietNoticeText}>{text}</Text>
+    </View>
+  ),
+);
+
 export const floating = StyleSheet.create({
   card: {
     backgroundColor: palette.white,
@@ -301,6 +356,22 @@ export const floating = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
+  searchHit: { backgroundColor: '#fde68a', color: palette.navy },
+  quietNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: s(7),
+    paddingHorizontal: s(9),
+    borderRadius: radius.md,
+    backgroundColor: MOTION_COLOURS.not_reporting.tint,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: MOTION_COLOURS.not_reporting.colour,
+  },
+  quietNoticeText: {
+    ...font(9.5, '700', { color: '#374151', lineHeight: 1.35 }),
+    flex: 1,
+    marginLeft: s(6),
+  },
   pressed: { opacity: 0.8 },
 
   pill: {
@@ -355,13 +426,18 @@ const styles = StyleSheet.create({
   },
   roundOn: { backgroundColor: palette.navy },
 
+  /*
+   * Three to a card row leaves each label about 46 px of the 310 px mock at 8
+   * px a side — "Following" needs 48 and "Track trip" 46.4, so both were cut
+   * to an ellipsis on every phone. 6 a side (and a 4 px icon gap) gives 51.
+   */
   action: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     height: s(32),
-    paddingHorizontal: s(8),
+    paddingHorizontal: s(6),
     borderRadius: radius.lg,
     borderWidth: s(1.2),
     borderColor: palette.gray200,
@@ -370,7 +446,7 @@ const styles = StyleSheet.create({
   actionGold: { backgroundColor: palette.gold, borderColor: palette.gold },
   actionNavy: { backgroundColor: palette.navy, borderColor: palette.navy },
   actionDisabled: { opacity: 0.45 },
-  actionText: { ...font(10, '800'), marginLeft: s(5), flexShrink: 1 },
+  actionText: { ...font(10, '800'), marginLeft: s(4), flexShrink: 1 },
 
   chips: { paddingHorizontal: s(12) },
   chip: {
@@ -385,6 +461,7 @@ const styles = StyleSheet.create({
   },
   chipLast: { marginRight: 0 },
   chipOn: { backgroundColor: palette.navy },
+  chipIcon: { marginRight: s(4) },
   chipDot: {
     width: s(8),
     height: s(8),

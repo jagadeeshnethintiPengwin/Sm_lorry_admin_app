@@ -41,6 +41,7 @@ import { tripService, type Halt, type LiveTrip } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 import { useRouteSplit } from '@hooks/useTripRoute';
 import { RouteWatchCard } from '@components/trips/TripWatch';
+import { LiveSignalLine } from '@components/fleet/LiveSignalLine';
 import { tripOpsService } from '@services/tripOps.service';
 import { deviationOf, deviationState } from '@utils/tripAlerts';
 import {
@@ -49,12 +50,20 @@ import {
   SOURCE_META,
   clockTime,
   describeAge,
+  feedName,
   fixAgeSeconds,
+  lastSeenOf,
   mapTone,
+  noSignalNote,
+  noSignalSince,
   pillOf,
+  quietFeedLine,
+  signalOf,
   toneOf,
+  trackingFixOf,
 } from '@utils/liveFleet';
-import { stopLabel, stopNumbers } from '@utils/mapGraphics';
+import { LINE_COLOURS, stopLabel, stopNumbers } from '@utils/mapGraphics';
+import { twoToneLine } from '@utils/routeSplit';
 import {
   arrivalLabel,
   distanceOf,
@@ -67,18 +76,24 @@ import {
 
 import { BottomSheet, SHEET_HANDLE, type SheetSnap } from './tracking/BottomSheet';
 import { trackingLayout } from './tracking/helpers';
-import { useAreaName, useRoadPath } from './tracking/hooks';
+import { readHalts, useAreaName, useRoadPath } from './tracking/hooks';
 import { MapControls, TRIP_LEGEND, type MapControl } from './tracking/MapControls';
 import { TopBar, type LiveState } from './tracking/TopBar';
-import { CardAction, ProgressTrack, SeparationBanner, StatusPill } from './tracking/ui';
+import {
+  CardAction,
+  ProgressTrack,
+  QuietNotice,
+  SeparationBanner,
+  StatusPill,
+} from './tracking/ui';
 
 /**
  * Screen 21 — Live Trip Track, full screen.
  *
  *   the trip's map edge to edge — the lorry, its driver beside it, the
- *   planned road from pickup to drop (dark blue where it has been, yellow still to
- *   go) and a pin at every halt · a floating top bar (back, "Track Live", the
- *   trip's state, reference and plate) with the covered / remaining / total
+ *   planned road from pickup to drop (blue "Completed" where it has been, slate
+ *   "To complete" still to go) and a pin at every halt · a floating top bar
+ *   (back, "Track Live", the trip's state, reference and plate) with the completed / to complete / total
  *   legend under it · round
  *   map controls · a draggable sheet whose peek is the live strip (state, last
  *   fix, km done / total / left, the ETA) and whose body is the trip: location,
@@ -142,6 +157,8 @@ export const LiveTripTrackScreen: React.FC = () => {
   const vehicleId: string | null = record?.vehicle?.id ?? record?.vehicleId ?? boardRow?.vehicleId ?? null;
   const driverName: string = record?.driver?.user?.name ?? '—';
   const driverMobile: string = record?.driver?.user?.mobile ?? '';
+  /* Whose GPS signals the strip reports: the driver's today, else the trip's. */
+  const signalDriverId: string | null = record?.driver?.id ?? record?.driverId ?? null;
   const booking = record?.booking;
   const status: string = record?.status ?? tracking?.status ?? '';
   const deliveredAt: string | null = boardRow?.deliveredAt ?? record?.deliveredAt ?? null;
@@ -197,18 +214,36 @@ export const LiveTripTrackScreen: React.FC = () => {
    * of the phone and the lorry's unit), else the board. `null` until the first
    * fix: the map draws no puck rather than one on a guess.
    */
-  const fix = tracking?.location ?? null;
+  /*
+   * A stale fix is kept: the lorry is drawn grey at its last known spot and
+   * the card says since when (a server before the contract moved it to
+   * `lastSeen`; `trackingFixOf` reads both shapes).
+   */
+  const feed = trackingFixOf(tracking);
+  const fix = feed.fix;
   const lat = fix ? Number(fix.lat) : boardRow?.location?.lat;
   const lng = fix ? Number(fix.lng) : boardRow?.location?.lng;
+  /*
+   * Finite, not merely numbers: the board's row is not vetted like the
+   * tracking fix, and a NaN that passed `typeof` drew the lorry at "NaN, NaN"
+   * in the location card and handed the native map a coordinate it cannot place.
+   */
   const current = useMemo<LatLng | null>(
     () =>
-      typeof lat === 'number' && typeof lng === 'number'
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lng)
         ? { latitude: lat, longitude: lng }
         : null,
     [lat, lng],
   );
-  const fixAt: string | null = fix?.recordedAt ?? boardRow?.lastPingAt ?? null;
+  const fixAt: string | null =
+    feed.at ?? fix?.recordedAt ?? (boardRow ? lastSeenOf(boardRow) : null) ?? null;
   const source = (fix?.source ?? boardRow?.source ?? null) as LiveTrip['source'] | null;
+  /* Live, gone quiet, or never placed — the tracking read's verdict, else the board's. */
+  const signal = tracking ? feed.signal : boardRow ? signalOf(boardRow) : 'none';
+  const quiet = running && signal !== 'live';
 
   /*
    * The two ends of the leg, from the booking. Nullable — a booking taken over
@@ -251,11 +286,13 @@ export const LiveTripTrackScreen: React.FC = () => {
     drop,
   );
 
+  /*
+   * Through `readHalts`, as the fleet map reads them: a halt row without a
+   * plottable spot or a start is dropped rather than pinned at (NaN, NaN) —
+   * which the native map cannot place — and the rest come oldest first.
+   */
   const rawHalts = tracking?.halts;
-  const halts = useMemo<Halt[]>(
-    () => (Array.isArray(rawHalts) ? rawHalts : []),
-    [rawHalts],
-  );
+  const halts = useMemo<Halt[]>(() => readHalts(rawHalts), [rawHalts]);
 
   /*
    * The lorry's state, by the same rules as the fleet map — the unit's own
@@ -268,9 +305,10 @@ export const LiveTripTrackScreen: React.FC = () => {
     lastPingAt: fixAt,
     source: source ?? undefined,
   };
-  const tone = toneOf({ ...asBoardRow, deliveredAt });
+  const tone = signal === 'stale' && !deliveredAt ? 'no_signal' : toneOf({ ...asBoardRow, deliveredAt });
   const pill = LIVE_STATUSES.has(status) || deliveredAt
-    ? pillOf({ ...asBoardRow, deliveredAt }, tone)
+    ? // The trip's own timeline says whether it has loaded yet.
+      pillOf({ ...asBoardRow, deliveredAt, events: record?.events }, tone)
     : // A trip past running (completed, cancelled…) is a fact, not a stop:
       // the neutral outlined pill, not parked red.
       { label: (status || '—').replace(/_/g, ' '), kind: 'off_trip' as const };
@@ -326,22 +364,42 @@ export const LiveTripTrackScreen: React.FC = () => {
     () =>
       current
         ? [
-            {
-              id: 'lorry',
-              registration,
-              position: current,
-              // The truck shows what the lorry is doing; "delivered" is the pill's.
-              tone: mapTone(tone, boardRow?.motion),
-              heading: boardRow?.heading ?? null,
-              source: source ?? null,
-            },
+            signal === 'stale'
+              ? {
+                  // Gone quiet: grey at its last known spot, facing north, labelled.
+                  id: 'lorry',
+                  registration,
+                  position: current,
+                  tone: 'no_signal' as const,
+                  heading: 0,
+                  source: 'last-known' as const,
+                  note: noSignalNote(fixAt),
+                }
+              : {
+                  id: 'lorry',
+                  registration,
+                  position: current,
+                  // The truck shows what the lorry is doing; "delivered" is the pill's.
+                  tone: mapTone(tone, boardRow?.motion),
+                  heading: boardRow?.heading ?? null,
+                  source: source ?? null,
+                },
           ]
         : [],
-    [current, registration, tone, boardRow?.motion, boardRow?.heading, source],
+    [current, registration, tone, boardRow?.motion, boardRow?.heading, source, signal, fixAt],
   );
   const lines = useMemo(
-    () => (road ? [{ id: 'road', coordinates: road, color: palette.gold, casing: true }] : []),
+    () => (road ? [{ id: 'road', coordinates: road, color: LINE_COLOURS.toComplete }] : []),
     [road],
+  );
+  /*
+   * The trip's line in its two colours — the planned road completed up to the
+   * lorry, to complete on to the drop — all completed once it is handed over.
+   */
+  const finished = Boolean(deliveredAt) || dist.stage === 'delivered';
+  const twoTone = useMemo(
+    () => twoToneLine({ route: routeSplit, running: !finished }),
+    [routeSplit, finished],
   );
   const pins = useMemo<MapPin[]>(() => {
     const list: MapPin[] = [];
@@ -523,7 +581,11 @@ export const LiveTripTrackScreen: React.FC = () => {
    * consignment's reference and plate whatever was on screen.
    */
   const share = useCallback(() => {
-    const where = booking ? `${booking.pickupPlace} → ${booking.dropPlace}` : '';
+    // Both ends or neither — a booking missing one shared "undefined → Vizag".
+    const where =
+      booking?.pickupPlace && booking?.dropPlace
+        ? `${booking.pickupPlace} → ${booking.dropPlace}`
+        : '';
     Share.share({
       message: [
         `SMT trip ${reference}`,
@@ -543,14 +605,18 @@ export const LiveTripTrackScreen: React.FC = () => {
   );
 
   const vehicleLine = [record?.vehicle?.type, record?.vehicle?.model].filter(Boolean).join(' · ');
-  const facts = [
-    source ? SOURCE_META[source].via : null,
-    speed !== null ? `${speed} km/h` : null,
-    ignition === null ? null : ignition ? 'Ignition on' : 'Ignition off',
-    ageSeconds === null ? null : `updated ${describeAge(ageSeconds)}`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const facts = quiet
+    ? [noSignalSince(fixAt), signal === 'stale' ? feedName(source) : null]
+        .filter(Boolean)
+        .join(' · ')
+    : [
+        source ? SOURCE_META[source].via : null,
+        speed !== null ? `${speed} km/h` : null,
+        ignition === null ? null : ignition ? 'Ignition on' : 'Ignition off',
+        ageSeconds === null ? null : `updated ${describeAge(ageSeconds)}`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
   /* When it should reach the drop — only while it is still on the way there. */
   const arrival = running ? arrivalLabel(dist) : null;
@@ -562,7 +628,9 @@ export const LiveTripTrackScreen: React.FC = () => {
       ? 'Tracking ended'
       : ageSeconds === null
         ? 'No position yet'
-        : `Updated ${describeAge(ageSeconds)}`;
+        : quiet
+          ? noSignalSince(fixAt)
+          : `Updated ${describeAge(ageSeconds)}`;
 
   return (
     <Screen backgroundColor={palette.screenBg} statusBarStyle="dark-content">
@@ -570,7 +638,7 @@ export const LiveTripTrackScreen: React.FC = () => {
         ref={mapRef}
         vehicles={markers}
         lines={lines}
-        route={routeSplit ?? null}
+        twoTone={twoTone}
         pins={pins}
         insets={mapInsets}
         mapType={mapType}
@@ -639,16 +707,27 @@ export const LiveTripTrackScreen: React.FC = () => {
                 </Text>
               </View>
             ) : null}
+            {/* What the driver's phone has actually sent — while the trip runs. */}
+            {running ? (
+              <LiveSignalLine
+                driverId={signalDriverId}
+                tripId={String(record?.id ?? tripId)}
+                style={styles.signalLine}
+              />
+            ) : null}
           </View>
         }
       >
         {/*
           Loading, failure and not-found — the map above still shows whatever
-          the tracking read placed.
+          the tracking read placed. Only while there is no trip on screen: the
+          record is re-read every 30 s while the trip runs, and one failed
+          re-read used to drop a full "Could not load trip" block over the
+          trip it had already drawn.
         */}
         <ListState
-          loading={trip.loading}
-          error={trip.error}
+          loading={trip.loading && !record}
+          error={record ? null : trip.error}
           empty={!trip.loading && !trip.error && !record}
           what="trip"
           emptyIcon="truck"
@@ -740,7 +819,14 @@ export const LiveTripTrackScreen: React.FC = () => {
               </View>
             ) : null}
 
-            <Text style={styles.section}>CURRENT LOCATION</Text>
+            {/* Gone quiet: when it last reported and what to do — the trip page's words. */}
+            {quiet && status === 'IN_TRANSIT' ? (
+              <QuietNotice text={quietFeedLine(source, fixAt)} style={styles.block} />
+            ) : null}
+
+            <Text style={styles.section}>
+              {signal === 'stale' && running ? 'LAST KNOWN LOCATION' : 'CURRENT LOCATION'}
+            </Text>
             <Card padding={12} marginBottom={12}>
               <View style={styles.locRow}>
                 <IconWell
@@ -876,7 +962,12 @@ export const LiveTripTrackScreen: React.FC = () => {
       <TopBar
         top={insets.top + s(8)}
         title="Track Live"
-        subtitle={`#${reference} · ${registration}`}
+        // What is known so far — it read "#— · —" until the trip had loaded.
+        subtitle={
+          [reference !== '—' ? `#${reference}` : null, registration !== '—' ? registration : null]
+            .filter(Boolean)
+            .join(' · ') || (trip.loading ? 'Loading…' : '—')
+        }
         live={liveState}
         onBack={navigation.goBack}
         onBottom={bottom => setTopBottom(Math.round(bottom))}
@@ -889,6 +980,7 @@ export const LiveTripTrackScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  signalLine: { marginTop: s(6) },
   pressed: { opacity: 0.8 },
   routeLegend: { marginHorizontal: s(12) },
 

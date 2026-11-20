@@ -10,7 +10,8 @@ import type {
 } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import type { RootStackParamList } from '@navigation/types';
-import type { RouteSplit } from '@utils/routeSplit';
+import type { MapSignalPoint, MapSignals } from '@utils/gpsSignals';
+import type { TwoToneLine } from '@utils/routeSplit';
 
 import type { SheetSnap } from './BottomSheet';
 import type { LegendEntry } from './legend';
@@ -39,12 +40,15 @@ export type TrackingViewModel = {
   markers: FleetVehicle[];
   /** Planned roads — a picked trip's directions line when it has no stored road. */
   lines: MapLine[];
-  /** Recorded paths — a unit's day, the replay's trails. */
+  /** Recorded paths — the replay's trails, one per lorry. */
   paths?: MapPath[];
-  /** A trip's planned road in two colours — the picked trip's, if any. */
-  route?: RouteSplit | null;
-  /** That road stepped back — faded under a route history drawn over it. */
-  routeMuted?: boolean;
+  /**
+   * The picked trip's or unit's line in its two colours (`twoToneLine`):
+   * completed — the route history / the day's trail, or the planned road up
+   * to the lorry — and to complete, the planned road from the lorry to the
+   * drop while the trip runs.
+   */
+  twoTone?: TwoToneLine | null;
   pins: MapPin[];
   /** A stop or halt pin tapped — the view opens its card. Absent: a tap names the pin. */
   onPinPress?: (pin: MapPin) => void;
@@ -56,6 +60,21 @@ export type TrackingViewModel = {
    * A new `key` per pick, so picking the same stop again flies back to it.
    */
   focusStop?: { key: string; position: LatLng } | null;
+  /**
+   * A drawn route history's GPS points while the optional "Show GPS points"
+   * diagnostic is on (off by default) — a dot per fix, nothing else.
+   */
+  signals?: MapSignals | null;
+  /** The dot whose card is open — ringed on the map. */
+  pickedSignal?: MapSignalPoint | null;
+  /** A tap on the map while dots are drawn: the dot hit, or null for none. */
+  onSignalPress?: (point: MapSignalPoint | null) => void;
+  /**
+   * A GPS dot picked: the screen keeps it in the middle of the map left above
+   * its card, without zooming — re-aimed once the card has been measured. A
+   * new `key` per pick.
+   */
+  focusPoint?: { key: string; position: LatLng } | null;
   /** The key to what this view has drawn; the view's fixed legend when absent. */
   legend?: LegendEntry[];
   /** Re-frames the map when it changes; null leaves the camera alone. */

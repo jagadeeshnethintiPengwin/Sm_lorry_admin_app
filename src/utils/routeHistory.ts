@@ -19,6 +19,7 @@
  *
  * Pure: no React, no network, no clock (callers pass `now`).
  */
+import { readMapSignals, type MapSignals } from './gpsSignals';
 import type { PathPoint } from './mapGraphics';
 import type { LatLng } from './polyline';
 
@@ -76,6 +77,11 @@ export type RouteHistory = {
   path: PathPoint[];
   /** Where `path` has a hole no road was found for — between `i - 1` and `i` (dotted). */
   breaks: number[];
+  /**
+   * Every GPS fix behind the line and each silence over five minutes — the
+   * map's "GPS points" layer. Null from a server that sends none.
+   */
+  signals: MapSignals | null;
 };
 
 /** How often a live history is re-read — it changes at the pace of a stop. */
@@ -288,6 +294,7 @@ export function readRouteHistory(raw: unknown): RouteHistory | null {
     stops,
     path,
     breaks,
+    signals: readMapSignals(raw.signals),
   };
 }
 
@@ -461,10 +468,12 @@ export function stopNeighbours(
 }
 
 /** What to say when there is nothing to list. */
-export function emptyHistoryText(kind: 'trip' | 'unit'): string {
+export function emptyHistoryText(kind: 'trip' | 'unit' | 'driver'): string {
   return kind === 'trip'
     ? 'No movement recorded for this trip yet — the history fills in once the lorry starts reporting after the trip begins.'
-    : 'No readings stored for this unit on this day.';
+    : kind === 'driver'
+      ? 'No movement recorded for this driver on this day.'
+      : 'No readings stored for this unit on this day.';
 }
 
 /** A stop in Google Maps — the same link the web card opens. */

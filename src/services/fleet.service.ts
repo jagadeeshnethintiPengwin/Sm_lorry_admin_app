@@ -1,3 +1,4 @@
+import type { DriverAppStatus } from '@utils/driverStatus';
 import { apiClient } from './api.client';
 import { threadOf, type ReportThread } from '@utils/reportReplies';
 
@@ -129,6 +130,8 @@ export type AdminBooking = Record<string, unknown> & {
 export type AdminDriver = Record<string, unknown> & {
   id: string;
   status?: string;
+  /** The driver app's own state and its phone's warnings — absent from an older server. */
+  appStatus?: DriverAppStatus | null;
   /**
    * The licence's expiry as kept on the driver (ISO). The DL document's own
    * `expiresAt` wins where it has one; this is the fallback for a driver whose
@@ -142,12 +145,31 @@ export type AdminDriver = Record<string, unknown> & {
   documents?: FleetDocument[];
 };
 
+/**
+ * The trip a lorry is on, as the roster attaches it — scheduled or on the
+ * road, not yet closed by the office. Null (or absent, on an older server)
+ * for a lorry that is free.
+ */
+export type VehicleLiveTrip = {
+  id: string;
+  reference?: string | null;
+  status?: string | null;
+  deliveredAt?: string | null;
+};
+
 export type AdminVehicle = Record<string, unknown> & {
   id: string;
-  registrationNumber?: string;
+  /**
+   * The plate, stored packed (`AP31XX1234`). The API has only ever sent
+   * `registration`; this type said `registrationNumber`, which no route
+   * returns, so a read of it was always `undefined`.
+   */
+  registration?: string;
   status?: string;
   /** RC / INS / FIT / PUC (and any photos and card backs), by kind. */
   documents?: FleetDocument[];
+  /** The trip it is on, for the list's "On trip" line and Track. */
+  liveTrip?: VehicleLiveTrip | null;
 };
 
 /**
@@ -184,9 +206,17 @@ export type DocumentDateFields = { issuedAt?: string; expiresAt?: string };
 /**
  * What "Approve all" did: how many papers it approved, and how many it left
  * pending because they have already expired — approving a lapsed licence or
- * policy is never what the office means.
+ * policy is never what the office means — or because nothing is on file for
+ * them yet (no scan and no number: the placeholders a new lorry or driver
+ * starts with). Approving those made a lorry with no papers assignable.
+ *
+ * `skippedEmpty` is absent on an API from before that rule.
  */
-export type ApproveAllResult = { approved: number; skippedExpired: number };
+export type ApproveAllResult = {
+  approved: number;
+  skippedExpired: number;
+  skippedEmpty?: number;
+};
 
 export type AdminCustomer = Record<string, unknown> & {
   id: string;
@@ -250,11 +280,19 @@ export type NewBooking = {
   dropAddress?: string;
   dropLat?: number;
   dropLng?: number;
+  /** Who takes the load at the drop, and their ten-digit mobile — the person the driver rings. */
+  receiverName?: string;
+  receiverPhone?: string;
 };
 
 /**
  * What Add Customer (and the New Trip walk-in "Other") sends. Email and state
- * are optional — a walk-in is identified by a name and a phone number.
+ * are optional to the API — a walk-in is identified by a name and a phone
+ * number — though Add Customer, like the web form, insists on an email.
+ *
+ * Exactly `CreateCustomerDto`'s fields. The API refuses any field its DTO does
+ * not declare (`forbidNonWhitelisted`), so a PAN, a designation or a business
+ * type sent here would fail the whole create.
  */
 export type NewCustomer = {
   company: string;
@@ -265,6 +303,15 @@ export type NewCustomer = {
   gstin?: string;
   addressLine?: string;
   city?: string;
+};
+
+/**
+ * What an edit may send — `UpdateCustomerDto`: the create fields, plus the
+ * business type, which only the update takes (an account is created as a
+ * COMPANY and set to INDIVIDUAL afterwards).
+ */
+export type CustomerUpdate = Partial<NewCustomer> & {
+  businessType?: 'INDIVIDUAL' | 'COMPANY';
 };
 
 // --------------------------------------------------------------- services
@@ -282,8 +329,15 @@ export const bookingService = {
     const { data } = await apiClient.post(`/bookings/${id}/approve`, body);
     return data;
   },
-  reject: async (id: string, reason?: string) => {
-    const { data } = await apiClient.post(`/bookings/${id}/reject`, { reason });
+  /**
+   * Turn a booking down. `reason` is required by `RejectBookingDto` (3–300
+   * characters) and the customer is told it — an optional reason here used to
+   * send `{}` and come back as a 400.
+   */
+  reject: async (id: string, reason: string) => {
+    const { data } = await apiClient.post(`/bookings/${id}/reject`, {
+      reason: reason.trim(),
+    });
     return data;
   },
 };
@@ -313,6 +367,10 @@ export type NewVehicle = {
   make: string;
   model: string;
   year: number;
+  /** Stamped on the truck; optional, 6–32 characters (`CreateVehicleDto`). */
+  chassisNumber?: string;
+  /** Optional, 4–32 characters. */
+  engineNumber?: string;
   driverId?: string;
   /** `AVAILABLE` / `MAINTENANCE` — the create DTO's optional `status`. */
   status?: string;
@@ -323,6 +381,8 @@ export const driverService = {
   list: (params?: Record<string, unknown>) => listOf<AdminDriver>('/drivers', params),
   available: () => listOf<AdminDriver>('/drivers/available'),
   get: (id: string) => oneOf<AdminDriver>(`/drivers/${id}`),
+  /** The driver app's live state — open, background, phone service, quiet, off. */
+  appStatus: (id: string) => oneOf<DriverAppStatus | null>(`/drivers/${id}/status`),
   create: async (body: NewDriver): Promise<AdminDriver> => {
     const { data } = await apiClient.post<AdminDriver>('/drivers', body);
     return data;
@@ -338,13 +398,19 @@ export const driverService = {
    * Files a licence or KYC scan against a driver.
    *
    * Upserts by kind, so re-photographing an expired licence replaces the scan
-   * rather than leaving two rows for the same paper.
+   * rather than leaving two rows for the same paper. Answers the paper as
+   * saved — its `id` is what Add Driver approves when the office filed only
+   * the details it read off the card (null from a server that sent nothing).
    */
   saveDocument: async (
     driverId: string,
     body: DocumentDateFields & { kind: string; number?: string; fileUrl?: string },
-  ): Promise<void> => {
-    await apiClient.post(`/drivers/${driverId}/documents`, body);
+  ): Promise<FleetDocument | null> => {
+    const { data } = await apiClient.post<FleetDocument>(
+      `/drivers/${driverId}/documents`,
+      body,
+    );
+    return data && typeof data === 'object' && typeof data.id === 'string' ? data : null;
   },
 
   /**
@@ -476,7 +542,11 @@ export const vehicleService = {
   },
   update: async (
     id: string,
-    body: Partial<NewVehicle> & { status?: string; driverId?: string | null },
+    body: Omit<Partial<NewVehicle>, 'driverId'> & {
+      status?: string;
+      /** `null` unassigns the driver (`UpdateVehicleDto`). */
+      driverId?: string | null;
+    },
   ): Promise<AdminVehicle> => {
     const { data } = await apiClient.patch<AdminVehicle>(
       `/vehicles/${id}`,
@@ -569,10 +639,14 @@ export const customerService = {
     const { data } = await apiClient.post<AdminCustomer>('/customers', body);
     return data;
   },
-  /** Edit a customer's company/contact/GSTIN/address — the Edit Customer form. */
+  /**
+   * Edit a customer's company/contact/GSTIN/address/business type — the Edit
+   * Customer form, which sends only the fields that changed
+   * (`customerEditChanges`), as the web profile does.
+   */
   update: async (
     id: string,
-    body: Partial<NewCustomer>,
+    body: CustomerUpdate,
   ): Promise<AdminCustomer> => {
     const { data } = await apiClient.patch<AdminCustomer>(
       `/customers/${id}`,
@@ -826,25 +900,32 @@ export const tripService = {
     return data;
   },
 
-  /** A trip's money — revenue, payments received and running costs, in one read. */
-  finance: (id: string) => oneOf<TripFinance>(`/trips/${id}/finance`),
+  /**
+   * A trip's money — revenue, payments received and running costs, in one
+   * read. Every answer below goes through `financeOf`, so a missing figure is
+   * a zero and a missing list is empty rather than a crash on the screen.
+   */
+  finance: async (id: string): Promise<TripFinance> => {
+    const { data } = await apiClient.get<unknown>(`/trips/${id}/finance`);
+    return financeOf(data);
+  },
 
   /** Record a payment received against a trip; returns the updated finance. */
   addPayment: async (id: string, body: TripPaymentInput): Promise<TripFinance> => {
-    const { data } = await apiClient.post<TripFinance>(
+    const { data } = await apiClient.post<unknown>(
       `/trips/${id}/payments`,
       body,
     );
-    return data;
+    return financeOf(data);
   },
 
   /** Book a running cost (fuel, oil, toll…) against a trip. */
   addExpense: async (id: string, body: TripExpenseInput): Promise<TripFinance> => {
-    const { data } = await apiClient.post<TripFinance>(
+    const { data } = await apiClient.post<unknown>(
       `/trips/${id}/expenses`,
       body,
     );
-    return data;
+    return financeOf(data);
   },
 
   /**
@@ -955,6 +1036,77 @@ export interface TripFinance {
   };
 }
 
+/** A finite number, or 0 — money sums can arrive as strings or nulls. */
+const financeNum = (value: unknown): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/**
+ * `/trips/:id/finance` (and the payment and expense writes, which answer the
+ * same), checked.
+ *
+ * These were typed as `TripFinance` and returned as they came, so an error
+ * body or an older server's shape reached the Trip Finance screen, which read
+ * `payments.items.map` and `costs.byCategory` off it and threw. Every figure
+ * is a number, every list a list of well-formed rows, every tally an object of
+ * numbers.
+ */
+export function financeOf(data: unknown): TripFinance {
+  const row = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+  const block = (value: unknown) =>
+    (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const tally = (value: unknown): Record<string, number> =>
+    Object.fromEntries(
+      Object.entries(block(value)).map(([key, amount]) => [key, financeNum(amount)]),
+    );
+  const rows = (value: unknown) =>
+    (Array.isArray(value) ? value : []).filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string',
+    );
+  const text = (value: unknown): string | null =>
+    typeof value === 'string' && value ? value : null;
+  const payments = block(row.payments);
+  const costs = block(row.costs);
+  const paymentItems: TripPaymentRow[] = rows(payments.items).map(p => ({
+    id: String(p.id),
+    mode: String(p.mode ?? ''),
+    amount: String(p.amount ?? '0'),
+    reference: text(p.reference),
+    note: text(p.note),
+    paidAt: String(p.paidAt ?? ''),
+  }));
+  const costItems: TripExpenseRow[] = rows(costs.items).map(c => ({
+    id: String(c.id),
+    category: String(c.category ?? ''),
+    amount: String(c.amount ?? '0'),
+    note: text(c.note),
+    spentAt: String(c.spentAt ?? ''),
+  }));
+  return {
+    revenue: financeNum(row.revenue),
+    gst: financeNum(row.gst),
+    received: financeNum(row.received),
+    balance: financeNum(row.balance),
+    expenses: financeNum(row.expenses),
+    net: financeNum(row.net),
+    paymentMethod: text(row.paymentMethod),
+    payments: {
+      items: paymentItems,
+      total: financeNum(payments.total),
+      count: payments.count == null ? paymentItems.length : financeNum(payments.count),
+      byMode: tally(payments.byMode),
+    },
+    costs: {
+      items: costItems,
+      total: financeNum(costs.total),
+      count: costs.count == null ? costItems.length : financeNum(costs.count),
+      byCategory: tally(costs.byCategory),
+    },
+  };
+}
+
 /**
  * A place the lorry sat still too long — a breakdown, a meal or a night halt.
  *
@@ -1048,19 +1200,53 @@ export interface TripTracking {
   distance?: TripDistance;
   /** Where to split the planned route line; null when the trip has no route. */
   routeProgress?: RouteProgress | null;
-  /** `null` until the lorry reports — an unstarted trip has no position. */
+  /**
+   * The lorry's position: `null` until it reports. The contract keeps the last
+   * known one here once it is stale (see `stale`); an older server nulled it
+   * and moved the point to `lastSeen`. Read both through `trackingFixOf`.
+   */
   location: {
     lat: number;
     lng: number;
     recordedAt: string;
-    speedKph?: number | null;
+    /** Which feed placed it — the lorry's unit or the driver's phone. */
+    source?: 'tracker' | 'app' | 'last-known';
+    heading?: number | null;
   } | null;
+  /** Where the lorry was last placed, when too old to be `location` (older server). */
+  lastSeen?: {
+    lat: number;
+    lng: number;
+    recordedAt: string;
+    source?: 'tracker' | 'app' | 'last-known';
+  } | null;
+  /** ISO of the newest reading from either feed. */
+  lastSeenAt?: string | null;
+  /** That reading is older than half an hour (or there is none). */
+  stale?: boolean;
+  /**
+   * The timeline, as the API sends it — stamped `occurredAt`. This type said
+   * `createdAt`, which no event has ever carried.
+   */
   events: Array<{
     id: string;
+    tripId?: string;
     stage: string;
     label: string;
-    createdAt: string;
+    note?: string | null;
+    occurredAt: string;
   }>;
+  /**
+   * Whether the lorry is off its planned road and whether the office agreed
+   * to it — read through `deviationOf` (utils/tripAlerts).
+   */
+  deviation?: {
+    off: boolean;
+    since: string | null;
+    allowed: boolean;
+    limitMeters: number;
+    hasRoute: boolean;
+  };
   /**
    * Where the lorry sat still too long along the way. Empty when it has kept
    * moving — an unstarted or freely-running trip has no halts.
@@ -1108,11 +1294,18 @@ export type LiveTrip = {
   /** The trip's distance summary; its ETA assumes a typical 40 km/h. */
   distance?: TripDistance;
   /**
-   * Null until something has reported — and also once the newest fix is too
-   * old to be a whereabouts (half an hour on a trip, a week for a parked
-   * lorry). The row stays on the board with its `lastPingAt` either way.
+   * The last known position — kept once it goes stale (see `stale`), null
+   * only when nothing has ever reported. A server that predates the contract
+   * still drops a fix too old to be a whereabouts, leaving `lastPingAt`.
    */
   location?: { lat: number; lng: number } | null;
+  /** ISO of the newest reading from either feed; null when there has never been one. */
+  lastSeenAt?: string | null;
+  /**
+   * That reading is older than half an hour (or there is none): `location` is
+   * where the lorry was, drawn grey with when it was last heard from.
+   */
+  stale?: boolean;
   /** The leg's two ends, when the booking was placed from a map suggestion. */
   pickup?: { lat: number; lng: number } | null;
   drop?: { lat: number; lng: number } | null;
@@ -1148,6 +1341,8 @@ export type LiveTrip = {
    * and standing at the drop is expected rather than a stop to chase.
    */
   deliveredAt?: string | null;
+  /** The driver app's own state, and what on the phone is against it (`utils/driverStatus`). */
+  appStatus?: DriverAppStatus | null;
 };
 
 export const documentService = {
@@ -1181,9 +1376,15 @@ export const documentService = {
   podPhotos: async (
     tripId: string,
   ): Promise<Array<{ id: string; name: string; url: string }>> => {
+    /*
+     * `limit` named: the list pages, and left out the server sends its default
+     * ten — a delivery with more photos than that showed only the first ten.
+     * 100 is the most the API serves in one page.
+     */
     const rows = await listOf<AdminDocument>('/documents', {
       tripId,
       kind: 'POD',
+      limit: 100,
     });
     const signed = await Promise.all(
       rows.map(async row => {
@@ -1237,11 +1438,22 @@ export type NewNotification = {
  * their phone could not see a request at all, let alone answer one.
  */
 export const vehicleRequestService = {
-  list: (status?: string) =>
-    pageOf<AdminVehicleRequest>(
-      '/vehicle-requests',
-      status ? { status } : undefined,
-    ),
+  /**
+   * The queue, optionally one status. The API answers `{ items, counts }` —
+   * the per-status tally at the top level, not under `meta` — so it is read
+   * here rather than through `pageOf`, which looked for `meta` and lost the
+   * counts.
+   */
+  list: async (
+    status?: string,
+  ): Promise<{ items: AdminVehicleRequest[]; meta: PageMeta }> => {
+    const { data } = await apiClient.get<{
+      items?: AdminVehicleRequest[];
+      counts?: Record<string, number>;
+    }>('/vehicle-requests', status ? { params: { status } } : undefined);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return { items, meta: { total: items.length, counts: data?.counts ?? {} } };
+  },
 
   /** One request with its booking and papers — the details screen. */
   get: (id: string) =>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { Linking, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { CommonActions, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,6 +19,7 @@ import {
   Footer,
   Icon,
   IconWell,
+  ListState,
   PaperList,
   RadialGlow,
   Screen,
@@ -51,15 +53,26 @@ import {
 } from '@services/fleet.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import { distanceOf, formatPlanned, type DistanceSource } from '@utils/distance';
-import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
+import { driverPapers } from '@utils/fleetPapers';
 import { useApi } from '@hooks/useApi';
 import { BookingActivity } from '@components/bookings/BookingActivity';
 import { BookingChangeHistory } from '@components/bookings/BookingChangeHistory';
 import { BookingDocuments } from '@components/bookings/BookingDocuments';
 import { RejectBookingSheet } from '@components/bookings/RejectBookingSheet';
+import { ApproveAssignDialog } from '@components/bookings/ApproveAssignDialog';
 import type { TripDocumentRow } from '@utils/tripDocuments';
 import { bookingsOpsService } from '@services/bookings.service';
-import { poolLabel } from '@utils/driverPool';
+import { isOffDutyRefusal, poolLabel } from '@utils/driverPool';
+import {
+  BLOCKED_DRIVERS_NOTE,
+  BLOCKED_VEHICLES_NOTE,
+  DOCS_NOT_APPROVED,
+  blockedPickMessage,
+  driverDocsBlocked,
+  eligibleFirst,
+  vehicleDocsBlocked,
+  withHeldBackLorries,
+} from '@utils/assignEligibility';
 import type { ConfirmTone } from '@components/modals/ConfirmDialog';
 import type { IconName } from '@components/common/Icon';
 
@@ -105,6 +118,30 @@ function formatDate(iso?: unknown): string {
     month: 'short',
     year: 'numeric',
   });
+}
+
+/**
+ * `Submitted 5 min ago` — the web hero's third fact, so an approver sees how
+ * long the customer has been waiting. Nothing for an unreadable time.
+ */
+export function submittedAgo(iso: unknown, now: number = Date.now()): string | null {
+  const at = typeof iso === 'string' ? new Date(iso).getTime() : NaN;
+  if (!Number.isFinite(at)) {
+    return null;
+  }
+  const minutes = Math.max(0, Math.round((now - at) / 60000));
+  if (minutes < 1) {
+    return 'Submitted just now';
+  }
+  if (minutes < 60) {
+    return `Submitted ${minutes} min ago`;
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) {
+    return `Submitted ${hours} h ago`;
+  }
+  const days = Math.round(hours / 24);
+  return `Submitted ${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
 
 /**
@@ -163,7 +200,9 @@ export const BookingReviewScreen: React.FC = () => {
    * below was a hardcoded "E-way Bill · 234 KB" and "Invoice · 1.1 MB", shown
    * on every booking whether or not either had ever been attached.
    */
-  const booking = useApi(() => bookingService.get(bookingId), [bookingId]);
+  const booking = useApi(() => bookingService.get(bookingId), [bookingId], {
+    cacheKey: 'booking',
+  });
 
   // The vehicle type the customer booked. The assign list is narrowed to it so
   // a Mini Truck booking cannot be given a Bolero or a 22 ft trailer; "Show all
@@ -182,12 +221,39 @@ export const BookingReviewScreen: React.FC = () => {
    * narrows the vehicles to that size server-side, matched tolerantly across
    * the "Feet"/"Ft" spellings.
    */
-  const fleet = useApi(
+  const free = useApi(
     () =>
       vehicleService.available(
         showAllTypes ? undefined : requestedType || undefined,
       ),
     [requestedType, showAllTypes],
+  );
+  /*
+   * And the lorries the free list leaves out only because their papers are not
+   * cleared — so they are seen, labelled "documents not approved" and refused,
+   * instead of missing without a word (see `withHeldBackLorries`).
+   */
+  // 100 is the most one page may ask for — the server refuses more.
+  const parked = useApi(
+    () => vehicleService.list({ status: 'AVAILABLE', limit: 100 }),
+    [],
+  );
+  const fleet = useMemo(
+    () => ({
+      ...free,
+      refetch: () => {
+        parked.refetch();
+        return free.refetch();
+      },
+      data: free.data
+        ? withHeldBackLorries(
+            free.data,
+            parked.data ?? [],
+            showAllTypes ? undefined : requestedType || undefined,
+          )
+        : free.data,
+    }),
+    [free, parked, requestedType, showAllTypes],
   );
   /*
    * Free drivers, then the off-duty ones, tagged — the web panel lists both,
@@ -232,28 +298,114 @@ export const BookingReviewScreen: React.FC = () => {
    * FIT / PUC, the driver's licence — with their Issued · Valid till dates, so
    * a lapsed policy is seen before the lorry is chosen, not after.
    */
+  /*
+   * A lorry or driver whose papers the office has not cleared cannot be
+   * assigned — `approve` refuses them. The web greys such options out with
+   * "— documents not approved" (`AssignPanel.tsx:413-439,487-519`); this
+   * picker cannot grey a row, so they carry the same words, sit below
+   * everything that can be chosen, and tapping one is refused here with the
+   * reason (see `pickVehicle` / `pickDriver`) rather than by the server after
+   * Approve.
+   */
   const vehicleOptions = useMemo(() => {
-    const now = new Date();
-    return (fleet.data ?? []).map(row => ({
+    // The office only needs the plate, the type and whether the lorry is free
+    // to pick one — not its paper validity dates. A lorry whose documents
+    // aren't approved still can't be assigned, so that is said in the status
+    // slot ("documents not approved") instead of a full certificate list.
+    return eligibleFirst(fleet.data ?? [], vehicleDocsBlocked).map(row => ({
       value: String(row.id),
-      label: [row.registration, row.type && `(${row.type})`, row.status === 'IN_TRIP' ? '— In Trip' : '— Available']
+      label: [
+        row.registration,
+        row.type && `(${row.type})`,
+        vehicleDocsBlocked(row)
+          ? `— ${DOCS_NOT_APPROVED}`
+          : row.status === 'IN_TRIP'
+            ? '— In Trip'
+            : '— Available',
+      ]
         .filter(Boolean)
         .join(' '),
-      detail: <PaperList papers={vehiclePapers(row, now)} chip="issues" />,
     }));
   }, [fleet.data]);
 
   const driverOptions = useMemo(() => {
     const now = new Date();
-    return (roster.data ?? []).map(row => {
+    return eligibleFirst(roster.data ?? [], driverDocsBlocked).map(row => {
       const user = (row.user ?? {}) as { name?: string };
+      const name = user.name ?? 'Driver';
       return {
         value: String(row.id),
-        label: poolLabel(user.name ?? 'Driver', row),
+        label: driverDocsBlocked(row)
+          ? `${name} — ${DOCS_NOT_APPROVED}`
+          : poolLabel(name, row),
         detail: <PaperList papers={driverPapers(row, now)} />,
       };
     });
   }, [roster.data]);
+
+  const anyVehicleBlocked = useMemo(
+    () => (fleet.data ?? []).some(vehicleDocsBlocked),
+    [fleet.data],
+  );
+  const anyDriverBlocked = useMemo(
+    () => (roster.data ?? []).some(driverDocsBlocked),
+    [roster.data],
+  );
+  /* Why the last tap on a blocked option did nothing — under its picker. */
+  const [refusedPick, setRefusedPick] = useState<{
+    of: 'vehicle' | 'driver';
+    message: string;
+  } | null>(null);
+
+  const pickVehicle = useCallback(
+    (id: string) => {
+      const row = (fleet.data ?? []).find(v => String(v.id) === id);
+      if (row && vehicleDocsBlocked(row)) {
+        setRefusedPick({
+          of: 'vehicle',
+          message: blockedPickMessage(String(row.registration ?? ''), 'vehicle'),
+        });
+        return;
+      }
+      setRefusedPick(null);
+      setVehicle(id);
+    },
+    [fleet.data],
+  );
+  const pickDriver = useCallback(
+    (id: string) => {
+      const row = (roster.data ?? []).find(d => String(d.id) === id);
+      if (row && driverDocsBlocked(row)) {
+        setRefusedPick({
+          of: 'driver',
+          message: blockedPickMessage(
+            String((row.user as { name?: string } | undefined)?.name ?? ''),
+            'driver',
+          ),
+        });
+        return;
+      }
+      setRefusedPick(null);
+      setDriver(id);
+    },
+    [roster.data],
+  );
+
+  /*
+   * A pick that is no longer on the list once it is read again — taken by
+   * another dispatcher, or its papers pulled — is dropped, so Approve can
+   * never send a lorry or a driver the screen no longer shows.
+   */
+  useEffect(() => {
+    if (vehicle && fleet.data && !fleet.data.some(v => String(v.id) === vehicle)) {
+      setVehicle('');
+    }
+  }, [fleet.data, vehicle]);
+  useEffect(() => {
+    if (driver && roster.data && !roster.data.some(d => String(d.id) === driver)) {
+      setDriver('');
+    }
+  }, [roster.data, driver]);
 
   /*
    * What is actually selected above, for the confirmation card below it.
@@ -315,95 +467,99 @@ export const BookingReviewScreen: React.FC = () => {
     [navigation],
   );
 
-  const approve = useCallback(
-    async (assignOffDuty = false) => {
-      if (!vehicle || !driver) {
-        setDialog({
-          tone: 'gold',
-          icon: 'user-cog',
-          title: 'Assign first',
-          message: 'Choose both a vehicle and a driver before approving.',
-          confirmLabel: 'Got it',
-          onConfirm: closeDialog,
-        });
+  /*
+   * Approve & Assign asks first — the web panel's confirmation
+   * (`AssignPanel.tsx:697-802`). It used to post on the first tap, creating
+   * the trip and notifying the driver with no last look at which lorry and
+   * which driver were about to go. `confirming` opens the card; a refusal
+   * stays on it (`confirmError`), and so does the outcome (`approvedNote`).
+   */
+  const [confirming, setConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [approvedNote, setApprovedNote] = useState<string | null>(null);
+  /*
+   * The driver signed off between this screen loading and Approve: the
+   * server refuses, and the office may still choose them — knowingly, which
+   * is what `assignOffDuty` says. The card then carries the off-duty warning
+   * and the next press sends it.
+   */
+  const [offDutyOverride, setOffDutyOverride] = useState(false);
+  const sendOffDuty = offDutyOverride || Boolean(chosenDriver?.offDuty);
+
+  const askApprove = useCallback(() => {
+    if (!vehicle || !driver) {
+      setDialog({
+        tone: 'gold',
+        icon: 'user-cog',
+        title: 'Assign first',
+        message: 'Choose both a vehicle and a driver before approving.',
+        confirmLabel: 'Got it',
+        onConfirm: closeDialog,
+      });
+      return;
+    }
+    setConfirmError(null);
+    setApprovedNote(null);
+    setOffDutyOverride(false);
+    setConfirming(true);
+  }, [closeDialog, driver, vehicle]);
+
+  const approve = useCallback(async () => {
+    if (!vehicle || !driver || busy) {
+      return;
+    }
+    setBusy(true);
+    setConfirmError(null);
+    try {
+      await bookingService.approve(bookingId, {
+        vehicleId: vehicle,
+        driverId: driver,
+        ...(sendOffDuty ? { assignOffDuty: true } : {}),
+        trackingSource,
+        ...haltBody(halt, fleetHaltMinutes),
+      });
+      setApprovedNote(
+        `The trip has been raised with ${String(
+          chosenVehicle?.registration ?? 'the lorry',
+        )} and ${chosenDriverName}, and the driver notified.${
+          sendOffDuty
+            ? ' They stay offline, and untracked, until they go online to start it.'
+            : ''
+        }`,
+      );
+    } catch (error) {
+      const detail =
+        error instanceof Error ? error.message : 'Could not approve';
+      if (isOffDutyRefusal(detail) && !sendOffDuty) {
+        setOffDutyOverride(true);
+        setConfirmError(`${detail}\n\nApprove again to assign them anyway.`);
         return;
       }
-      setBusy(true);
-      try {
-        await bookingService.approve(bookingId, {
-          vehicleId: vehicle,
-          driverId: driver,
-          ...(assignOffDuty || chosenDriver?.offDuty ? { assignOffDuty: true } : {}),
-          trackingSource,
-          ...haltBody(halt, fleetHaltMinutes),
-        });
-        finish(
-          'Approved & dispatched',
-          'The trip has been created and the driver notified.',
-          'approved',
-        );
-      } catch (error) {
-        const detail =
-          error instanceof Error ? error.message : 'Could not approve';
+      /*
+       * Refused — most often the lorry or the driver was taken (or is still
+       * held by a trip awaiting approval) since the lists were read. Both
+       * are read again on any refusal, as the web does: the lists are a
+       * snapshot, and a pick no longer on them is dropped, so the next
+       * choice is made from what is free now.
+       */
+      fleet.refetch();
+      roster.refetch();
+      setConfirmError(
+        /already on trip|held|assigned/i.test(detail)
+          ? `${detail}. The lists have been refreshed — pick another and try again.`
+          : detail,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [bookingId, busy, chosenDriverName, chosenVehicle, driver, fleet, fleetHaltMinutes, halt, roster, sendOffDuty, trackingSource, vehicle]);
 
-        /*
-         * A driver who went off duty between loading this screen and approving
-         * it is a refusal the office is allowed to overrule — but only by
-         * saying so, which is exactly what `assignOffDuty` means. Offering the
-         * override here beats a dead end that sends them back to reassign.
-         */
-        /*
-         * Taken by someone else while this screen was open.
-         *
-         * The lists are a snapshot: another dispatcher can assign the same
-         * lorry between this screen loading and Approve being pressed, and the
-         * server refuses it. Reloading both here means the operator's next
-         * choice is made from what is free *now* rather than from the stale
-         * list that just failed them.
-         */
-        if (/already on trip/i.test(detail)) {
-          fleet.refetch();
-          roster.refetch();
-          setDialog({
-            tone: 'gold',
-            icon: 'truck',
-            title: 'Already assigned',
-            message: `${detail}.\n\nThe lists have been refreshed — pick another and try again.`,
-            confirmLabel: 'Choose another',
-            onConfirm: closeDialog,
-          });
-          return;
-        }
-
-        if (/off duty|off-duty/i.test(detail) && !assignOffDuty) {
-          setDialog({
-            tone: 'gold',
-            icon: 'user-check',
-            title: 'Driver is off duty',
-            message: `${detail}\n\nAssign them anyway?`,
-            confirmLabel: 'Assign anyway',
-            cancelLabel: 'Cancel',
-            onConfirm: () => {
-              setDialog(null);
-              approve(true);
-            },
-          });
-          return;
-        }
-        setDialog({
-          tone: 'danger',
-          icon: 'alert-circle',
-          title: 'Could not approve',
-          message: detail,
-          confirmLabel: 'Close',
-          onConfirm: closeDialog,
-        });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [bookingId, chosenDriver, closeDialog, driver, finish, fleet, fleetHaltMinutes, halt, roster, trackingSource, vehicle],
-  );
+  /* Done on the outcome: the list, on the bucket the booking moved to. */
+  const finishApproved = useCallback(() => {
+    setConfirming(false);
+    setApprovedNote(null);
+    navigation.navigate('Tabs', { screen: 'Bookings', params: { tab: 'approved' } });
+  }, [navigation]);
 
   /*
    * Rejecting asks for the reason the customer is sent (3–300 characters) —
@@ -448,15 +604,31 @@ export const BookingReviewScreen: React.FC = () => {
     b.pickupAt
       ? `${formatDate(b.pickupAt)}${b.timeSlot ? `, ${b.timeSlot}` : ''}`
       : null,
+    // How long the customer has waited — the web hero's "Submitted …".
+    submittedAgo(b.createdAt),
   ].filter(Boolean) as string[];
+  /*
+   * The web's PACKAGE DETAILS, field for field — the vehicle asked for and
+   * the pickup day sit here too, so the grid reads whole without the hero.
+   */
   const packageCells = [
     { label: 'MATERIAL', value: b.material || '—' },
     { label: 'WEIGHT', value: b.weightTons ? `${b.weightTons} Ton` : '—' },
     { label: 'UNITS', value: b.units ? String(b.units) : '—' },
     { label: 'PACKAGE TYPE', value: b.packageType || '—' },
+    { label: 'VEHICLE REQUESTED', value: b.vehicleType || '—' },
+    { label: 'PICKUP DATE', value: formatDate(b.pickupAt) },
     { label: 'EXPECTED DELIVERY', value: formatDate(b.expectedAt) },
     { label: 'TIME SLOT', value: b.timeSlot || '—' },
   ];
+  /*
+   * The customer's special instructions. They were never drawn here — only
+   * inside Edit Booking — so an approver on the phone dispatched without
+   * seeing "fragile, top-load only" or "call before arriving". Shown under
+   * the package grid as the web does, and only when there are any: an empty
+   * heading reads as a note the operator has missed.
+   */
+  const notes = typeof b.notes === 'string' ? b.notes.trim() : '';
 
   /*
    * A booking is only assignable while it is pending. Once it is approved it
@@ -610,6 +782,49 @@ export const BookingReviewScreen: React.FC = () => {
     }
   };
 
+  /*
+   * Pull down to read the booking again — and, while it is pending, who is
+   * free: the assign lists are a snapshot another dispatcher can overtake.
+   */
+  const refreshAll = () => {
+    refetchBooking();
+    if (isPending) {
+      fleet.refetch();
+      roster.refetch();
+    }
+  };
+
+  /*
+   * Nothing to review until the booking has been read.
+   *
+   * Every field below falls back to a dash and the status to PENDING, so
+   * while the request was out — or after it failed — the screen drew an
+   * invented pending booking, "#—" with Reject live in the footer, and a
+   * failure looked like a booking with nothing on it. The web panel shows
+   * "Loading…" and "Could not open this booking" instead; so does this.
+   * (A retry with nothing on screen is a load in `useApi`, so it spins.)
+   */
+  if (!booking.data) {
+    return (
+      <Screen backgroundColor={palette.white}>
+        <AppHeader
+          title="Review Booking"
+          subtitle={reference}
+          showBack
+          onBackPress={navigation.goBack}
+        />
+        <Content>
+          <ListState
+            loading={booking.loading}
+            error={booking.error}
+            what="the booking"
+            onRetry={refetchBooking}
+          />
+        </Content>
+      </Screen>
+    );
+  }
+
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
@@ -619,7 +834,15 @@ export const BookingReviewScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
+      <Content
+        refreshControl={
+          <RefreshControl
+            refreshing={booking.refreshing}
+            onRefresh={refreshAll}
+            tintColor={palette.navy}
+          />
+        }
+      >
         {/* Hero */}
         <LinearGradient
           colors={gradients.navyHero as unknown as string[]}
@@ -670,7 +893,8 @@ export const BookingReviewScreen: React.FC = () => {
             {heroMeta.length ? (
               <View style={styles.heroMeta}>
                 {heroMeta.map((part, i) => (
-                  <React.Fragment key={part}>
+                  // By position: two parts can read alike (a type and a slot).
+                  <React.Fragment key={`${i}-${part}`}>
                     {i > 0 ? (
                       <Text style={styles.heroMetaDivider}>|</Text>
                     ) : null}
@@ -771,6 +995,12 @@ export const BookingReviewScreen: React.FC = () => {
               </View>
             ))}
           </View>
+          {notes ? (
+            <View style={styles.notes}>
+              <Text style={styles.pkgLabel}>SPECIAL INSTRUCTIONS</Text>
+              <Text style={styles.notesText}>{notes}</Text>
+            </View>
+          ) : null}
         </Card>
 
         {/* Correct anything above — the route, the load, the schedule, the
@@ -813,9 +1043,11 @@ export const BookingReviewScreen: React.FC = () => {
         <Card padding={11}>
           <Select
             label="Vehicle"
+            searchable
+            searchPlaceholder="Search registration or type"
             options={vehicleOptions}
             value={vehicle}
-            onChange={setVehicle}
+            onChange={pickVehicle}
             placeholder={
               fleet.loading
                 ? 'Loading vehicles…'
@@ -835,6 +1067,7 @@ export const BookingReviewScreen: React.FC = () => {
                 // list, so clear the selection when the filter flips.
                 setShowAllTypes(v => !v);
                 setVehicle('');
+                setRefusedPick(null);
               }}
               accessibilityRole="button"
               accessibilityLabel={
@@ -850,6 +1083,14 @@ export const BookingReviewScreen: React.FC = () => {
                   : `Showing ${requestedType} only · show all types`}
               </Text>
             </Pressable>
+          ) : null}
+
+          {refusedPick?.of === 'vehicle' ? (
+            <Text style={styles.pickRefused} accessibilityLiveRegion="polite">
+              {refusedPick.message}
+            </Text>
+          ) : anyVehicleBlocked ? (
+            <Text style={styles.pickNote}>{BLOCKED_VEHICLES_NOTE}</Text>
           ) : null}
 
           {chosenVehicle ? (
@@ -902,9 +1143,11 @@ export const BookingReviewScreen: React.FC = () => {
         <Card padding={11}>
           <Select
             label="Driver"
+            searchable
+            searchPlaceholder="Search name"
             options={driverOptions}
             value={driver}
-            onChange={setDriver}
+            onChange={pickDriver}
             placeholder={
               roster.loading
                 ? 'Loading drivers…'
@@ -914,6 +1157,14 @@ export const BookingReviewScreen: React.FC = () => {
             }
             marginBottom={10}
           />
+
+          {refusedPick?.of === 'driver' ? (
+            <Text style={styles.pickRefused} accessibilityLiveRegion="polite">
+              {refusedPick.message}
+            </Text>
+          ) : anyDriverBlocked ? (
+            <Text style={styles.pickNote}>{BLOCKED_DRIVERS_NOTE}</Text>
+          ) : null}
 
           {chosenDriver ? (
             <View style={styles.matchNavy}>
@@ -1207,8 +1458,10 @@ export const BookingReviewScreen: React.FC = () => {
             disabled={busy}
             onPress={reject}
           />
+          {/* The web panel's words for this action — it assigns the lorry
+              and driver and raises the trip. */}
           <Button
-            label={busy ? 'Working…' : 'Approve & Dispatch'}
+            label={busy ? 'Working…' : 'Approve & Assign'}
             variant="gold"
             icon="check-circle-2"
             flex={1.8}
@@ -1219,7 +1472,7 @@ export const BookingReviewScreen: React.FC = () => {
             // Nothing to approve with until both are chosen; the API requires
             // a vehicleId and a driverId and refuses the request without them.
             disabled={busy || !vehicle || !driver}
-            onPress={() => approve()}
+            onPress={askApprove}
           />
         </Footer>
       ) : trip ? (
@@ -1239,6 +1492,36 @@ export const BookingReviewScreen: React.FC = () => {
           />
         </Footer>
       ) : null}
+
+      <ApproveAssignDialog
+        visible={confirming}
+        reference={String(b.reference ?? '')}
+        route={`${pickupPlace} → ${dropPlace}`}
+        vehicle={
+          chosenVehicle
+            ? {
+                registration: String(chosenVehicle.registration ?? '—'),
+                type: chosenVehicle.type ? String(chosenVehicle.type) : null,
+              }
+            : null
+        }
+        driver={
+          chosenDriver
+            ? {
+                name: chosenDriverName,
+                mobile: (chosenDriver.user as { mobile?: string } | undefined)
+                  ?.mobile,
+                offDuty: sendOffDuty,
+              }
+            : null
+        }
+        busy={busy}
+        error={confirmError}
+        done={approvedNote}
+        onConfirm={approve}
+        onCancel={() => setConfirming(false)}
+        onDone={finishApproved}
+      />
 
       <RejectBookingSheet
         visible={rejecting}
@@ -1340,6 +1623,26 @@ const styles = StyleSheet.create({
     borderTopColor: palette.border,
   },
   typeToggle: { alignSelf: 'flex-start', paddingVertical: s(4), marginBottom: s(6) },
+  /* Why a blocked lorry or driver cannot be chosen — the web's grey note. */
+  pickNote: {
+    ...font(9, '600', { color: palette.slate500, lineHeight: 1.4 }),
+    marginBottom: s(8),
+  },
+  pickRefused: {
+    ...font(9, '700', { color: palette.red, lineHeight: 1.4 }),
+    marginBottom: s(8),
+  },
+  /* Special instructions — under the package grid, a rule above them. */
+  notes: {
+    marginTop: s(10),
+    paddingTop: s(10),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: palette.divider,
+  },
+  notesText: {
+    ...font(11, '700', { color: palette.navy, lineHeight: 1.4 }),
+    marginTop: s(3),
+  },
   typeToggleText: font(9, '800', { color: palette.red }),
 
   callBtnOff: { opacity: 0.45 },

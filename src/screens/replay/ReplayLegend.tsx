@@ -8,21 +8,21 @@ import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { shadows } from '@theme/shadows';
 import { s } from '@theme/metrics';
-import { END_COLOURS, PATH_BLUE, STOP_COLOURS } from '@utils/mapGraphics';
+import { END_COLOURS, LINE_COLOURS, STOP_COLOURS } from '@utils/mapGraphics';
 
 /**
- * The replay map's key — the web replay's `Legend`: the route, the road
- * estimated across a GPS silence, the trip's pins (pickup, drop and the
- * numbered stops) and the halts. Only what the map is showing is listed, so
- * a trip with no halts carries no "Halts" entry.
+ * The replay map's key — the web replay's `Legend`: the line (the whole run
+ * replayed was driven, so it is all "Completed" — one clean line, nothing on
+ * it), the trip's pins (pickup, drop and the numbered stops) and the halts.
+ * Only what the map is showing is listed, so a trip with no halts carries no
+ * "Halts" entry.
  *
  * Drawn as the map draws them: the pickup pin and drop flag are the app's
  * `EndPin` glyphs, the stops and halts the orange `StopPin`.
  */
 export type ReplayLegendItems = {
+  /** The driven line is drawn — keyed "Completed". */
   route: boolean;
-  /** Some of the line is the road guessed across a GPS silence (`est`). */
-  estimated: boolean;
   pickup: boolean;
   drop: boolean;
   stops: boolean;
@@ -48,10 +48,7 @@ const Dot: React.FC<{ colour: string; letter?: string; icon?: IconName; spaced?:
 export function legendLabels(items: ReplayLegendItems): string[] {
   const labels: string[] = [];
   if (items.route) {
-    labels.push('Route');
-  }
-  if (items.estimated) {
-    labels.push('No GPS · road estimated');
+    labels.push('Completed');
   }
   if (items.pickup || items.drop || items.stops) {
     labels.push('Stops');
@@ -78,18 +75,7 @@ const ReplayLegendComponent: React.FC<{ items: ReplayLegendItems }> = ({ items }
       {items.route ? (
         <View style={styles.item}>
           <View style={styles.bar} />
-          <Text style={styles.text}>Route</Text>
-        </View>
-      ) : null}
-      {items.estimated ? (
-        <View style={styles.item}>
-          {/* Three dashes — a one-sided dashed border is solid on Android. */}
-          <View style={styles.dashes}>
-            <View style={styles.dash} />
-            <View style={[styles.dash, styles.dashSpaced]} />
-            <View style={[styles.dash, styles.dashSpaced]} />
-          </View>
-          <Text style={styles.text}>No GPS · road estimated</Text>
+          <Text style={styles.text}>Completed</Text>
         </View>
       ) : null}
       {pins ? (
@@ -134,15 +120,16 @@ const styles = StyleSheet.create({
   // Row gaps by margins — `gap` misbehaves on this New Architecture build.
   item: { flexDirection: 'row', alignItems: 'center', marginTop: s(2), marginRight: s(9) },
   text: { ...font(8.5, '800', { color: palette.navy }), marginLeft: s(5) },
+  // The line in small: the colour on its white casing.
   bar: {
     width: 18,
-    height: 5,
+    height: 6,
     borderRadius: 3,
-    backgroundColor: PATH_BLUE,
+    borderWidth: 1,
+    borderColor: palette.white,
+    backgroundColor: LINE_COLOURS.completed,
+    ...shadows.subtle,
   },
-  dashes: { flexDirection: 'row', width: 18 },
-  dash: { width: 4, height: 3, borderRadius: 1, backgroundColor: PATH_BLUE },
-  dashSpaced: { marginLeft: 3 },
   dot: {
     width: DOT,
     height: DOT,

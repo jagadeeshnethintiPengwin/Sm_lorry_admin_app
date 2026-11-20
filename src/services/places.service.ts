@@ -33,14 +33,24 @@ export type PlaceDetail = {
   /** The locality on its own — "Kompally" — for the short place name. */
   place: string;
   summary?: string;
+  /** The address's parts as the API splits them out, when Google names them. */
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  postalCode?: string | null;
   latitude: number;
   longitude: number;
 };
 
+/** The longest `q` `GET /places/search` accepts (`@Length(2, 200)`). */
+export const PLACE_QUERY_MAX = 200;
+
 export const placesService = {
   /** Suggestions for what has been typed. `session` groups a run of keystrokes. */
   search: async (q: string, session: string): Promise<PlaceSuggestion[]> => {
-    const query = q.trim();
+    // `q` is `@Length(2, 200)` on the server: too short asks nothing, too long
+    // is cut rather than refused.
+    const query = q.trim().slice(0, PLACE_QUERY_MAX);
     if (query.length < 2) {
       return [];
     }

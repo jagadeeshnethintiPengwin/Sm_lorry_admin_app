@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -6,9 +6,11 @@ import {
   Text,
   View,
 } from 'react-native';
+import type { ViewInstance } from 'react-native';
 
 import { Input, type InputProps } from './Input';
 import { Icon } from '../common/Icon';
+import { ScrollRevealContext } from '../common/ScreenContainer';
 import {
   placesService,
   type PlaceDetail,
@@ -66,6 +68,23 @@ export const PlaceInput: React.FC<Props> = ({
    * those dropped the list open over a field nobody was typing in.
    */
   const typed = useRef<string | null>(null);
+
+  /*
+   * The suggestions are drawn under the field, and Android scrolls a focused
+   * field only until it clears the keyboard — so the list landed behind the
+   * keyboard and the footer, and nobody saw it (a place typed but never picked
+   * then saved without coordinates). When a list opens, the form's `Content`
+   * scrolls this field to the top of the view, leaving the room beneath it
+   * for the suggestions.
+   */
+  const reveal = useContext(ScrollRevealContext);
+  // `ViewInstance`, not `View`: as of 0.87 `View` in type position is the component.
+  const fieldRef = useRef<ViewInstance>(null);
+  useEffect(() => {
+    if (open && suggestions.length > 0) {
+      reveal?.(fieldRef.current);
+    }
+  }, [open, suggestions.length, reveal]);
 
   // Debounced lookup — every state change inside the deferred timer, never as
   // the effect runs. A value set from outside closes the list instead.
@@ -126,7 +145,7 @@ export const PlaceInput: React.FC<Props> = ({
   };
 
   return (
-    <View style={{ marginBottom }}>
+    <View ref={fieldRef} style={{ marginBottom }}>
       <Input
         value={value}
         onChangeText={type}

@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -13,9 +13,17 @@ import {
 import {
   SafeAreaProvider,
   SafeAreaView,
+  initialWindowMetrics,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
-import Animated, { FadeIn, FadeOut, SlideInDown, SlideOutDown } from 'react-native-reanimated';
+import Animated, {
+  Easing,
+  Extrapolation,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { palette } from '@theme/colors';
 import { radius } from '@theme/radius';
@@ -50,13 +58,14 @@ export type BottomSheetProps = {
   paddingTop?: number;
   paddingBottom?: number;
   /**
-   * Scrolls the sheet's body and keeps it clear of the keyboard.
+   * Scrolls the sheet's body, and lets it shrink to the room left above the
+   * keyboard. (Every sheet rises above the keyboard; see the frame.)
    *
    * Opt-in, because most sheets here are a title and two buttons and a
    * ScrollView around those would add a scroll container that never scrolls.
    * A sheet carrying a form needs it: without it a six-field form runs off the
-   * top of the screen with no way to reach the rest, and the keyboard covers
-   * whichever field is being typed into.
+   * top of the screen with no way to reach the rest — all the more once the
+   * keyboard has taken the bottom half.
    */
   scrollable?: boolean;
   /**
@@ -79,6 +88,11 @@ export type BottomSheetProps = {
  * those two are equal, the guess came back 0, and every sheet's buttons (Log
  * out, the document sheets) sat under the gesture bar. The white sheet still
  * runs to the very bottom edge; only its content stops above the bar.
+ *
+ * The provider is seeded with the window's metrics, as every other modal's
+ * in the app is. Unseeded, its first frame borrows whatever provider sits
+ * above in React — and with none there it draws nothing until the native
+ * measurement arrives.
  */
 const BottomSheetComponent: React.FC<BottomSheetProps> = props => (
   <Modal
@@ -89,13 +103,17 @@ const BottomSheetComponent: React.FC<BottomSheetProps> = props => (
     statusBarTranslucent
     navigationBarTranslucent
   >
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <SheetFrame {...props} />
     </SafeAreaProvider>
   </Modal>
 );
 
+/** How long the sheet takes to rise; the scrim is in by 70% of it. */
+const RISE_MS = 300;
+
 const SheetFrame: React.FC<BottomSheetProps> = ({
+  visible,
   onClose,
   children,
   floating = false,
@@ -111,25 +129,78 @@ const SheetFrame: React.FC<BottomSheetProps> = ({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
 
+  /*
+   * The entrance runs on a shared value, not reanimated's `entering` presets.
+   *
+   * The sheet used to arrive by `FadeIn` / `SlideInDown`. Those are layout
+   * animations, and on this New Architecture build they do not reliably play:
+   * the scrim and the sheet can mount at their first frame — transparent,
+   * below the screen — and stay there, a sheet that has opened and cannot be
+   * seen. Core reanimated does run here, so the same fade and rise are driven
+   * from a value animated in an effect.
+   *
+   * Restarted whenever the sheet is shown, as iOS can keep a quickly closed
+   * and reopened modal mounted. There is no exit: the Modal drops its whole
+   * tree the moment `visible` goes false.
+   */
+  const shown = useSharedValue(0);
+  useEffect(() => {
+    if (visible) {
+      shown.value = 0;
+      shown.value = withTiming(1, {
+        duration: RISE_MS,
+        easing: Easing.out(Easing.cubic),
+      });
+    }
+  }, [visible, shown]);
+  const scrimStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(shown.value, [0, 0.7], [0, 1], Extrapolation.CLAMP),
+  }));
+  // From just past the bottom edge, as `SlideInDown` did.
+  const sheetStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: (1 - shown.value) * height }],
+  }));
+
+  /*
+   * Kept clear of the keyboard by one avoiding view spanning the whole modal,
+   * for every sheet.
+   *
+   * It used to sit inside the sheet, round the scrolling body only. A
+   * KeyboardAvoidingView works out how far the keyboard overlaps it from its
+   * own frame — and a frame is measured against its parent, here the sheet,
+   * not the screen. So it compared "a few points below the sheet's top" with
+   * the keyboard's position on screen, found little or no overlap, and the
+   * keyboard came up over the field being typed into. A short sheet with a
+   * field but no scrolling (a payment's amount, a rejection's reason) had no
+   * avoiding view at all. Spanning the modal, the frame *is* the screen, the
+   * overlap is the keyboard's real height, and the whole sheet rises above it.
+   *
+   * A scrollable sheet may then be taller than the room left; it gives way
+   * by shrinking its scrolling body (`shrink` down the chain to the
+   * ScrollView), not by running off the top of the screen. `box-none` lets a
+   * tap above the sheet still reach the scrim. A sheet with nothing to type
+   * in never sees a keyboard, so nothing about it changes.
+   */
+  const shrink = scrollable ? styles.shrink : null;
+
   const content = (
     <>
       {showHandle ? <View style={styles.handle} /> : null}
       {scrollable ? (
-        <KeyboardAvoidingView
-          behavior="padding"
-          style={{
-            maxHeight: (height - insets.top - insets.bottom) * maxHeightRatio,
-          }}
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+          style={[
+            styles.scroll,
+            {
+              maxHeight: (height - insets.top - insets.bottom) * maxHeightRatio,
+            },
+          ]}
+          contentContainerStyle={styles.scrollContent}
         >
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            bounces={false}
-            contentContainerStyle={styles.scrollContent}
-          >
-            {children}
-          </ScrollView>
-        </KeyboardAvoidingView>
+          {children}
+        </ScrollView>
       ) : (
         children
       )}
@@ -137,46 +208,50 @@ const SheetFrame: React.FC<BottomSheetProps> = ({
   );
 
   return (
-    <Animated.View
-      entering={FadeIn.duration(200)}
-      exiting={FadeOut.duration(160)}
-      style={styles.scrim}
-    >
+    <Animated.View style={[styles.scrim, scrimStyle]}>
       <Pressable
         style={StyleSheet.absoluteFill}
         onPress={dismissOnBackdropPress ? onClose : undefined}
         accessibilityRole="button"
         accessibilityLabel="Dismiss"
       />
-      <Animated.View
-        entering={SlideInDown.duration(300).dampingRatio(0.85)}
-        exiting={SlideOutDown.duration(220)}
-        style={[
-          styles.sheet,
-          floating ? styles.sheetFloating : null,
-          {
-            paddingHorizontal: s(paddingHorizontal),
-            paddingTop: s(paddingTop),
-          },
-          // A floating card clears the bar by margin; a docked sheet by the
-          // SafeAreaView below, so its white still meets the screen edge.
-          floating
-            ? {
-                paddingBottom: s(paddingBottom),
-                marginBottom: insets.bottom + s(12),
-              }
-            : null,
-          style,
-        ]}
+      <KeyboardAvoidingView
+        behavior="padding"
+        pointerEvents="box-none"
+        style={[styles.avoid, { paddingTop: insets.top + s(8) }]}
       >
-        {floating ? (
-          content
-        ) : (
-          <SafeAreaView edges={['bottom']}>
-            <View style={{ paddingBottom: s(paddingBottom) }}>{content}</View>
-          </SafeAreaView>
-        )}
-      </Animated.View>
+        <Animated.View
+          style={[
+            styles.sheet,
+            floating ? styles.sheetFloating : null,
+            shrink,
+            {
+              paddingHorizontal: s(paddingHorizontal),
+              paddingTop: s(paddingTop),
+            },
+            // A floating card clears the bar by margin; a docked sheet by the
+            // SafeAreaView below, so its white still meets the screen edge.
+            floating
+              ? {
+                  paddingBottom: s(paddingBottom),
+                  marginBottom: insets.bottom + s(12),
+                }
+              : null,
+            style,
+            sheetStyle,
+          ]}
+        >
+          {floating ? (
+            content
+          ) : (
+            <SafeAreaView edges={['bottom']} style={shrink}>
+              <View style={[{ paddingBottom: s(paddingBottom) }, shrink]}>
+                {content}
+              </View>
+            </SafeAreaView>
+          )}
+        </Animated.View>
+      </KeyboardAvoidingView>
     </Animated.View>
   );
 };
@@ -190,6 +265,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.55)',
     justifyContent: 'flex-end',
   },
+  avoid: { flex: 1, justifyContent: 'flex-end' },
+  /* A scrollable sheet's chain down to its ScrollView — see `shrink` above. */
+  shrink: { flexShrink: 1, minHeight: 0 },
+  /* Sized to its content up to the cap, and the part that gives way. */
+  scroll: { flexGrow: 0, flexShrink: 1 },
   sheet: {
     backgroundColor: palette.white,
     borderTopLeftRadius: radius.sheet,

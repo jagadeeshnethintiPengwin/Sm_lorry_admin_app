@@ -1,18 +1,22 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   AppHeader,
+  Button,
   Card,
   Content,
   DateFilter,
   ALL_TIME,
   dateRangeParams,
   type DateRange,
+  HighlightText,
   Icon,
+  ListSearchBar,
   ListState,
   Screen,
   Select,
@@ -26,12 +30,14 @@ import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { customerService } from '@services/fleet.service';
 import type { AdminCustomer } from '@services/fleet.service';
-import { useDebounced } from '@hooks/useDebounced';
 import { useListExport } from '@hooks/useListExport';
+import { useListSearch } from '@hooks/useListSearch';
 import { usePagedList } from '@hooks/usePagedList';
+import { useSafeBottom } from '@hooks/useSafeBottom';
 import { CUSTOMER_STATES, listParams } from '@utils/fleetLists';
 import { fetchAllPages, nearBottom, showingLine } from '@utils/paging';
 import { customerExportTable } from '@utils/fleetExport';
+import { SEARCH_HINT, noMatchTitle } from '@utils/searchMatch';
 
 /**
  * Screen 13 — Customers List.
@@ -124,15 +130,14 @@ export const CustomersScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
-  const [query, setQuery] = useState('');
-  const search = useDebounced(query.trim());
+  const { query, setQuery, term, settling } = useListSearch();
   const [sort, setSort] = useState('name');
   const [stateFilter, setStateFilter] = useState('all');
   const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const filters = useMemo(
-    () => ({ state: stateFilter, search, ...dateRangeParams(range) }),
-    [stateFilter, search, range],
+    () => ({ state: stateFilter, search: term, ...dateRangeParams(range) }),
+    [stateFilter, term, range],
   );
 
   const list = usePagedList<AdminCustomer>(
@@ -151,6 +156,17 @@ export const CustomersScreen: React.FC = () => {
   const total = Number(list.meta?.total ?? rows.length);
   const active = rows.filter(row => row.tripCount > 0).length;
 
+  const narrowed = stateFilter !== 'all' || range.preset !== 'all';
+  /* The state or the added window may be all that hides the match — look wider. */
+  const searchAll = useCallback(() => {
+    setStateFilter('all');
+    setRange(ALL_TIME);
+  }, []);
+  /* Never "No customer matches" for a term the server has not been asked yet. */
+  const searching = settling && rows.length === 0;
+  const noMatch =
+    Boolean(term) && !list.loading && !searching && !list.error && rows.length === 0;
+
   const exporter = useListExport({
     title: 'Customers',
     fileBase: 'SMT-customers',
@@ -164,6 +180,15 @@ export const CustomersScreen: React.FC = () => {
     (id: string) => navigation.navigate('CustomerDetails', { customerId: id }),
     [navigation],
   );
+
+  /*
+   * The FAB's 20 from the bottom, plus the home indicator / gesture bar.
+   *
+   * Drivers and Vehicles are tabs, where the tab bar already holds that
+   * space; this list is a stack screen with nothing under it, so a bare
+   * `bottom: 20` put the button on the gesture bar.
+   */
+  const fabBottom = useSafeBottom(20);
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -181,30 +206,13 @@ export const CustomersScreen: React.FC = () => {
         onRightPress={exporter.start}
       />
 
-      <View style={styles.searchWrap}>
-        <View style={styles.search}>
-          <Icon name="search" size={16} color={palette.slate400} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search company, contact, email, mobile..."
-            placeholderTextColor={palette.slate400}
-            style={styles.searchInput}
-            accessibilityLabel="Search customers"
-            autoCorrect={false}
-          />
-          {query ? (
-            <Pressable
-              onPress={() => setQuery('')}
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              hitSlop={s(6)}
-            >
-              <Icon name="x" size={14} color={palette.slate400} />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      <ListSearchBar
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search company, contact, mobile, email…"
+        busy={settling || (list.loading && !!term)}
+        accessibilityLabel="Search customers"
+      />
 
       {/* Sort strip */}
       <View style={styles.sortStrip}>
@@ -230,8 +238,9 @@ export const CustomersScreen: React.FC = () => {
 
       <Content
         padding={12}
-        contentStyle={styles.contentTop}
-        safeBottom
+        // Room under the last account for the FAB, or it sits on that card's
+        // trips line and pill once the list is scrolled to the end.
+        contentStyle={[styles.contentTop, { paddingBottom: fabBottom + s(54 + 12) }]}
         scrollEventThrottle={200}
         onScroll={e => {
           if (nearBottom(e.nativeEvent)) {
@@ -243,18 +252,36 @@ export const CustomersScreen: React.FC = () => {
         }
       >
         <ListState
-          loading={list.loading}
+          loading={list.loading || searching}
+          loadingLabel={query.trim() ? 'Searching…' : undefined}
           error={list.error}
           empty={visible.length === 0}
           what="customers"
-          emptyIcon="building-2"
+          emptyIcon={term ? 'package-search' : 'building-2'}
+          emptyTitle={term ? noMatchTitle('customer', term) : undefined}
           emptyHint={
-            search || stateFilter !== 'all' || range.preset !== 'all'
-              ? 'No customers match these filters.'
-              : undefined
+            term
+              ? SEARCH_HINT
+              : narrowed
+                ? 'No customers match these filters.'
+                : undefined
           }
           onRetry={list.refetch}
         />
+        {noMatch && narrowed ? (
+          <Button
+            label="Search all customers"
+            variant="outline"
+            icon="search"
+            iconSize={12}
+            padding={8}
+            paddingHorizontal={14}
+            fontSize={10}
+            borderColor={palette.border}
+            onPress={searchAll}
+            style={styles.searchAll}
+          />
+        ) : null}
 
         {visible.map(customer => (
           <Card
@@ -273,12 +300,18 @@ export const CustomersScreen: React.FC = () => {
               <View style={styles.body}>
                 {/* Real company names run long; they ellipsize rather than
                     reflow the card. */}
-                <Text style={styles.company} numberOfLines={1}>
-                  {customer.company}
-                </Text>
-                <Text style={styles.contact} numberOfLines={1}>
-                  {customer.contact}
-                </Text>
+                <HighlightText
+                  text={customer.company}
+                  query={term}
+                  style={styles.company}
+                  numberOfLines={1}
+                />
+                <HighlightText
+                  text={customer.contact}
+                  query={term}
+                  style={styles.contact}
+                  numberOfLines={1}
+                />
                 {customer.place ? (
                   <View style={styles.placeRow}>
                     <Icon name="map-pin" size={10} color={palette.slate400} />
@@ -325,7 +358,11 @@ export const CustomersScreen: React.FC = () => {
         onPress={() => navigation.navigate('AddCustomer')}
         accessibilityRole="button"
         accessibilityLabel="Add customer"
-        style={({ pressed }) => [styles.fabWrap, pressed && styles.pressed]}
+        style={({ pressed }) => [
+          styles.fabWrap,
+          { bottom: fabBottom },
+          pressed && styles.pressed,
+        ]}
       >
         <LinearGradient
           colors={gradients.gold as unknown as string[]}
@@ -341,29 +378,7 @@ export const CustomersScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  searchWrap: {
-    paddingVertical: s(10),
-    paddingHorizontal: s(12),
-    backgroundColor: palette.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: palette.border,
-  },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: s(9),
-    paddingHorizontal: s(11),
-    backgroundColor: palette.screenBg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-    borderRadius: radius.lg,
-  },
-  searchInput: {
-    flex: 1,
-    padding: 0,
-    marginHorizontal: s(8),
-    ...font(11, '600', { color: palette.navy }),
-  },
+  searchAll: { alignSelf: 'center', width: 'auto', marginBottom: s(12) },
 
   sortStrip: {
     flexDirection: 'row',
@@ -419,7 +434,8 @@ const styles = StyleSheet.create({
   },
   pillText: font(8, '800', { color: palette.goldText }),
 
-  fabWrap: { position: 'absolute', bottom: s(20), right: s(20) },
+  // `bottom` is set inline — 20 above the safe area (see `fabBottom`).
+  fabWrap: { position: 'absolute', right: s(20) },
   fab: {
     width: s(54),
     height: s(54),

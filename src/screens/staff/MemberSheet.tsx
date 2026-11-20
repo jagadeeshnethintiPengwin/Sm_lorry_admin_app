@@ -7,7 +7,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 
 import { BottomSheet, Button, Icon, IconWell } from '@components/index';
 import type { IconName } from '@components/common/Icon';
@@ -46,7 +47,7 @@ import { AdminChip, PasswordField, PasswordRules, StaffAvatar } from './ui';
  * Mounted with a `key` of the admin it is about, so choosing somebody else
  * always starts on the actions with an empty password box.
  */
-type Mode = 'actions' | 'password' | 'set' | 'remove';
+type Mode = 'actions' | 'password' | 'set' | 'remove' | 'delete';
 
 export type MemberSheetProps = {
   member: StaffRow | null;
@@ -62,6 +63,11 @@ export type MemberSheetProps = {
   onOwnPassword: () => void;
   /** Something changed on the server; the roster should read again. */
   onChanged: () => void;
+  /**
+   * You deleted your own account — the session is already gone, so the screen
+   * must sign out and leave for the login screen.
+   */
+  onSelfDeleted: () => void;
 };
 
 const messageOf = (error: unknown, fallback: string): string =>
@@ -74,13 +80,14 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
   onEdit,
   onOwnPassword,
   onChanged,
+  onSelfDeleted,
 }) => {
   const [mode, setMode] = useState<Mode>('actions');
   const [password, setPassword] = useState('');
   const [passwordError, setPasswordError] = useState<string | undefined>();
-  const [busy, setBusy] = useState<'password' | 'remove' | 'activate' | null>(
-    null,
-  );
+  const [busy, setBusy] = useState<
+    'password' | 'remove' | 'activate' | 'delete' | null
+  >(null);
   /* The server's own sentence, shown as written. */
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -168,6 +175,30 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
       setBusy(null);
     }
   }, [busy, member, onChanged, onClose]);
+
+  /* Permanent, unlike Remove access — the confirmation is its own step. */
+  const destroy = useCallback(async () => {
+    if (!member || busy) {
+      return;
+    }
+    setBusy('delete');
+    setFailure(null);
+    try {
+      await staffService.remove(member.id);
+      // Deleting yourself ends the session server-side — sign out and leave,
+      // rather than refreshing a roster this account can no longer read.
+      if (isSelf) {
+        onSelfDeleted();
+        return;
+      }
+      onChanged();
+      onClose();
+    } catch (error) {
+      setFailure(messageOf(error, 'Could not delete the account. Try again.'));
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, member, isSelf, onChanged, onClose, onSelfDeleted]);
 
   if (!member) {
     return null;
@@ -267,6 +298,19 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
         />
       )}
 
+      <Option
+        icon="trash-2"
+        label={isSelf ? 'Delete my account' : 'Delete permanently'}
+        hint={
+          isSelf
+            ? 'Removes your account and signs you out — cannot be undone'
+            : 'Removes the account for good — cannot be undone'
+        }
+        tone="red"
+        onPress={() => go('delete')}
+        disabled={busy !== null}
+      />
+
       {failureLine}
 
       <Button
@@ -343,7 +387,8 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
       <View style={styles.note}>
         <Icon name="user-check" size={12} color={palette.slate500} />
         <Text style={styles.noteText}>
-          Share it with them in person; they can change it from their profile.
+          Share it with them in person; they can change it from Admins &amp;
+          access.
         </Text>
       </View>
 
@@ -380,7 +425,8 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
         <Text style={styles.heroTitle}>Password set for {first}</Text>
         <Text style={styles.heroBody}>
           {member.canSignIn ? `${first} has been signed out everywhere. ` : ''}
-          Share it with them in person; they can change it from their profile.
+          Share it with them in person; they can change it from Admins &amp;
+          access.
         </Text>
       </View>
 
@@ -475,6 +521,62 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
     </>
   );
 
+  const renderDelete = () => (
+    <>
+      <View style={styles.hero}>
+        <View style={styles.halo}>
+          <LinearGradient
+            colors={gradients.red as unknown as string[]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.emblem}
+          >
+            <Icon name="trash-2" size={22} color={palette.white} />
+          </LinearGradient>
+        </View>
+        <Text style={styles.heroTitle}>
+          {isSelf ? 'Delete your account?' : `Delete ${first}’s account?`}
+        </Text>
+        <Text style={styles.heroBody}>
+          {isSelf
+            ? 'This permanently deletes your admin account and signs you out on every device. It cannot be undone. You can only do this while another admin can still sign in.'
+            : `This permanently deletes ${first}’s admin account and cannot be undone. Bookings, trips and documents keep their name. To revoke access without deleting, use Remove access instead.`}
+        </Text>
+      </View>
+
+      <View style={styles.whoBox}>{header}</View>
+
+      {failureLine}
+
+      <Button
+        label={
+          busy === 'delete'
+            ? 'Deleting…'
+            : isSelf
+            ? 'Delete my account'
+            : 'Delete permanently'
+        }
+        variant="red"
+        icon="trash-2"
+        iconSize={14}
+        padding={13}
+        fontSize={12}
+        loading={busy === 'delete'}
+        disabled={busy !== null}
+        onPress={destroy}
+        style={styles.primary}
+      />
+      <Button
+        label="Cancel"
+        variant="ghost"
+        padding={11}
+        fontSize={12}
+        disabled={busy !== null}
+        onPress={() => go('actions')}
+      />
+    </>
+  );
+
   return (
     <BottomSheet
       visible
@@ -491,7 +593,9 @@ const MemberSheetComponent: React.FC<MemberSheetProps> = ({
         ? renderPassword()
         : mode === 'set'
         ? renderSet()
-        : renderRemove()}
+        : mode === 'remove'
+        ? renderRemove()
+        : renderDelete()}
     </BottomSheet>
   );
 };

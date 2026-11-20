@@ -2,7 +2,11 @@ import { apiClient, setAuthToken } from './api.client';
 import { connectRealtime, disconnectRealtime } from './realtime';
 import { currentPushToken, registerForPush } from './push';
 import { session } from './storage';
-import type { OwnerProfile } from '@apptypes/index';
+import type {
+  CompanyProfile,
+  OwnerProfile,
+  OwnerProfileChanges,
+} from '@apptypes/index';
 
 export type SendOtpResponse = {
   /** Seconds until resend is allowed — drives the `Resend in 00:24` label. */
@@ -281,9 +285,25 @@ export const authService = {
     return data;
   },
 
-  /** PUT /owner/profile — the signed-in account's own name / mobile / email. */
-  async updateProfile(payload: Partial<OwnerProfile>): Promise<OwnerProfile> {
-    const { data } = await apiClient.put<OwnerProfile>('/owner/profile', payload);
+  /**
+   * PUT /owner/profile — the signed-in account's own name / mobile / email.
+   *
+   * Only those three keys are sent, whatever the caller hands over: the DTO
+   * declares nothing else and the API refuses an unknown key with a 400, so a
+   * profile object passed back whole (with `id`, `role`, `company`) would fail.
+   * Answers the account without `company`.
+   */
+  async updateProfile(
+    payload: OwnerProfileChanges | Partial<OwnerProfile>,
+  ): Promise<OwnerProfile> {
+    const body: OwnerProfileChanges = {
+      ...(payload.name != null ? { name: payload.name } : {}),
+      ...(payload.mobile != null ? { mobile: payload.mobile } : {}),
+      // A null email is "none on file" in the profile, not a value to send —
+      // `@IsEmail` would refuse it.
+      ...(payload.email != null ? { email: payload.email } : {}),
+    };
+    const { data } = await apiClient.put<OwnerProfile>('/owner/profile', body);
     return data;
   },
 
@@ -296,15 +316,7 @@ export const authService = {
    * Company Profile writes to. `GET /owner/profile` reads it back under
    * `company`, which is how the form reloads.
    */
-  async updateCompany(company: {
-    name?: string;
-    gstin?: string;
-    email?: string;
-    mobile?: string;
-    address?: string;
-    city?: string;
-    state?: string;
-  }): Promise<void> {
+  async updateCompany(company: CompanyProfile): Promise<void> {
     await apiClient.put('/settings/company', company);
   },
 

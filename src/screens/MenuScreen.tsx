@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -15,6 +16,7 @@ import {
 import { useTopInset } from '@hooks/useTopInset';
 import { useApi } from '@hooks/useApi';
 import { useAppSelector } from '@store/index';
+import { authService } from '@services/auth.service';
 import { reportService } from '@services/report.service';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
@@ -53,11 +55,19 @@ export const MenuScreen: React.FC = () => {
   /* Who is signed in, and the same fleet counts the dashboard is built from —
      everything on this screen used to be invented (42 vehicles, 124 customers,
      "+91 98980 XXXXX"). */
-  const profile = useAppSelector(state => state.auth.profile);
-  const summary = useApi(() => reportService.dashboard(), []);
+  /*
+   * Asked of the server as well as redux, as Admins & access does: the store
+   * only holds a profile from the moment of sign-in and nothing restores it on
+   * a later launch, so on most launches `auth.profile` is null — and the hero
+   * read "Admin · No number on file" for whoever was signed in.
+   */
+  const cached = useAppSelector(state => state.auth.profile);
+  const me = useApi(() => authService.getProfile(), [], { cacheKey: 'profile' });
+  const profile = me.data ?? cached;
+  const summary = useApi(() => reportService.dashboard(), [], { cacheKey: 'dashboard' });
   const d = summary.data;
 
-  const name = profile?.name ?? 'Admin';
+  const name = profile?.name || 'Admin';
   const mobile = profile?.mobile ?? '';
   const initials =
     name
@@ -77,7 +87,11 @@ export const MenuScreen: React.FC = () => {
     {
       id: 'vehicles',
       title: 'Vehicles',
-      meta: d ? `${d.totalVehicles} fleet · ${d.fleet.available} available` : 'View the fleet',
+      // `?.` on the nested counts: an older API build answered without them,
+      // and one missing object took the whole Menu tab down with it.
+      meta: d
+        ? `${d.totalVehicles ?? 0} fleet · ${d.fleet?.available ?? 0} available`
+        : 'View the fleet',
       icon: 'truck',
       bg: palette.navyTint,
       color: palette.navy,
@@ -96,7 +110,9 @@ export const MenuScreen: React.FC = () => {
     {
       id: 'drivers',
       title: 'Drivers',
-      meta: d ? `${d.totalDrivers} drivers · ${d.drivers.online} online` : 'View the roster',
+      meta: d
+        ? `${d.totalDrivers ?? 0} drivers · ${d.drivers?.online ?? 0} online`
+        : 'View the roster',
       icon: 'user-cog',
       bg: palette.goldTint,
       color: palette.gold,
@@ -106,7 +122,7 @@ export const MenuScreen: React.FC = () => {
       id: 'customers',
       title: 'Customers',
       meta: d
-        ? `${d.totalCustomers} ${d.totalCustomers === 1 ? 'account' : 'accounts'}`
+        ? `${d.totalCustomers ?? 0} ${d.totalCustomers === 1 ? 'account' : 'accounts'}`
         : 'View customers',
       icon: 'users',
       bg: palette.redTint,
@@ -120,7 +136,7 @@ export const MenuScreen: React.FC = () => {
       id: 'trips',
       title: 'Trips',
       meta: d
-        ? `${d.activeTrips} in transit · ${d.completedTrips} completed`
+        ? `${d.activeTrips ?? 0} in transit · ${d.completedTrips ?? 0} completed`
         : 'View trips',
       // The admin icon set has no `route`; `navigation` is the closest match
       // and is already the app's tracking glyph.
@@ -173,7 +189,13 @@ export const MenuScreen: React.FC = () => {
     },
   ];
 
-  const gstin = (profile as { gstin?: string } | null)?.gstin;
+  /*
+   * The GSTIN lives on the company, which only `GET /owner/profile` carries
+   * (`company`). This used to read `profile.gstin` — a field neither the
+   * sign-in profile nor the server's profile has — so the row never showed
+   * the number even when Business Details had one on file.
+   */
+  const gstin = me.data?.company?.gstin?.trim() || undefined;
 
   const account: MenuRow[] = [
     {
@@ -191,7 +213,9 @@ export const MenuScreen: React.FC = () => {
       // add, edit and remove the others from here.
       id: 'staff',
       title: 'Admins & access',
-      meta: 'Who can sign in, and as what',
+      // Not "and as what": there are no roles to sign in as — every admin
+      // has full access. The roster's own subtitle says it plainly.
+      meta: 'Who can sign in to the web panel and app',
       icon: 'shield-user',
       bg: palette.goldTint,
       color: palette.gold,
@@ -210,14 +234,15 @@ export const MenuScreen: React.FC = () => {
     },
     /*
      * The web panel's Settings, as far as a phone should take them: the
-     * idle-halt threshold, two-step sign-in and the review number, the
-     * integrations' health and tests, and the sign-in code log. Keys, and the
-     * Operations fields the server does not act on, stay in the panel.
+     * Operations section (booking defaults, idle halt, trip rules) with the
+     * alert channels, two-step sign-in with the review and test numbers and
+     * the session rules, the integrations' health and tests, and the sign-in
+     * code log. Integration keys stay in the panel — desk work.
      */
     {
       id: 'operations',
       title: 'Operations',
-      meta: 'Idle halt alert time',
+      meta: 'Booking defaults · idle halt · trip rules · alerts',
       icon: 'clock',
       bg: palette.goldTint,
       color: palette.gold,
@@ -226,7 +251,7 @@ export const MenuScreen: React.FC = () => {
     {
       id: 'sign-in-security',
       title: 'Sign-in security',
-      meta: 'Two-step sign-in · app review number',
+      meta: 'Two-step sign-in · review & test numbers · sessions',
       icon: 'shield-check',
       bg: palette.navyTint,
       color: palette.navy,
@@ -404,15 +429,15 @@ export const MenuScreen: React.FC = () => {
         <View style={styles.statsWrap}>
           <View style={styles.statsCard}>
             <View style={[styles.stat, styles.statDivider]}>
-              <Text style={styles.statValue}>{d ? d.totalVehicles : '—'}</Text>
+              <Text style={styles.statValue}>{d ? d.totalVehicles ?? 0 : '—'}</Text>
               <Text style={styles.statLabel}>VEHICLES</Text>
             </View>
             <View style={[styles.stat, styles.statDivider]}>
-              <Text style={styles.statValue}>{d ? d.totalDrivers : '—'}</Text>
+              <Text style={styles.statValue}>{d ? d.totalDrivers ?? 0 : '—'}</Text>
               <Text style={styles.statLabel}>DRIVERS</Text>
             </View>
             <View style={styles.stat}>
-              <Text style={styles.statValue}>{d ? d.totalCustomers : '—'}</Text>
+              <Text style={styles.statValue}>{d ? d.totalCustomers ?? 0 : '—'}</Text>
               <Text style={styles.statLabel}>CUSTOMERS</Text>
             </View>
           </View>

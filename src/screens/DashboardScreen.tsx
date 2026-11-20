@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -27,16 +28,25 @@ import {
   type PendingBooking,
 } from '@services/dashboard.service';
 import { useFocusedInterval } from '@hooks/useFocusedInterval';
-import { isPlottable } from '@utils/liveFleet';
+import { bucketOf, signalOf, toneOf } from '@utils/liveFleet';
 import { notificationTarget } from '@utils/notificationTarget';
+import { followNotificationTarget } from '@navigation/navigationRef';
+import { autoPick } from '@utils/assignEligibility';
+import { ApproveAssignDialog } from '@components/bookings/ApproveAssignDialog';
 import { categoryOf } from '@utils/notificationFeed';
 import {
+  bookingService,
+  driverService,
   notificationService,
   tripService,
+  vehicleService,
+  type AdminDriver,
+  type AdminVehicle,
   type LiveTrip,
 } from '@services/fleet.service';
 import type { DashboardSummary, TripsPerDay } from '@services/report.service';
 import { distanceOf, kmProgress } from '@utils/distance';
+import { istDayOf } from '@utils/dayTrail';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -83,12 +93,20 @@ type Stat = {
  * delivered count is worse than no note at all.
  */
 function statsOf(summary: DashboardSummary | null): Stat[] {
-  const show = (n?: number) => (n === undefined ? '—' : n.toLocaleString('en-IN'));
+  /*
+   * A count the server left out — or sent as null — is a dash, never a
+   * crash: `null.toLocaleString` threw here and took the whole dashboard
+   * down with it, counters, alerts and quick actions alike.
+   */
+  const show = (n?: number | null) =>
+    n === undefined || n === null || !Number.isFinite(Number(n))
+      ? '—'
+      : Number(n).toLocaleString('en-IN');
   return [
     {
       label: 'FLEET',
       value: show(summary?.totalVehicles),
-      note: summary ? `${summary.fleet.available} available now` : '',
+      note: summary?.fleet ? `${summary.fleet.available ?? 0} available now` : '',
       icon: 'truck',
       bg: palette.navyTint,
       color: palette.navy,
@@ -97,7 +115,7 @@ function statsOf(summary: DashboardSummary | null): Stat[] {
     {
       label: 'DRIVERS',
       value: show(summary?.totalDrivers),
-      note: summary ? `${summary.drivers.online} online now` : '',
+      note: summary?.drivers ? `${summary.drivers.online ?? 0} online now` : '',
       icon: 'user-cog',
       bg: palette.goldTint,
       color: palette.gold,
@@ -115,7 +133,7 @@ function statsOf(summary: DashboardSummary | null): Stat[] {
     {
       label: 'DELIVERED',
       value: show(summary?.completedTrips),
-      note: summary ? `${summary.activeTrips} running now` : '',
+      note: summary ? `${summary.activeTrips ?? 0} running now` : '',
       icon: 'check-circle-2',
       bg: palette.navyTint,
       color: palette.navy,
@@ -132,9 +150,13 @@ type QuickAction = {
   route: keyof RootStackParamList;
 };
 
+/*
+ * Named as the web panel names the same two places: its "New Booking" button
+ * and its "Live Tracking" section (which this app's own screen is titled too).
+ */
 const QUICK_ACTIONS: QuickAction[] = [
   {
-    lines: ['Add', 'Booking'],
+    lines: ['New', 'Booking'],
     icon: 'plus-circle',
     bg: palette.navyTint,
     color: palette.navy,
@@ -155,7 +177,7 @@ const QUICK_ACTIONS: QuickAction[] = [
     route: 'AddDriver',
   },
   {
-    lines: ['Live', 'Fleet'],
+    lines: ['Live', 'Tracking'],
     icon: 'map-pin',
     bg: palette.navyTint,
     color: palette.navy,
@@ -179,13 +201,23 @@ function weekOf(series: TripsPerDay[]): Array<{
   height: number;
   today: boolean;
 }> {
-  const today = new Date().toISOString().slice(0, 10);
-  const peak = Math.max(1, ...series.map(d => d.completed + d.active));
+  /*
+   * Today in India, as the server keys its buckets.
+   *
+   * `toISOString()` is the UTC date, which is still yesterday until 05:30
+   * IST — so for the first five and a half hours of every day the navy
+   * "today" bar sat on yesterday's column. The bucket's own `YYYY-MM-DD` is
+   * read as a UTC midnight, so its weekday is taken in UTC too.
+   */
+  const today = istDayOf(new Date().toISOString()) ?? '';
+  const totalOf = (d: TripsPerDay) =>
+    (Number(d.completed) || 0) + (Number(d.active) || 0);
+  const peak = Math.max(1, ...series.map(totalOf));
 
   return series.map(day => {
-    const total = day.completed + day.active;
+    const total = totalOf(day);
     return {
-      day: DAY_INITIALS[new Date(day.date).getDay()] ?? '',
+      day: DAY_INITIALS[new Date(day.date).getUTCDay()] ?? '',
       // A day with work always shows something; only a genuine zero is flat.
       height: total ? Math.max(8, Math.round((total / peak) * 100)) : 0,
       today: day.date === today,
@@ -206,6 +238,14 @@ const ALERT_TONE: Record<
   WALLET: { icon: 'credit-card', fg: palette.navy, bg: palette.navyTint },
   SYSTEM: { icon: 'bell-ring', fg: palette.navy, bg: palette.navyTint },
 };
+
+/** `21 Sep`, or nothing for a missing or unreadable date (never "Invalid Date"). */
+function shortDay(iso: string | null | undefined): string {
+  const when = iso ? new Date(iso) : null;
+  return when && !Number.isNaN(when.getTime())
+    ? when.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
+    : '';
+}
 
 /** `just now`, `12m`, `3h`, `21 Sep` — short enough for the row's end. */
 function agoShort(iso: string): string {
@@ -230,6 +270,11 @@ function agoShort(iso: string): string {
   });
 }
 
+/** A driver row's name, from its user, as the pickers read it. */
+function driverNameOf(driver: AdminDriver): string {
+  return (driver.user as { name?: string } | undefined)?.name ?? 'the driver';
+}
+
 export const DashboardScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -244,6 +289,16 @@ export const DashboardScreen: React.FC = () => {
   const [pending, setPending] = useState<PendingBooking[] | null>(null);
   /** The newest notifications — the web dashboard's RECENT ALERTS. */
   const [alerts, setAlerts] = useState<FeedNotification[] | null>(null);
+  /*
+   * Why the alerts could not be read, when they could not.
+   *
+   * A failed read used to land as an empty list, which the card drew as
+   * "Nothing to report." — an all-clear the office had not been given. The
+   * web panel's card says the error instead; so does this one.
+   */
+  const [alertsError, setAlertsError] = useState<string | null>(null);
+  /** Pull-to-refresh's own spinner — the failure banner promises the gesture. */
+  const [pulling, setPulling] = useState(false);
 
   /*
    * Who is signed in, for the greeting — it read "Admin (Owner)" / "SMT
@@ -251,7 +306,7 @@ export const DashboardScreen: React.FC = () => {
    * session in redux (instant); the company name from `/owner/profile`.
    */
   const account = useAppSelector(state => state.auth.profile);
-  const owner = useApi(() => authService.getProfile(), []);
+  const owner = useApi(() => authService.getProfile(), [], { cacheKey: 'profile' });
   const greetName = account?.name ?? 'Admin';
   const greetInitials =
     greetName
@@ -320,8 +375,19 @@ export const DashboardScreen: React.FC = () => {
       .catch(() => setPending(current => current ?? []));
     alertsService
       .recent(4)
-      .then(setAlerts)
-      .catch(() => setAlerts(current => current ?? []));
+      .then(rows => {
+        setAlerts(rows);
+        setAlertsError(null);
+      })
+      .catch((error: unknown) => {
+        // Rows already on screen stay; only a card with nothing says why.
+        setAlerts(current => current ?? []);
+        setAlertsError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Could not load the alerts.',
+        );
+      });
   }, []);
 
   useFocusEffect(
@@ -332,20 +398,39 @@ export const DashboardScreen: React.FC = () => {
   );
 
   /*
-   * The ACTIVE TRIP card, kept moving while the dashboard is looked at.
+   * Pull down to read everything again.
+   *
+   * The failure banner below has always said "Pull down to try again", but
+   * the scroll view had no refresh control — the gesture did nothing, and
+   * the only way back was the small Retry or leaving the screen.
+   */
+  const refresh = useCallback(async () => {
+    setPulling(true);
+    loadLists();
+    try {
+      await load();
+    } finally {
+      setPulling(false);
+    }
+  }, [load, loadLists]);
+
+  /*
+   * LIVE TRACKING and the ACTIVE TRIP card, kept moving while the dashboard
+   * is looked at.
    *
    * It was read on focus only, so a dashboard left open on a desk showed the
    * kilometres from when it was opened, however far the lorry had gone. Every
-   * thirty seconds while this screen is focused and the app is in front —
-   * the tracking screens' pace is fifteen, but this card is a glance, not a
-   * map — and not at all with the phone in a pocket.
+   * fifteen seconds while this screen is focused and the app is in front —
+   * the web dashboard's live card and the tracking screens' pace, so the
+   * three never disagree about who is reporting — and not at all with the
+   * phone in a pocket.
    */
   useFocusedInterval(() => {
     tripService
       .live()
       .then(setLive)
       .catch(() => undefined);
-  }, 30_000);
+  }, 15_000);
 
   /*
    * The badge moves the moment one arrives, not on the next visit.
@@ -371,6 +456,8 @@ export const DashboardScreen: React.FC = () => {
   }, [loadLists]);
 
   const stats = useMemo(() => statsOf(summary), [summary]);
+  /* "1 booking", not "1 bookings" — the card reads as a sentence. */
+  const pendingCount = Number(summary?.pendingBookings) || 0;
   const week = useMemo(() => weekOf(series), [series]);
 
   /*
@@ -386,11 +473,16 @@ export const DashboardScreen: React.FC = () => {
    * number to an owner looking at today.
    */
   const weekTotal = useMemo(
-    () => series.reduce((sum, day) => sum + day.completed + day.active, 0),
+    () =>
+      series.reduce(
+        (sum, day) =>
+          sum + (Number(day.completed) || 0) + (Number(day.active) || 0),
+        0,
+      ),
     [series],
   );
   const weekActive = useMemo(
-    () => series.reduce((sum, day) => sum + day.active, 0),
+    () => series.reduce((sum, day) => sum + (Number(day.active) || 0), 0),
     [series],
   );
 
@@ -398,8 +490,17 @@ export const DashboardScreen: React.FC = () => {
     () => navigation.navigate('Notifications'),
     [navigation],
   );
+  /*
+   * "N bookings awaiting approval" opens on Pending, not on whichever bucket
+   * the Bookings tab was last left on — a tab screen stays mounted, so after
+   * a look at Approved the card opened a list of approved bookings.
+   */
   const openBookings = useCallback(
-    () => navigation.navigate('Tabs', { screen: 'Bookings' }),
+    () =>
+      navigation.navigate('Tabs', {
+        screen: 'Bookings',
+        params: { tab: 'pending' },
+      }),
     [navigation],
   );
   const openTrips = useCallback(() => navigation.navigate('Trips'), [navigation]);
@@ -415,22 +516,154 @@ export const DashboardScreen: React.FC = () => {
    */
   const fleetSplit = useMemo(() => {
     const fleet = summary?.fleet;
-    const total = fleet ? fleet.inTrip + fleet.available + fleet.maintenance : 0;
+    // A missing part is none of the fleet, not NaN of it (a NaN `flex`).
+    const inTrip = Number(fleet?.inTrip) || 0;
+    const available = Number(fleet?.available) || 0;
+    const maintenance = Number(fleet?.maintenance) || 0;
+    const total = inTrip + available + maintenance;
     if (!fleet || total <= 0) {
       return null;
     }
     const pct = (n: number) => Math.round((n / total) * 100);
     return {
-      inTrip: pct(fleet.inTrip),
-      available: pct(fleet.available),
-      maintenance: pct(fleet.maintenance),
+      inTrip: pct(inTrip),
+      available: pct(available),
+      maintenance: pct(maintenance),
     };
   }, [summary]);
 
-  const silent = useMemo(
-    () => live.filter(trip => !isPlottable(trip.location)).length,
-    [live],
+  /*
+   * The web dashboard's LIVE TRACKING card in numbers (`LiveFleetCard.tsx`):
+   * on the road, and not reporting — every live trip whose feed is not live,
+   * which includes one that went quiet but kept its last-known point. This
+   * counted only trips with no position at all, so a GPS unit gone silent
+   * mid-trip, still drawn grey at its last fix, was never in the number the
+   * owner glances at. Moving / stopped split the rest as the live map's
+   * filters do.
+   */
+  const fleetLive = useMemo(() => {
+    const now = Date.now();
+    let moving = 0;
+    let stopped = 0;
+    for (const trip of live) {
+      if (signalOf(trip) !== 'live') {
+        continue;
+      }
+      const bucket = bucketOf(trip, toneOf(trip, now));
+      if (bucket === 'moving') {
+        moving += 1;
+      } else if (bucket === 'stopped') {
+        stopped += 1;
+      }
+    }
+    return {
+      onRoad: live.filter(trip => trip.status === 'IN_TRANSIT').length,
+      silent: live.filter(trip => signalOf(trip) !== 'live').length,
+      moving,
+      stopped,
+    };
+  }, [live]);
+  const silent = fleetLive.silent;
+  const openLiveMap = useCallback(
+    () => navigation.navigate('LiveFleetMap'),
+    [navigation],
   );
+
+  /*
+   * One-tap Accept — the web dashboard's (`PendingBookings.tsx:45-126`).
+   *
+   * It takes a free lorry of the booked type that has its own free driver,
+   * both with their papers approved (`autoPick`), from the server's free
+   * lists. Where the web then posts at once, the phone shows the pair on the
+   * same confirmation Review Booking uses, so a choice nobody made by hand is
+   * still one somebody looked at before the driver is notified. With no such
+   * pair the choice is the office's, so it opens Review & Assign — as the web
+   * does.
+   */
+  const [accepting, setAccepting] = useState<{
+    booking: PendingBooking;
+    vehicle: AdminVehicle;
+    driver: AdminDriver;
+  } | null>(null);
+  const [findingFor, setFindingFor] = useState<string | null>(null);
+  const [acceptBusy, setAcceptBusy] = useState(false);
+  const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState<string | null>(null);
+
+  const accept = useCallback(
+    async (booking: PendingBooking) => {
+      if (findingFor) {
+        return;
+      }
+      setFindingFor(booking.id);
+      try {
+        // The server's free lists — they already leave out anyone held by a
+        // live trip or one awaiting approval.
+        const [vehicles, drivers] = await Promise.all([
+          vehicleService.available(),
+          driverService.available(),
+        ]);
+        const pair = autoPick(
+          String(booking.vehicleType ?? ''),
+          vehicles,
+          drivers,
+        );
+        if (!pair) {
+          navigation.navigate('BookingReview', { bookingId: booking.id });
+          return;
+        }
+        setAcceptError(null);
+        setAccepted(null);
+        setAccepting({ booking, ...pair });
+      } catch {
+        // The lists could not be read: the review screen reads them itself.
+        navigation.navigate('BookingReview', { bookingId: booking.id });
+      } finally {
+        setFindingFor(null);
+      }
+    },
+    [findingFor, navigation],
+  );
+
+  const confirmAccept = useCallback(async () => {
+    if (!accepting || acceptBusy) {
+      return;
+    }
+    setAcceptBusy(true);
+    setAcceptError(null);
+    try {
+      // Only the pair, as the web sends it — the trip takes the defaults.
+      await bookingService.approve(accepting.booking.id, {
+        vehicleId: String(accepting.vehicle.id),
+        driverId: String(accepting.driver.id),
+      });
+      setAccepted(
+        `The trip has been raised with ${String(
+          accepting.vehicle.registration ?? 'the lorry',
+        )} and ${driverNameOf(accepting.driver)}, and the driver notified.`,
+      );
+    } catch (error) {
+      setAcceptError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'That action failed',
+      );
+    } finally {
+      setAcceptBusy(false);
+    }
+  }, [acceptBusy, accepting]);
+
+  const closeAccept = useCallback(() => {
+    const done = Boolean(accepted);
+    setAccepting(null);
+    setAccepted(null);
+    setAcceptError(null);
+    // The card's count and rows, and the fleet, have all moved.
+    if (done) {
+      load();
+      loadLists();
+    }
+  }, [accepted, load, loadLists]);
 
   /** A recent alert opens what it is about, and is read on the way. */
   const openAlert = useCallback(
@@ -447,40 +680,14 @@ export const DashboardScreen: React.FC = () => {
         );
         setUnread(current => Math.max(0, current - 1));
       }
-      switch (target?.screen) {
-        case 'TripDetails':
-          navigation.navigate('TripDetails', target.params);
-          break;
-        case 'BookingReview':
-          navigation.navigate('BookingReview', target.params);
-          break;
-        case 'VehicleDetails':
-          navigation.navigate('VehicleDetails', target.params);
-          break;
-        case 'DriverDetails':
-          navigation.navigate('DriverDetails', target.params);
-          break;
-        case 'CustomerDetails':
-          navigation.navigate('CustomerDetails', target.params);
-          break;
-        case 'LiveTripTrack':
-          navigation.navigate('LiveTripTrack', target.params);
-          break;
-        case 'PodViewer':
-          navigation.navigate('PodViewer', target.params);
-          break;
-        case 'VehicleRequestDetails':
-          navigation.navigate('VehicleRequestDetails', target.params);
-          break;
-        case 'Trips':
-          navigation.navigate('Trips');
-          break;
-        case 'Staff':
-          navigation.navigate('Staff');
-          break;
-        default:
-          /* Nothing this app can show — the feed is the next best place. */
-          navigation.navigate('Notifications');
+      /*
+       * The shared resolver's own navigation — the push tap's — so a link
+       * shape it learns (a bare list, a panel route with `?id=`) opens here
+       * too, rather than this card keeping a copy that falls behind.
+       */
+      if (!target || !followNotificationTarget(target)) {
+        /* Nothing this app can show — the feed is the next best place. */
+        navigation.navigate('Notifications');
       }
     },
     [navigation],
@@ -647,7 +854,18 @@ export const DashboardScreen: React.FC = () => {
         </View>
       </LinearGradient>
 
-      <Content padding={12} contentStyle={styles.contentTop} safeBottom>
+      <Content
+        padding={12}
+        contentStyle={styles.contentTop}
+        safeBottom
+        refreshControl={
+          <RefreshControl
+            refreshing={pulling}
+            onRefresh={refresh}
+            tintColor={palette.navy}
+          />
+        }
+      >
         {/*
           * Say when the numbers could not be fetched.
           *
@@ -685,7 +903,7 @@ export const DashboardScreen: React.FC = () => {
               <View style={styles.fleetValueRow}>
                 <Icon name="activity" size={12} color={palette.gold} />
                 <Text style={styles.fleetValue}>
-                  {summary?.fleet.inTrip ?? '—'}
+                  {summary?.fleet?.inTrip ?? '—'}
                 </Text>
               </View>
               <Text style={styles.fleetStatLabel}>ACTIVE</Text>
@@ -694,7 +912,7 @@ export const DashboardScreen: React.FC = () => {
               <View style={styles.fleetValueRow}>
                 <Icon name="parking-circle" size={12} color={palette.navy} />
                 <Text style={styles.fleetValue}>
-                  {summary?.fleet.available ?? '—'}
+                  {summary?.fleet?.available ?? '—'}
                 </Text>
               </View>
               <Text style={styles.fleetStatLabel}>AVAILABLE</Text>
@@ -704,7 +922,7 @@ export const DashboardScreen: React.FC = () => {
               <View style={styles.fleetValueRow}>
                 <Icon name="alert-triangle" size={12} color={palette.red} />
                 <Text style={styles.fleetValue}>
-                  {summary?.fleet.maintenance ?? '—'}
+                  {summary?.fleet?.maintenance ?? '—'}
                 </Text>
               </View>
               <Text style={styles.fleetStatLabel}>MAINT.</Text>
@@ -737,28 +955,13 @@ export const DashboardScreen: React.FC = () => {
             </View>
           ) : null}
 
-          {silent > 0 ? (
-            <Pressable
-              onPress={() => navigation.navigate('LiveFleetMap')}
-              accessibilityRole="button"
-              accessibilityLabel={`${silent} on a trip and not reporting a position. Open live tracking`}
-              style={({ pressed }) => [styles.silent, pressed && styles.pressed]}
-            >
-              <Icon name="wifi-off" size={11} color={palette.red} />
-              <Text style={styles.silentText}>
-                {silent} on a trip {silent === 1 ? 'is' : 'are'} not reporting a
-                position
-              </Text>
-              <Icon name="chevron-right" size={12} color={palette.red} />
-            </Pressable>
-          ) : null}
         </View>
 
         {/* Pending bookings CTA */}
         <Pressable
           onPress={openBookings}
           accessibilityRole="button"
-          accessibilityLabel={`${summary?.pendingBookings ?? 0} bookings awaiting approval`}
+          accessibilityLabel={`${pendingCount} ${pendingCount === 1 ? 'booking' : 'bookings'} awaiting approval`}
           style={({ pressed }) => [pressed && styles.pressed]}
         >
           <LinearGradient
@@ -794,10 +997,10 @@ export const DashboardScreen: React.FC = () => {
                   answers "how many" before it is read.
                 */}
                 <View style={styles.ctaHeadline}>
-                  <Text style={styles.ctaCount}>
-                    {summary?.pendingBookings ?? 0}
+                  <Text style={styles.ctaCount}>{pendingCount}</Text>
+                  <Text style={styles.ctaTitle}>
+                    {pendingCount === 1 ? 'booking' : 'bookings'} awaiting approval
                   </Text>
-                  <Text style={styles.ctaTitle}>bookings awaiting approval</Text>
                 </View>
                 <Text style={styles.ctaMeta}>
                   Tap to review &amp; dispatch drivers
@@ -816,10 +1019,10 @@ export const DashboardScreen: React.FC = () => {
           * The bookings behind that count — the web dashboard's PENDING
           * BOOKINGS table, as the three newest rows.
           *
-          * Each opens Review & Assign rather than approving from here. The
-          * panel's inline Accept quietly takes the first free lorry and driver,
-          * which is a choice nobody made; on a phone the review screen is one
-          * tap away and shows who is actually free.
+          * A row opens Review & Assign. Accept is the web's one-tap path: a
+          * free lorry of the booked type with its own free driver, shown on
+          * the approve confirmation before anything is sent — or, with no
+          * such pair, Review & Assign to choose by hand.
           */}
         {pending && pending.length > 0 ? (
           <View style={styles.pendingCard}>
@@ -841,12 +1044,7 @@ export const DashboardScreen: React.FC = () => {
                   <View style={styles.pendingHead}>
                     <Text style={styles.pendingRef}>#{booking.reference}</Text>
                     <Text style={styles.pendingDate}>
-                      {booking.pickupAt
-                        ? new Date(booking.pickupAt).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                          })
-                        : ''}
+                      {shortDay(booking.pickupAt)}
                     </Text>
                   </View>
                   <Text style={styles.pendingCustomer} numberOfLines={1}>
@@ -854,12 +1052,29 @@ export const DashboardScreen: React.FC = () => {
                     {booking.vehicleType ? ` · ${booking.vehicleType}` : ''}
                   </Text>
                   <Text style={styles.pendingRoute} numberOfLines={1}>
-                    {booking.pickupPlace} → {booking.dropPlace}
+                    {booking.pickupPlace || '—'} → {booking.dropPlace || '—'}
                   </Text>
                 </View>
                 <View style={styles.reviewChip}>
                   <Text style={styles.reviewChipText}>Review</Text>
                 </View>
+                <Pressable
+                  onPress={() => accept(booking)}
+                  disabled={findingFor !== null}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Accept booking ${booking.reference}`}
+                  hitSlop={6}
+                  style={({ pressed }) => [
+                    styles.acceptChip,
+                    findingFor !== null && findingFor !== booking.id && styles.dim,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Icon name="check" size={11} color={palette.navy} />
+                  <Text style={styles.acceptChipText}>
+                    {findingFor === booking.id ? 'Finding…' : 'Accept'}
+                  </Text>
+                </Pressable>
               </Pressable>
             ))}
           </View>
@@ -887,6 +1102,60 @@ export const DashboardScreen: React.FC = () => {
             </Card>
           ))}
         </View>
+
+        {/*
+          * LIVE TRACKING — the web dashboard's live card, as a summary: how
+          * many are on the road and how many are not reporting, the moving /
+          * stopped split, and the way into the full map. Not a map of its
+          * own: the live map is one tap away and a second one inside a
+          * scrolling dashboard is a heavy thing to keep refreshed on a phone.
+          */}
+        <View style={styles.sectionRow}>
+          <Text style={[styles.sectionLabel, styles.sectionLabelFlush]}>
+            LIVE TRACKING
+          </Text>
+          <Pressable
+            onPress={openLiveMap}
+            accessibilityRole="button"
+            accessibilityLabel="Open the live map"
+          >
+            <Text style={styles.seeAll}>Open Live Map →</Text>
+          </Pressable>
+        </View>
+        <Pressable
+          onPress={openLiveMap}
+          accessibilityRole="button"
+          accessibilityLabel={`Fleet on the road: ${fleetLive.onRoad} active${
+            silent ? `, ${silent} not reporting` : ''
+          }. Open the live map`}
+          style={({ pressed }) => [styles.liveCard, pressed && styles.pressed]}
+        >
+          <View style={styles.liveHead}>
+            <Icon name="map-pin" size={13} color={palette.navy} />
+            <Text style={styles.liveTitle} numberOfLines={1}>
+              Fleet on the road · {fleetLive.onRoad} active
+            </Text>
+            {silent > 0 ? (
+              <Text style={styles.liveSilent} numberOfLines={1}>
+                {silent} not reporting
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.liveChips}>
+            <View style={[styles.liveChip, styles.liveChipGap]}>
+              <View style={[styles.liveDot, { backgroundColor: palette.gold }]} />
+              <Text style={styles.liveChipText}>On route · {fleetLive.moving}</Text>
+            </View>
+            <View style={[styles.liveChip, styles.liveChipGap]}>
+              <View style={[styles.liveDot, { backgroundColor: palette.red }]} />
+              <Text style={styles.liveChipText}>At stop · {fleetLive.stopped}</Text>
+            </View>
+            <View style={styles.liveChip}>
+              <View style={[styles.liveDot, { backgroundColor: palette.slate400 }]} />
+              <Text style={styles.liveChipText}>No signal · {silent}</Text>
+            </View>
+          </View>
+        </Pressable>
 
         {/* Active trip */}
         <View style={styles.sectionRow}>
@@ -1027,6 +1296,16 @@ export const DashboardScreen: React.FC = () => {
         <View style={styles.alertsCard}>
           {alerts === null ? (
             <Text style={styles.alertsEmpty}>Loading…</Text>
+          ) : alerts.length === 0 && alertsError ? (
+            <Pressable
+              onPress={loadLists}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading the recent alerts"
+              style={({ pressed }) => [styles.alertsFailed, pressed && styles.pressed]}
+            >
+              <Text style={styles.alertsFailedText}>{alertsError}</Text>
+              <Text style={styles.failureRetry}>Retry</Text>
+            </Pressable>
           ) : alerts.length === 0 ? (
             <Text style={styles.alertsEmpty}>Nothing to report.</Text>
           ) : (
@@ -1038,7 +1317,9 @@ export const DashboardScreen: React.FC = () => {
                   key={alert.id}
                   onPress={() => openAlert(alert)}
                   accessibilityRole="button"
-                  accessibilityLabel={`${alert.title}. ${alert.detail}`}
+                  accessibilityLabel={[alert.title, alert.detail]
+                    .filter(Boolean)
+                    .join('. ')}
                   style={({ pressed }) => [
                     styles.alertRow,
                     index < alerts.length - 1 && styles.pendingDivide,
@@ -1155,6 +1436,40 @@ export const DashboardScreen: React.FC = () => {
           </View>
         </Card>
       </Content>
+
+      <ApproveAssignDialog
+        visible={accepting !== null}
+        reference={accepting?.booking.reference ?? ''}
+        route={
+          accepting
+            ? `${accepting.booking.pickupPlace || '—'} → ${accepting.booking.dropPlace || '—'}`
+            : null
+        }
+        vehicle={
+          accepting
+            ? {
+                registration: String(accepting.vehicle.registration ?? '—'),
+                type: accepting.vehicle.type ? String(accepting.vehicle.type) : null,
+              }
+            : null
+        }
+        driver={
+          accepting
+            ? {
+                name: driverNameOf(accepting.driver),
+                mobile: (accepting.driver.user as { mobile?: string } | undefined)
+                  ?.mobile,
+              }
+            : null
+        }
+        picked
+        busy={acceptBusy}
+        error={acceptError}
+        done={accepted}
+        onConfirm={confirmAccept}
+        onCancel={closeAccept}
+        onDone={closeAccept}
+      />
     </Screen>
   );
 };
@@ -1500,20 +1815,6 @@ const styles = StyleSheet.create({
   splitAvailable: { backgroundColor: palette.navy },
   splitMaint: { backgroundColor: palette.red },
 
-  silent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: s(8),
-    paddingTop: s(8),
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: palette.border,
-  },
-  silentText: {
-    ...font(9, '800', { color: palette.red }),
-    flex: 1,
-    marginLeft: s(6),
-  },
-
   pendingCard: {
     marginBottom: s(10),
     borderRadius: radius.card,
@@ -1551,6 +1852,50 @@ const styles = StyleSheet.create({
     backgroundColor: palette.navy,
   },
   reviewChipText: font(9, '800', { color: palette.white }),
+  /* The web row's gold Accept, beside Review. */
+  acceptChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: s(6),
+    paddingVertical: s(5),
+    paddingHorizontal: s(9),
+    borderRadius: radius.pill,
+    backgroundColor: palette.gold,
+  },
+  acceptChipText: { ...font(9, '800', { color: palette.navy }), marginLeft: s(3) },
+  dim: { opacity: 0.45 },
+
+  liveCard: {
+    marginBottom: s(12),
+    padding: s(11),
+    borderRadius: radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.border,
+    backgroundColor: palette.white,
+  },
+  liveHead: { flexDirection: 'row', alignItems: 'center' },
+  liveTitle: {
+    ...font(11, '800', { color: palette.navy }),
+    flexShrink: 1,
+    marginLeft: s(6),
+  },
+  liveSilent: {
+    ...font(9, '800', { color: palette.red }),
+    marginLeft: 'auto',
+    paddingLeft: s(8),
+  },
+  liveChips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: s(9) },
+  liveChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(4),
+    paddingHorizontal: s(8),
+    borderRadius: radius.pill,
+    backgroundColor: palette.surfaceAlt,
+  },
+  liveChipGap: { marginRight: s(6) },
+  liveDot: { width: s(7), height: s(7), borderRadius: radius.full },
+  liveChipText: { ...font(9, '800', { color: palette.navy }), marginLeft: s(5) },
 
   alertsGap: { marginTop: s(4) },
   sectionLabelFlush: { marginBottom: 0 },
@@ -1566,6 +1911,18 @@ const styles = StyleSheet.create({
     ...font(10, '600', { color: palette.slate500 }),
     textAlign: 'center',
     paddingVertical: s(16),
+  },
+  /* The web card's red error panel, with the dashboard banner's Retry. */
+  alertsFailed: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: s(12),
+    backgroundColor: palette.redTint,
+  },
+  alertsFailedText: {
+    ...font(9, '700', { lineHeight: 1.3, color: palette.red }),
+    flex: 1,
+    marginRight: s(8),
   },
   alertRow: {
     flexDirection: 'row',

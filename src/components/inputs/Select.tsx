@@ -6,10 +6,12 @@ import {
   StyleProp,
   StyleSheet,
   Text,
+  TextInput,
   View,
   ViewStyle,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 
 import { Icon } from '@components/common/Icon';
 import { RadialGlow } from '@components/common/RadialGlow';
@@ -56,6 +58,10 @@ export type SelectProps = {
   style?: StyleProp<ViewStyle>;
   /** Why this field was rejected, shown beneath it in red. */
   error?: string;
+  /** Shows a search box at the top of the picker that filters by label. */
+  searchable?: boolean;
+  /** Placeholder for the search box when `searchable`. */
+  searchPlaceholder?: string;
 };
 
 const SelectComponent: React.FC<SelectProps> = ({
@@ -70,8 +76,18 @@ const SelectComponent: React.FC<SelectProps> = ({
   containerStyle,
   style,
   error,
+  searchable = false,
+  searchPlaceholder = 'Search…',
 }) => {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  const visibleOptions = useMemo(() => {
+    if (!searchable) return options;
+    const q = query.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(o => o.label.toLowerCase().includes(q));
+  }, [options, query, searchable]);
 
   /**
    * Opening the picker puts the keyboard away first.
@@ -87,7 +103,13 @@ const SelectComponent: React.FC<SelectProps> = ({
    */
   const openPicker = useCallback(() => {
     Keyboard.dismiss();
+    setQuery('');
     setOpen(true);
+  }, []);
+
+  const closePicker = useCallback(() => {
+    setQuery('');
+    setOpen(false);
   }, []);
 
   const selected = useMemo(
@@ -98,6 +120,7 @@ const SelectComponent: React.FC<SelectProps> = ({
   const handleSelect = useCallback(
     (option: SelectOption) => {
       onChange?.(option.value);
+      setQuery('');
       setOpen(false);
     },
     [onChange],
@@ -146,7 +169,7 @@ const SelectComponent: React.FC<SelectProps> = ({
       */}
       <CenterModal
         visible={open}
-        onClose={() => setOpen(false)}
+        onClose={closePicker}
         padding={0}
         style={styles.dialog}
       >
@@ -185,13 +208,44 @@ const SelectComponent: React.FC<SelectProps> = ({
         </LinearGradient>
 
         <View style={styles.body}>
+          {searchable ? (
+            <View style={styles.searchBox}>
+              <Icon name="search" size={14} color={palette.slate400} />
+              <TextInput
+                style={styles.searchInput}
+                value={query}
+                onChangeText={setQuery}
+                placeholder={searchPlaceholder}
+                placeholderTextColor={palette.slate400}
+                autoCorrect={false}
+                autoCapitalize="none"
+                returnKeyType="search"
+              />
+              {query.length > 0 ? (
+                <Pressable
+                  onPress={() => setQuery('')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search"
+                  hitSlop={8}
+                >
+                  <Icon name="x" size={14} color={palette.slate400} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          {searchable && visibleOptions.length === 0 ? (
+            <Text style={styles.noMatch}>No match for “{query.trim()}”.</Text>
+          ) : null}
+
           <ScrollView
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
             bounces={false}
           >
-            {options.map((option, index) => {
+            {visibleOptions.map((option, index) => {
               const isActive = option.value === value;
               return (
                 <Pressable
@@ -245,7 +299,7 @@ const SelectComponent: React.FC<SelectProps> = ({
           </ScrollView>
 
           <Pressable
-            onPress={() => setOpen(false)}
+            onPress={closePicker}
             accessibilityRole="button"
             accessibilityLabel="Close picker"
             style={({ pressed }) => [
@@ -333,6 +387,29 @@ const styles = StyleSheet.create({
   // `flexShrink` so that when room is tight it is the *list* that gives way.
   // The action below it must never be what gets squeezed off the card.
   body: { padding: s(14), flexShrink: 1, minHeight: 0 },
+
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: s(8),
+    paddingHorizontal: s(11),
+    paddingVertical: s(8),
+    marginBottom: s(10),
+    backgroundColor: palette.surfaceAlt,
+    borderWidth: s(1.5),
+    borderColor: palette.gray200,
+    borderRadius: radius.md,
+  },
+  searchInput: {
+    flex: 1,
+    padding: 0,
+    ...font(11, '600', { color: palette.navy }),
+  },
+  noMatch: {
+    ...font(10, '600', { color: palette.slate500 }),
+    textAlign: 'center',
+    paddingVertical: s(16),
+  },
 
   /*
    * Capped against the screen's height, not its width.

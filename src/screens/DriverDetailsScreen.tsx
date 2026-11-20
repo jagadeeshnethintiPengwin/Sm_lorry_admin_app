@@ -3,11 +3,13 @@ import {
   ActivityIndicator,
   Linking,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -38,6 +40,7 @@ import {
   Icon,
   IconWell,
   ImageViewerModal,
+  ListState,
   PaperList,
   RadialGlow,
   Screen,
@@ -50,9 +53,9 @@ import { LastLocationCard } from '@components/fleet/LastLocationCard';
 import { MetricGrid, RecordLink, type Metric } from '@components/fleet/RecordPanel';
 import { RejectReasonSheet } from '@components/fleet/RejectReasonSheet';
 import { expenseService, recordService } from '@services/fleetRecords.service';
-import { timelineTrip, tripCountsOf } from '@utils/fleetRecords';
+import { driverCurrentTrip, timelineTrip, tripCountsOf } from '@utils/fleetRecords';
 import { rupeesShort } from '@utils/money';
-import { rejectionReason, reviewLine } from '@utils/docReview';
+import { canRevoke, rejectionReason, reviewLine } from '@utils/docReview';
 import {
   blockDoneMessage,
   blockedBanner,
@@ -73,11 +76,13 @@ import { isImageDoc } from '@utils/mediaUrl';
 import { distanceOf, kmProgress } from '@utils/distance';
 import {
   approvalBlocker,
+  approveAllQueue,
   approveAllSummary,
   canonicalKind,
   carriesDates,
   documentLabel,
   needsExpiry,
+  nothingOnFileLine,
   toDateInput,
 } from '@utils/documentDates';
 import type { RootStackParamList } from '@navigation/types';
@@ -90,6 +95,9 @@ import {
   type DocumentSlot,
   type UploadBody,
 } from '@utils/documentUpload';
+import { DriverAppCard } from '@components/fleet/DriverAppStatus';
+import { DriverGpsSignals } from '@components/fleet/GpsSignalsPanel';
+import type { DriverAppStatus } from '@utils/driverStatus';
 
 /**
  * Screen 11 — Driver Profile.
@@ -150,7 +158,8 @@ type Dialog = {
 const AVAILABILITY_OPTIONS = [
   { label: 'Online', value: 'ONLINE' },
   { label: 'Offline', value: 'OFFLINE' },
-  { label: 'In Trip', value: 'ON_TRIP' },
+  // "On Trip", as the web roster and its edit form name it.
+  { label: 'On Trip', value: 'ON_TRIP' },
 ];
 
 /** Each personal paper's icon and tint — both sides of a card share them. */
@@ -185,7 +194,18 @@ export const DriverDetailsScreen: React.FC = () => {
    * rang one number and the vehicle card opened an id that does not exist,
    * which is a Vehicle Details screen that 404s and never loads.
    */
-  const { data, refetch } = useApi(() => driverService.get(driverId), [driverId]);
+  /*
+   * `loading` and `error` are read as well as the data: a read that failed
+   * used to leave the profile drawn over nothing — a "—" name, "No number on
+   * file", no papers, an Edit button — with no sign the network was the
+   * problem and no way to try again.
+   */
+  // No `cacheKey`: the driver record carries full licence / Aadhaar / PAN
+  // numbers, which must not be persisted to the on-disk (plaintext) cache.
+  const { data, loading, error, refreshing, refetch } = useApi(
+    () => driverService.get(driverId),
+    [driverId],
+  );
 
   const vehicle = (data?.vehicle ?? null) as {
     id?: string;
@@ -353,11 +373,14 @@ export const DriverDetailsScreen: React.FC = () => {
    * the server, so it is not counted in the button — the row itself says why
    * it cannot be approved and what to ask the driver for instead.
    */
-  const approvableCount = useMemo(
-    () =>
-      kyc.filter(row => row.reviewStatus !== 'APPROVED' && !row.blocker).length,
-    [kyc],
-  );
+  /*
+   * And a paper with nothing on file — no scan, no number — is left pending
+   * too: approving those placeholders made a driver with no papers assignable.
+   * They are counted apart so the gate note can say to upload them first.
+   * Only PENDING rows count at all; a rejected one waits for a new scan.
+   */
+  const approveQueue = useMemo(() => approveAllQueue(kyc), [kyc]);
+  const approvableCount = approveQueue.approvable;
 
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [approvingAll, setApprovingAll] = useState(false);
@@ -444,11 +467,15 @@ export const DriverDetailsScreen: React.FC = () => {
     [driverId, refetch],
   );
 
-  /** The paper whose rejection is being written, if any. */
+  /**
+   * The paper whose rejection is being written, if any — `revoking` when it
+   * is an approved paper being overturned ("Reject instead").
+   */
   const [rejectFor, setRejectFor] = useState<{
     id: string;
     name: string;
     blocker: string | null;
+    revoking?: boolean;
   } | null>(null);
 
   /*
@@ -684,11 +711,23 @@ export const DriverDetailsScreen: React.FC = () => {
 
 
 
-  /* The trip this driver is on, if any — matched on the live board. */
+  /*
+   * The trip this driver is on, if any — from the driver's own trips, as the
+   * web profile takes it (the one IN_TRANSIT), with the live board's row for
+   * that trip supplying its distance and route.
+   *
+   * It was matched on the live board by the plate of the driver's assigned
+   * lorry, so a driver on a trip in another lorry — a swap after a breakdown,
+   * a reassignment — read "Not on a trip right now".
+   */
   const live = useApi(() => tripService.live(), []);
+  const ownLive = useApi(
+    () => recordService.tripHistory('driver', driverId, { page: 1, limit: 5, status: 'IN_TRANSIT' }),
+    [driverId],
+  );
   const trip = useMemo(
-    () => (live.data ?? []).find(t => t.registration === vehicle?.registration) ?? null,
-    [live.data, vehicle?.registration],
+    () => driverCurrentTrip(ownLive.data?.items, live.data),
+    [live.data, ownLive.data],
   );
 
   /*
@@ -786,7 +825,23 @@ export const DriverDetailsScreen: React.FC = () => {
   );
 
   /*
-   * Changing a driver's availability — Online / Offline / In Trip, the same
+   * GPS signals: a driver online or on a trip should be sending — a quiet
+   * phone today is then a red chip. "View on route history" opens that
+   * day's history map, the driver's phone fixes and all.
+   */
+  const sendingSignals = status === 'ONLINE' || onTrip || onLiveTrip;
+  const openSignalsHistory = useCallback(
+    (day: string) =>
+      navigation.navigate('RouteHistory', {
+        driverId,
+        day,
+        name: name && name !== '—' ? name : undefined,
+      }),
+    [navigation, driverId, name],
+  );
+
+  /*
+   * Changing a driver's availability — Online / Offline / On Trip, the same
    * three-value status the web edit form sets. Writes through `PATCH /drivers/:id`
    * and re-reads, so the chip and the assignment gate follow immediately.
    */
@@ -815,11 +870,62 @@ export const DriverDetailsScreen: React.FC = () => {
     [driverId, status, refetch],
   );
 
+  /*
+   * Pull to refresh re-reads everything the profile is drawn from — the
+   * driver, their lorry's papers, the record strip and the live board — so a
+   * paper approved or a trip started elsewhere shows without leaving.
+   */
+  const refetchVehicle = vehicleRecord.refetch;
+  const refetchHistory = history.refetch;
+  const refetchLedger = ledger.refetch;
+  const refetchLive = live.refetch;
+  const refetchOwnLive = ownLive.refetch;
+  const refreshAll = useCallback(() => {
+    refetch();
+    refetchVehicle();
+    refetchHistory();
+    refetchLedger();
+    refetchLive();
+    refetchOwnLive();
+  }, [refetch, refetchHistory, refetchLedger, refetchLive, refetchOwnLive, refetchVehicle]);
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing} onRefresh={refreshAll} />
+  );
+
+  /*
+   * Nothing to draw until the driver has been read: the spinner while it is
+   * out, and the reason — with a retry — if it failed.
+   */
+  if (!data) {
+    return (
+      <Screen backgroundColor={palette.white}>
+        <AppHeader title="Driver Profile" showBack onBackPress={navigation.goBack} />
+        <Content padding={0} safeBottom refreshControl={refreshControl}>
+          <ListState
+            loading={loading}
+            error={error}
+            empty={!loading && !error}
+            what="driver"
+            emptyIcon="users"
+            emptyHint="This driver could not be found."
+            onRetry={refetch}
+          />
+        </Content>
+      </Screen>
+    );
+  }
+
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader title="Driver Profile" showBack onBackPress={navigation.goBack} />
 
-      <Content padding={0}>
+      {/* Clear of the gesture bar, so Block Driver is never under it. */}
+      <Content padding={0} safeBottom refreshControl={refreshControl}>
+        {/* A re-read that failed, over the profile last read. */}
+        {error ? (
+          <ListState error={error} what="driver" onRetry={refetch} />
+        ) : null}
+
         {/* Driver hero */}
         <LinearGradient
           colors={[palette.navy, palette.navyMid, palette.navyDark]}
@@ -901,12 +1007,17 @@ export const DriverDetailsScreen: React.FC = () => {
                 {/*
                   Real counters. These read 240 trips, 4 years and 98% on time
                   for every driver — including one hired last week with none.
+
+                  `totalTrips` rises only when the office approves a trip's
+                  completion, so it is the completed count — and labelled so.
+                  As "TRIPS" it read 0 beside RECORDS "Total 1" for a driver
+                  out on his first run (the web's B21).
                 */}
                 <Text style={styles.statValue}>
                   {Number(data?.totalTrips ?? 0)}
                 </Text>
               </View>
-              <Text style={styles.statLabel}>TRIPS</Text>
+              <Text style={styles.statLabel}>COMPLETED</Text>
             </View>
             <View style={[styles.stat, styles.statDivider]}>
               <View style={styles.statValueRow}>
@@ -960,6 +1071,14 @@ export const DriverDetailsScreen: React.FC = () => {
             </View>
           </View>
         ) : null}
+
+        {/* The driver app, live: open, in the background, tracking from its
+            phone service, quiet or off — and what on the phone is against it. */}
+        <DriverAppCard
+          driverId={driverId}
+          initial={(data?.appStatus as DriverAppStatus | null | undefined) ?? null}
+          style={styles.driverApp}
+        />
 
         {/* Availability — the office's Online / Offline / In Trip status, the
             same three-value the web panel sets, as a dropdown. */}
@@ -1016,6 +1135,19 @@ export const DriverDetailsScreen: React.FC = () => {
               }
               divider
             />
+            {/* The Trips list narrowed to this driver — its search, status
+                tabs, sort and Track, live trips first. */}
+            <RecordLink
+              icon="list"
+              title="View trips"
+              subtitle="In the Trips list — live first, with search and Track"
+              onPress={() =>
+                navigation.navigate('Trips', {
+                  entity: { kind: 'driver', id: driverId, label: name },
+                })
+              }
+              divider
+            />
             <RecordLink
               icon="receipt"
               title="Expenses"
@@ -1049,7 +1181,10 @@ export const DriverDetailsScreen: React.FC = () => {
           <Text style={styles.section}>CURRENT TRIP</Text>
           <Pressable
             onPress={openTrip}
+            // Nothing to open with no trip — said to the screen reader too.
+            disabled={!trip}
             accessibilityRole="button"
+            accessibilityState={{ disabled: !trip }}
             accessibilityLabel={trip ? `Open current trip ${trip.reference}` : 'No trip running'}
             style={({ pressed }) => [pressed && styles.pressed]}
           >
@@ -1094,7 +1229,7 @@ export const DriverDetailsScreen: React.FC = () => {
                 </>
               ) : (
                 <Text style={styles.noTrip}>
-                  {live.loading ? 'Checking…' : 'Not on a trip right now'}
+                  {live.loading || ownLive.loading ? 'Checking…' : 'Not on a trip right now'}
                 </Text>
               )}
             </LinearGradient>
@@ -1185,6 +1320,17 @@ export const DriverDetailsScreen: React.FC = () => {
           />
         </View>
 
+        {/* GPS signals — what the driver's phone actually sent, one India-time
+            day at a time: coverage hour by hour, every silence over five
+            minutes and the log, with that day's route history a tap away. */}
+        <View style={styles.block}>
+          <DriverGpsSignals
+            driverId={driverId}
+            sending={sendingSignals}
+            onOpenHistory={openSignalsHistory}
+          />
+        </View>
+
         {/* Documents — the onboarding approval gate */}
         <View style={styles.block}>
           <View style={styles.sectionRow}>
@@ -1212,6 +1358,9 @@ export const DriverDetailsScreen: React.FC = () => {
                 {pendingCount} document{pendingCount > 1 ? 's' : ''} awaiting your
                 review. A trip can&apos;t be assigned to this driver until every
                 paper is approved.
+                {approveQueue.empty > 0
+                  ? ` ${nothingOnFileLine(approveQueue.empty)}`
+                  : ''}
               </Text>
             </View>
           ) : null}
@@ -1340,12 +1489,9 @@ export const DriverDetailsScreen: React.FC = () => {
                   </Pressable>
 
                   {hasDetail ? (
-                    <View
-                      style={[
-                        styles.kycDetail,
-                        approved && !uploadable ? styles.kycDetailLast : null,
-                      ]}
-                    >
+                    // Never the last line: an approved paper keeps a row under
+                    // it now ("Reject instead"), so no closing padding here.
+                    <View style={styles.kycDetail}>
                       {/* Issued · Valid till, and the chip saying how long is left.
                           "Edit dates" corrects either without re-filing the scan. */}
                       <DocumentDates
@@ -1388,15 +1534,39 @@ export const DriverDetailsScreen: React.FC = () => {
                   ) : null}
 
                   {/* The verdict, and the file action beside it: Upload when no
-                      scan is on file, Replace when one is. */}
-                  {!approved || uploadable ? (
+                      scan is on file, Replace when one is. An approved paper
+                      offers "Reject instead", as the web viewer does — a KYC
+                      paper approved by mistake used to have no way back, and
+                      the driver stayed assignable on it. */}
+                  {!approved || uploadable || canRevoke(row) ? (
                     <View style={styles.reviewRow}>
+                      {canRevoke(row) ? (
+                        <Pressable
+                          style={[styles.reviewBtn, styles.reviewReject, styles.reviewGap]}
+                          disabled={busy}
+                          onPress={() =>
+                            setRejectFor({
+                              id: row.id,
+                              name: row.title,
+                              blocker: row.blocker,
+                              revoking: true,
+                            })
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={`Reject ${row.title} instead`}
+                          accessibilityHint="Overturns the approval and sends the paper back to the driver"
+                        >
+                          <Icon name="x" size={12} color={palette.red} />
+                          <Text style={styles.reviewRejectText}>Reject instead</Text>
+                        </Pressable>
+                      ) : null}
                       {!approved ? (
                         <>
                           <Pressable
                             style={[
                               styles.reviewBtn,
                               styles.reviewApprove,
+                              styles.reviewGap,
                               blocked && styles.reviewDisabled,
                             ]}
                             disabled={busy || blocked}
@@ -1413,7 +1583,11 @@ export const DriverDetailsScreen: React.FC = () => {
                           </Pressable>
                           {!rejected ? (
                             <Pressable
-                              style={[styles.reviewBtn, styles.reviewReject]}
+                              style={[
+                                styles.reviewBtn,
+                                styles.reviewReject,
+                                styles.reviewGap,
+                              ]}
                               disabled={busy}
                               onPress={() =>
                                 setRejectFor({
@@ -1436,7 +1610,6 @@ export const DriverDetailsScreen: React.FC = () => {
                           hasFile={row.hasFile}
                           paperName={row.title}
                           onPress={() => uploadDoc(row)}
-                          style={!approved ? styles.fileBtnGap : null}
                         />
                       ) : null}
                     </View>
@@ -1523,6 +1696,7 @@ export const DriverDetailsScreen: React.FC = () => {
         <RejectReasonSheet
           paperName={rejectFor.name}
           blocker={rejectFor.blocker}
+          revoking={rejectFor.revoking}
           onClose={() => setRejectFor(null)}
           onReject={rejectDoc}
         />
@@ -1671,6 +1845,7 @@ const styles = StyleSheet.create({
   },
 
   block: { paddingTop: s(14), paddingHorizontal: s(12) },
+  driverApp: { marginTop: s(14), marginHorizontal: s(12) },
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
     marginBottom: s(8),
@@ -1727,7 +1902,6 @@ const styles = StyleSheet.create({
     paddingRight: s(12),
     paddingBottom: s(9),
   },
-  kycDetailLast: { paddingBottom: s(11) },
   kycVerdict: {
     ...font(8.5, '600', { color: palette.slate500, lineHeight: 1.4 }),
     paddingLeft: s(49),
@@ -1803,16 +1977,27 @@ const styles = StyleSheet.create({
   statusPendingText: { color: '#8a5a00' },
   statusRejected: { backgroundColor: '#fff1f2' },
   statusRejectedText: { color: palette.red },
-  // Under the title column too, so the actions line up with what they judge.
+  /*
+   * Under the title column too, so the actions line up with what they judge.
+   *
+   * It wraps. A pending paper with a scan carries Approve, Reject and Replace,
+   * and the three run past the 225 design px left of the indented column — the
+   * card clips, so Replace was cut off at the right edge. The space between
+   * wrapped lines is each button's own bottom margin, not `rowGap`: a vertical
+   * gap is the one this Fabric build blows up, and the bottom padding gives
+   * back what the last line's margin adds.
+   */
   reviewRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     paddingLeft: s(49),
     paddingRight: s(12),
-    paddingBottom: s(11),
+    paddingBottom: s(5),
   },
   reviewBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    marginBottom: s(6),
     paddingVertical: s(6),
     paddingHorizontal: s(12),
     borderRadius: radius.md,
@@ -1824,10 +2009,13 @@ const styles = StyleSheet.create({
     ...font(10, '800', { color: palette.navy }),
     marginLeft: s(5),
   },
-  // Reject is optional and always second, so it carries the row's gap.
-  reviewReject: { backgroundColor: '#fff1f2', marginLeft: s(8) },
-  // Upload / Replace after the verdict buttons; first in line once approved.
-  fileBtnGap: { marginLeft: s(8) },
+  reviewReject: { backgroundColor: '#fff1f2' },
+  /*
+   * The verdict buttons keep their gap on the right, so whichever button
+   * wraps starts flush with the column instead of indented by a left margin.
+   * Upload / Replace is last in line (first once approved) and needs none.
+   */
+  reviewGap: { marginRight: s(8) },
   reviewRejectText: {
     ...font(10, '800', { color: palette.red }),
     marginLeft: s(5),

@@ -1,6 +1,9 @@
 import { io, type Socket } from 'socket.io-client';
 
+import type { DriverAppStatus } from '@utils/driverStatus';
+
 import { API_ORIGIN } from './api.client';
+import { driverStatusWanted, publishDriverStatus, setFleetJoin } from './driverStatusBus';
 import { session } from './storage';
 
 /**
@@ -90,6 +93,23 @@ export function connectRealtime(): void {
     );
   }
 
+  /*
+   * The office's fleet room carries the driver apps' live status. A room is
+   * forgotten on every reconnect, so it is asked for again each time the
+   * socket comes back while a screen is listening.
+   */
+  socket.on('connect', () => {
+    if (driverStatusWanted()) {
+      socket?.emit('track-fleet');
+    }
+  });
+  socket.on('driver-status', (payload: DriverAppStatus) => publishDriverStatus(payload));
+  setFleetJoin(() => {
+    if (socket?.connected) {
+      socket.emit('track-fleet');
+    }
+  });
+
   socket.on('notification', (payload: LiveNotification) => {
     if (__DEV__) {
       console.log(`[realtime] notification: ${payload.title}`);
@@ -109,6 +129,7 @@ export function connectRealtime(): void {
 }
 
 export function disconnectRealtime(): void {
+  setFleetJoin(null);
   socket?.close();
   socket = null;
 }

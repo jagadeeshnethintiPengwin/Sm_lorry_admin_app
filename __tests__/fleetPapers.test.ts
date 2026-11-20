@@ -235,6 +235,17 @@ describe('the not-approved count — the server dispatch gate', () => {
     ).toEqual({ pending: 1, rejected: 1 });
   });
 
+  // The PAN card is optional: the server never holds a driver back for it.
+  it('leaves a driver’s optional PAN out of the count', () => {
+    expect(
+      unapprovedPapers([
+        { kind: 'DL', reviewStatus: 'APPROVED' },
+        { kind: 'PAN', reviewStatus: 'REJECTED' },
+        { kind: 'PAN_BACK' },
+      ]),
+    ).toBeNull();
+  });
+
   it('is null when all are approved, or when nothing is on file', () => {
     expect(unapprovedPapers([{ kind: 'DL', reviewStatus: 'APPROVED' }])).toBeNull();
     expect(unapprovedPapers([])).toBeNull();

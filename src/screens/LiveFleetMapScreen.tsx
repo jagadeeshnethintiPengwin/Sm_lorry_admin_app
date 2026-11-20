@@ -87,7 +87,9 @@ export const LiveFleetMapScreen: React.FC = () => {
   const units = useUnitsView({ active: isFocused && view === 'units', mapRef, setSnap, navigation });
   const replay = useReplayView(
     { active: isFocused && view === 'replay', mapRef, setSnap, navigation },
-    params?.view === 'replay' ? { plate: params.plate, day: params.day } : undefined,
+    params?.view === 'replay'
+      ? { plate: params.plate, unit: params.unit, day: params.day }
+      : undefined,
   );
   const vm = view === 'trips' ? trips : view === 'units' ? units : replay;
 
@@ -230,6 +232,20 @@ export const LiveFleetMapScreen: React.FC = () => {
     return () => clearTimeout(timer);
   }, [focusStopKey, cardHeight, layout.bottomCover]);
 
+  /* A GPS dot picked: the same, but at the zoom the office chose. */
+  const focusPoint = vm.focusPoint ?? null;
+  const focusPointRef = useRef(focusPoint);
+  focusPointRef.current = focusPoint;
+  const focusPointKey = focusPoint?.key ?? null;
+  useEffect(() => {
+    const target = focusPointRef.current;
+    if (!focusPointKey || !target) {
+      return;
+    }
+    const timer = setTimeout(() => mapRef.current?.focusOn(target.position, false), 120);
+    return () => clearTimeout(timer);
+  }, [focusPointKey, cardHeight, layout.bottomCover]);
+
   /* ---------------------------------------------------------- back */
   /*
    * Android back undoes the screen's own state before it leaves: the legend,
@@ -274,9 +290,11 @@ export const LiveFleetMapScreen: React.FC = () => {
         vehicles={vm.markers}
         lines={vm.lines}
         paths={vm.paths}
-        route={vm.route ?? null}
+        twoTone={vm.twoTone ?? null}
         pins={vm.pins}
-        routeMuted={vm.routeMuted}
+        signals={vm.signals ?? null}
+        pickedSignal={vm.pickedSignal ?? null}
+        onSignalPress={vm.onSignalPress}
         onPinPress={vm.onPinPress}
         highlightedPinId={vm.highlightedPinId ?? null}
         selectedId={vm.selectedId}

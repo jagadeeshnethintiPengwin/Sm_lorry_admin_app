@@ -17,8 +17,9 @@ import {
 } from '@components/index';
 import type { IconName } from '@components/common/Icon';
 import { useApi } from '@hooks/useApi';
-import { useAppSelector } from '@store/index';
-import { authService } from '@services/auth.service';
+import { useAppSelector, useAppDispatch } from '@store/index';
+import { sessionCleared } from '@store/slices/auth.slice';
+import { authService, clearLocalSession } from '@services/auth.service';
 import { staffService, type StaffRow } from '@services/staff.service';
 import type { RootStackParamList } from '@navigation/types';
 import { alpha, palette } from '@theme/colors';
@@ -56,8 +57,9 @@ import { AdminChip, MemberStatusChip, StaffAvatar } from './staff/ui';
 export const StaffScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const dispatch = useAppDispatch();
 
-  const roster = useApi(() => staffService.list(), []);
+  const roster = useApi(() => staffService.list(), [], { cacheKey: 'staff-roster' });
   const { refetch: refetchRoster } = roster;
 
   /*
@@ -69,7 +71,7 @@ export const StaffScreen: React.FC = () => {
    * on a later launch, so on most launches `auth.profile` is null.
    */
   const cached = useAppSelector(state => state.auth.profile);
-  const account = useApi(() => authService.getProfile(), []);
+  const account = useApi(() => authService.getProfile(), [], { cacheKey: 'profile' });
   const { refetch: refetchAccount } = account;
   const myId = account.data?.id ?? cached?.id ?? null;
   /* Only a full-access (`OWNER`) admin is shown the sign-in codes. */
@@ -108,6 +110,21 @@ export const StaffScreen: React.FC = () => {
   );
 
   const closeSheet = useCallback(() => setSelected(null), []);
+
+  /**
+   * You deleted your own account. The server has already revoked every token,
+   * so a `/auth/logout` would only 401 — clear the local session and leave for
+   * the sign-in screen, the same way account deletion does.
+   */
+  const onSelfDeleted = useCallback(async () => {
+    setSelected(null);
+    await clearLocalSession();
+    dispatch(sessionCleared());
+    navigation.reset({
+      index: 0,
+      routes: [{ name: 'Auth', params: { screen: 'Login' } }],
+    });
+  }, [dispatch, navigation]);
   /* Both leave the sheet for a screen, so the sheet goes first. */
   const editMember = useCallback(
     (member: StaffRow) => {
@@ -279,6 +296,7 @@ export const StaffScreen: React.FC = () => {
         onEdit={editMember}
         onOwnPassword={ownPassword}
         onChanged={refetchRoster}
+        onSelfDeleted={onSelfDeleted}
       />
     </Screen>
   );

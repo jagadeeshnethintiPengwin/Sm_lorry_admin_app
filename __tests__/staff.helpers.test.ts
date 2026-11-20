@@ -313,4 +313,12 @@ describe('sortRoster', () => {
     sortRoster(rows);
     expect(rows.map(r => r.id)).toEqual(['b', 'a']);
   });
+
+  it('sorts a row without a name first instead of throwing', () => {
+    const rows = [
+      row({ id: 'b', name: 'Bhanu' }),
+      row({ id: 'n', name: null as unknown as string }),
+    ];
+    expect(sortRoster(rows).map(r => r.id)).toEqual(['n', 'b']);
+  });
 });

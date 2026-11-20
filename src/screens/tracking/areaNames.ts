@@ -19,6 +19,16 @@ const pending = new Map<string, Promise<string | null>>();
 export const areaKey = (lat: number, lng: number): string =>
   `${lat.toFixed(3)},${lng.toFixed(3)}`;
 
+/*
+ * Only a real coordinate is looked up. The picked lorry's `location` comes
+ * straight off the board, and a fix sent with a null lat or lng would throw
+ * on `toFixed` here — inside a hook, which takes the whole map screen down.
+ */
+const hasSpot = (p: { lat: number; lng: number } | null | undefined): p is {
+  lat: number;
+  lng: number;
+} => Boolean(p) && Number.isFinite(p!.lat) && Number.isFinite(p!.lng);
+
 function lookUp(key: string): Promise<string | null> {
   const asked = pending.get(key);
   if (asked) {
@@ -46,7 +56,7 @@ function lookUp(key: string): Promise<string | null> {
 export function useAreaName(
   position: { lat: number; lng: number } | null | undefined,
 ): string | null | undefined {
-  const key = position ? areaKey(position.lat, position.lng) : null;
+  const key = hasSpot(position) ? areaKey(position.lat, position.lng) : null;
   const [, setVersion] = useState(0);
 
   useEffect(() => {
@@ -82,7 +92,7 @@ export function useAreaNames(
   points: ReadonlyArray<{ lat: number; lng: number }>,
   max: number = MAX_AREA_LOOKUPS,
 ): Record<string, string | null> {
-  const keys = [...new Set(points.map(p => areaKey(p.lat, p.lng)))].slice(0, max);
+  const keys = [...new Set(points.filter(hasSpot).map(p => areaKey(p.lat, p.lng)))].slice(0, max);
   const wanted = keys.join('|');
   const [, setVersion] = useState(0);
 

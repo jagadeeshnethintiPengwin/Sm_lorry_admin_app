@@ -38,6 +38,7 @@ import {
   tileRows,
   tripDocIsPdf,
   tripDocIsPhoto,
+  SHIPMENT_DOC_DELETE_ENABLED,
   type KindMeta,
   type PaperTrail,
   type TripDocGroupKey,
@@ -102,6 +103,13 @@ export type TripDocumentsSectionProps = {
   openingId?: string | null;
   /** Opens a paper's file in the phone's own viewer (PDFs, originals). */
   onView: (doc: TripDocumentRow) => void;
+  /**
+   * Downloads one paper as a PDF — the per-document Download the web panel
+   * offers. Left out (booking review) and the button is hidden.
+   */
+  onDownload?: (doc: TripDocumentRow) => void;
+  /** The document whose PDF is being prepared, for its own spinner. */
+  downloadingId?: string | null;
   /** After a change: re-read the trip and its documents, and say what happened. */
   onChanged: (message: string) => void;
   /**
@@ -153,14 +161,18 @@ const DocTile: React.FC<{
   opening: boolean;
   /** Another paper is being opened — taps wait for it. */
   busy: boolean;
+  /** This paper's PDF is being prepared, for its own spinner. */
+  downloading?: boolean;
   onOpen: (doc: TripDocumentRow) => void;
   onEdit: (doc: TripDocumentRow) => void;
   onDelete: (doc: TripDocumentRow) => void;
   /** A delivery photo: Replace on the picture, straight to a new photo. */
   onReplace?: (doc: TripDocumentRow) => void;
+  /** Downloads this paper as a PDF — hidden when the host leaves it out. */
+  onDownload?: (doc: TripDocumentRow) => void;
   /** The host's words for the kinds — the trip's unless it files others. */
   words?: Record<TripDocKind, KindMeta>;
-}> = memo(({ doc, manageable, opening, busy, onOpen, onEdit, onDelete, onReplace, words = TRIP_DOC_META }) => {
+}> = memo(({ doc, manageable, opening, busy, downloading = false, onOpen, onEdit, onDelete, onReplace, onDownload, words = TRIP_DOC_META }) => {
   const fileUrl = typeof doc.fileUrl === 'string' ? doc.fileUrl : '';
   // The link that would not load — a replaced file gets its own try.
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
@@ -184,6 +196,25 @@ const DocTile: React.FC<{
     : 'Open';
 
   const replaceable = canEdit && Boolean(onReplace);
+
+  /** The per-document Download, as the web panel offers — a PDF of this paper. */
+  const downloadBtn = onDownload ? (
+    <Pressable
+      onPress={() => onDownload(doc)}
+      disabled={busy || downloading}
+      hitSlop={4}
+      accessibilityRole="button"
+      accessibilityLabel={`Download ${doc.name} as PDF`}
+      accessibilityState={{ busy: downloading, disabled: busy || downloading }}
+      style={({ pressed }) => [styles.downloadBtn, pressed && styles.pressed]}
+    >
+      {downloading ? (
+        <ActivityIndicator size="small" color={palette.navy} />
+      ) : (
+        <Icon name="download" size={13} color={palette.navy} />
+      )}
+    </Pressable>
+  ) : null;
 
   return (
     <View style={styles.tile}>
@@ -274,40 +305,52 @@ const DocTile: React.FC<{
       <View style={styles.tileFoot}>
         {canEdit ? (
           <>
-            <Pressable
-              onPress={() => onEdit(doc)}
-              hitSlop={4}
-              accessibilityRole="button"
-              accessibilityLabel={`Edit ${doc.name} — replace, rename or change type`}
-              style={({ pressed }) => [
-                styles.editBtn,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Icon name="pencil" size={11} color={palette.navy} />
-              <Text style={styles.editText}>Edit</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => onDelete(doc)}
-              hitSlop={4}
-              accessibilityRole="button"
-              accessibilityLabel={`Delete ${doc.name}`}
-              style={({ pressed }) => [
-                styles.deleteBtn,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Icon name="trash-2" size={13} color={palette.red} />
-            </Pressable>
+            <View style={styles.footLeft}>
+              <Pressable
+                onPress={() => onEdit(doc)}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${doc.name} — replace, rename or change type`}
+                style={({ pressed }) => [
+                  styles.editBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Icon name="pencil" size={11} color={palette.navy} />
+                <Text style={styles.editText}>Edit</Text>
+              </Pressable>
+              {downloadBtn}
+            </View>
+            {/* Delete is a web-panel-only action; the field app stops at
+                add/replace/rename/retype. See SHIPMENT_DOC_DELETE_ENABLED. */}
+            {SHIPMENT_DOC_DELETE_ENABLED ? (
+              <Pressable
+                onPress={() => onDelete(doc)}
+                hitSlop={4}
+                accessibilityRole="button"
+                accessibilityLabel={`Delete ${doc.name}`}
+                style={({ pressed }) => [
+                  styles.deleteBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Icon name="trash-2" size={13} color={palette.red} />
+              </Pressable>
+            ) : (
+              <View />
+            )}
           </>
         ) : (
-          <View style={styles.viewOnly}>
-            <Text style={styles.viewOnlyText} numberOfLines={1}>
-              {doc.origin === 'booking'
-                ? 'FROM BOOKING · VIEW ONLY'
-                : 'VIEW ONLY'}
-            </Text>
-          </View>
+          <>
+            <View style={styles.viewOnly}>
+              <Text style={styles.viewOnlyText} numberOfLines={1}>
+                {doc.origin === 'booking'
+                  ? 'FROM BOOKING · VIEW ONLY'
+                  : 'VIEW ONLY'}
+              </Text>
+            </View>
+            {downloadBtn ?? <View />}
+          </>
         )}
       </View>
     </View>
@@ -359,6 +402,8 @@ const TripDocumentsSectionComponent: React.FC<TripDocumentsSectionProps> = ({
   onRetry,
   openingId = null,
   onView,
+  onDownload,
+  downloadingId = null,
   onChanged,
   flat,
   footer,
@@ -534,10 +579,12 @@ const TripDocumentsSectionComponent: React.FC<TripDocumentsSectionProps> = ({
       manageable={manageable}
       opening={openingId === item.id}
       busy={anyOpening}
+      downloading={downloadingId === item.id}
       onOpen={openDoc}
       onEdit={openEdit}
       onDelete={openDelete}
       onReplace={onReplace}
+      onDownload={onDownload}
       words={words}
     />
   );
@@ -913,6 +960,10 @@ const styles = StyleSheet.create({
     marginBottom: s(8),
     paddingHorizontal: s(8),
   },
+  footLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   editBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -920,6 +971,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(11),
     borderRadius: radius.full,
     backgroundColor: palette.gold,
+  },
+  downloadBtn: {
+    width: s(28),
+    height: s(28),
+    marginLeft: s(6),
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+    backgroundColor: palette.white,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   editText: { ...font(10, '800', { color: palette.navy }), marginLeft: s(4) },
   deleteBtn: {

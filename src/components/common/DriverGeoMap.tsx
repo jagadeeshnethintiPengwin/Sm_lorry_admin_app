@@ -1,10 +1,16 @@
-import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import MapView, {
   type MapType,
   Marker,
-  Polyline,
   PROVIDER_GOOGLE,
   PROVIDER_DEFAULT,
   Region,
@@ -13,6 +19,7 @@ import MapView, {
 import { Icon } from './Icon';
 import {
   EndPin,
+  LineSticker,
   MapTypeToggle,
   LegendTruck,
   StopPin,
@@ -71,6 +78,8 @@ export type DriverGeoMapProps = {
     tone?: FleetTone | null;
     heading?: number | null;
     source?: TrackSource | null;
+    /** A quiet lorry's label — `No signal · last seen 20:09`, under its plate. */
+    note?: string | null;
   } | null;
   /**
    * The consignment's endpoints. When both are given the map draws the journey
@@ -85,9 +94,9 @@ export type DriverGeoMapProps = {
    *  back to a straight line between the two ends when absent. */
   routeCoordinates?: GeoPoint[];
   /**
-   * The trip's planned road cut at its progress — drawn in two colours (dark blue
-   * driven, yellow to go) in place of `routeCoordinates`. Null or absent keeps
-   * the single-colour line.
+   * The trip's planned road cut at its progress — drawn in two colours (blue
+   * completed, slate to complete) in place of `routeCoordinates`. Null or
+   * absent draws the pickup → drop road as still to complete.
    */
   route?: RouteSplit | null;
   /** With `route`: the covered / remaining / total legend over the map. */
@@ -123,6 +132,19 @@ function samePlace(a: GeoPoint, b: GeoPoint): boolean {
   );
 }
 
+/*
+ * A fix the map can draw: both numbers real. A position that came through as
+ * null or NaN would reach the native map as a marker with no coordinate — a
+ * crash on Android — and drag the frame to 0°,0°; it is treated as absent.
+ */
+function drawable(point: GeoPoint | null | undefined): GeoPoint | null {
+  return point &&
+    Number.isFinite(point.latitude) &&
+    Number.isFinite(point.longitude)
+    ? point
+    : null;
+}
+
 function initialsOf(name: string): string {
   return (
     name
@@ -149,10 +171,10 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
   topInset = 0,
   style,
 }) => {
-  const driverPos = driver?.position ?? null;
-  const vehiclePos = vehicle?.position ?? null;
-  const pickupPos = pickup ?? null;
-  const dropPos = drop ?? null;
+  const driverPos = drawable(driver?.position);
+  const vehiclePos = drawable(vehicle?.position);
+  const pickupPos = drawable(pickup);
+  const dropPos = drawable(drop);
   // The journey is drawn only when both ends are known; otherwise the map is
   // just the live driver/vehicle, exactly as before.
   const hasRoute = pickupPos != null && dropPos != null;
@@ -257,6 +279,49 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
     });
   }, [framePoints]);
 
+  /*
+   * The card preview follows its data.
+   *
+   * Its gestures are off (it sits in a scrolling page) and `initialRegion` is
+   * read once, at mount — so a lorry that drove on, or a fix that arrived
+   * after the map did (the driver's and the lorry's come from separate reads),
+   * ended up outside a view nobody could pan back to. The preview re-frames
+   * whenever what it has to show changes; the full-screen map is left alone,
+   * since there the operator owns the camera and has Recentre.
+   */
+  const frameKey = [
+    region.latitude,
+    region.longitude,
+    region.latitudeDelta,
+    region.longitudeDelta,
+  ]
+    .map(value => value.toFixed(4))
+    .join(',');
+  const regionRef = useRef(region);
+  regionRef.current = region;
+  // What the map was opened on — `initialRegion` — so the first ready does not
+  // animate to where it already is.
+  const framedKey = useRef(frameKey);
+  useEffect(() => {
+    if (interactive || !mapReady || framedKey.current === frameKey) {
+      return;
+    }
+    framedKey.current = frameKey;
+    mapRef.current?.animateToRegion(regionRef.current, 300);
+  }, [frameKey, interactive, mapReady]);
+
+  /*
+   * Behind the "not reported" panel the map is unmounted. The next one opens
+   * on its own `initialRegion` and starts un-ready, so its pins wait for it
+   * (`mapReady`) as the first one's did.
+   */
+  const hasMap = framePoints.length > 0;
+  useEffect(() => {
+    if (!hasMap) {
+      setMapReady(false);
+    }
+  }, [hasMap]);
+
   const sizeStyle = height != null ? { height } : styles.fill;
 
   // Nothing to draw — no live fix and no route — so an honest panel. When the
@@ -305,28 +370,12 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
         rotateEnabled={false}
         pitchEnabled={interactive}
       >
-        {/* The planned road in two colours — dark blue where the lorry has been,
-            navy where it still has to go — under everything else. */}
-        {twoTone ? <TwoToneRoute route={twoTone} mapReady={mapReady} /> : null}
+        {/* The planned road in two colours — completed where the lorry has
+            been, to complete where it still has to go — under everything else. */}
+        {twoTone ? <TwoToneRoute route={twoTone} /> : null}
 
-        {/* No stored road: pickup→drop as before — navy casing under a gold
-            line — drawn under everything else so the markers sit on top. */}
-        {path ? (
-          <>
-            <Polyline
-              coordinates={path}
-              strokeColor="rgba(13,38,71,0.35)"
-              strokeWidth={s(6)}
-              lineCap="round"
-            />
-            <Polyline
-              coordinates={path}
-              strokeColor={palette.gold}
-              strokeWidth={s(3)}
-              lineCap="round"
-            />
-          </>
-        ) : null}
+        {/* No stored road: pickup → drop as still to complete, under the markers. */}
+        {path ? <LineSticker coordinates={path} tone="toComplete" /> : null}
 
         {/* Pickup — green pin; drop — red flag. */}
         {pickupPos ? <EndPin coordinate={pickupPos} kind="pickup" mapReady={mapReady} /> : null}
@@ -338,6 +387,10 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
             when the driver logged one), or the minutes when there is no
             place. Drawn under the live truck so that stays on top. */}
         {halts?.map((halt, index) => {
+          // Skipped, not filtered out, so the numbers still match the list.
+          if (!Number.isFinite(halt.lat) || !Number.isFinite(halt.lng)) {
+            return null;
+          }
           const key = `${halt.lat},${halt.lng},${halt.startedAt}`;
           return (
             <StopPin
@@ -365,9 +418,10 @@ const DriverGeoMapComponent: React.FC<DriverGeoMapProps> = ({
             heading={resolveHeading(vehicle.heading)}
             source={vehicle.source}
             plate={vehicle.reg}
+            note={vehicle.note}
             mapReady={mapReady}
             zIndex={20}
-            accessibilityLabel={`Lorry ${vehicle.reg}`}
+            accessibilityLabel={`Lorry ${vehicle.reg}${vehicle.note ? `, ${vehicle.note}` : ''}`}
           />
         ) : null}
 
@@ -474,7 +528,11 @@ const DriverMarker: React.FC<{
           <Text style={styles.avatarText}>{initialsOf(name)}</Text>
         </View>
         <View style={[styles.tag, { backgroundColor: ring }]}>
-          <Text style={[styles.tagText, { color: onTrip ? palette.white : palette.navy }]}>
+          {/* One line: a long name wrapped into a tall tag under the avatar. */}
+          <Text
+            style={[styles.tagText, { color: onTrip ? palette.white : palette.navy }]}
+            numberOfLines={1}
+          >
             {name}
           </Text>
         </View>

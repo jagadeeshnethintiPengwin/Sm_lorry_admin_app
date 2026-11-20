@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 
+import { readCache, writeCache } from '../utils/apiCache';
+import { forceFreshReads } from '../services/apiCacheAdapter';
+
 /**
  * One way for a screen to read from the API.
  *
@@ -14,6 +17,14 @@ import { useFocusEffect } from '@react-navigation/native';
  * `refetch` is exposed for pull-to-refresh, and the data is re-read whenever
  * the screen comes back into focus — a driver added on another screen should
  * be on the roster when you navigate back to it, not after a restart.
+ *
+ * A re-read keeps what is on screen — the rows *and* the reason they could
+ * not be refreshed — until it has an answer of its own. It used to clear the
+ * error the moment it started, so a screen re-reading on a timer (Track Live,
+ * every fifteen seconds) flipped from "offline" to "live" and back for the
+ * length of every request while nothing had changed. A re-read with nothing
+ * on screen yet — Retry after a failed first load — is a load: it shows the
+ * spinner, not the empty state, while it asks.
  */
 export type ApiState<T> = {
   data: T | null;
@@ -21,15 +32,45 @@ export type ApiState<T> = {
   loading: boolean;
   refreshing: boolean;
   error: string | null;
-  refetch: () => void;
+  /**
+   * Reads again, quietly. Resolves once that read has settled — answered or
+   * failed — so a caller can hold its own spinner exactly as long, or act on
+   * what came back. Never rejects: the failure is in `error`.
+   */
+  refetch: () => Promise<void>;
+};
+
+export type UseApiOptions = {
+  /**
+   * Opt in to the persistent cache under this name. The screen then paints its
+   * last answer the instant it opens and refreshes quietly behind it, instead
+   * of a spinner and a round trip every visit. The filters (`deps`) are folded
+   * into the stored key, so each filter combination caches on its own. Leave it
+   * off for reads that must always be live, or that are too sensitive to keep
+   * a copy of on disk.
+   */
+  cacheKey?: string;
 };
 
 export function useApi<T>(
   fetcher: () => Promise<T>,
   deps: readonly unknown[] = [],
+  options: UseApiOptions = {},
 ): ApiState<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [loading, setLoading] = useState(true);
+  /*
+   * The caller's dependencies, compared by value rather than by identity, and
+   * the cache key they fold into. Computed before state so the initial state
+   * can be seeded synchronously from the cache (MMKV reads in the same tick),
+   * which is what lets a cached screen open with its rows already drawn.
+   */
+  const depsKey = JSON.stringify(deps);
+  const cacheKey = options.cacheKey ? `${options.cacheKey}:${depsKey}` : null;
+  const seed = cacheKey ? readCache<T>(cacheKey) : null;
+
+  const [data, setData] = useState<T | null>(seed ? seed.value : null);
+  // A cached screen is not "loading" — it has something to show while it
+  // refreshes; only a screen with nothing cached shows the first-load spinner.
+  const [loading, setLoading] = useState(!seed);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,26 +92,56 @@ export function useApi<T>(
     };
   }, []);
 
+  /*
+   * Whether any read has answered yet. A ref, not `data`: a fetcher may
+   * answer `null` (nothing to read for this record), which is an answer.
+   */
+  const answered = useRef(Boolean(seed));
+
+  // The live cache key, so `run` (memoised once) always writes under the key
+  // for the filters in force when its answer lands.
+  const cacheKeyRef = useRef(cacheKey);
+  cacheKeyRef.current = cacheKey;
+
+  /*
+   * Which read is the latest. A slow answer to an older one — a re-read on
+   * focus overtaken by a filter change — is dropped rather than painted over
+   * the newer one, as `useServerPages` already does.
+   */
+  const generation = useRef(0);
+
   const run = useCallback(async (isRefresh: boolean) => {
-    if (isRefresh) {
+    const mine = ++generation.current;
+    const current = () => alive.current && mine === generation.current;
+    if (isRefresh && answered.current) {
+      // Quiet: rows and any standing error stay until this one answers.
       setRefreshing(true);
     } else {
+      /*
+       * A first read, a new filter, or a retry with nothing on screen yet:
+       * a load. The old error answered a question no longer being asked.
+       */
       setLoading(true);
+      setError(null);
     }
-    setError(null);
     try {
       const result = await fetcherRef.current();
-      if (alive.current) {
+      if (current()) {
+        answered.current = true;
         setData(result);
+        setError(null);
+        if (cacheKeyRef.current) {
+          writeCache(cacheKeyRef.current, result);
+        }
       }
     } catch (caught) {
-      if (alive.current) {
+      if (current()) {
         setError(
           caught instanceof Error ? caught.message : 'Could not load this',
         );
       }
     } finally {
-      if (alive.current) {
+      if (current()) {
         setLoading(false);
         setRefreshing(false);
       }
@@ -78,20 +149,26 @@ export function useApi<T>(
   }, []);
 
   /*
-   * The caller's dependencies, compared by value rather than by identity.
+   * `depsKey` (serialised filters) and `cacheKey` are computed at the top of
+   * the hook. The effect re-runs exactly when a filter's *value* changes.
    *
-   * They arrive as an array this hook cannot name in advance, which a literal
-   * dependency list cannot express — and spreading them defeats the lint rule
-   * that checks the list is honest. Serialising them to one key sidesteps
-   * both: the effect has a real, checkable dependency list, and it re-runs
-   * exactly when a filter's *value* changes rather than on every render that
-   * rebuilds the array.
+   * On each such change it paints the cached rows for the new filter at once,
+   * if any, and refreshes quietly behind them; with nothing cached it is a
+   * plain load with the spinner.
    */
-  const depsKey = JSON.stringify(deps);
-
   useEffect(() => {
-    run(false);
-  }, [depsKey, run]);
+    const hit = cacheKey ? readCache<T>(cacheKey) : null;
+    if (hit) {
+      setData(hit.value);
+      setError(null);
+      answered.current = true;
+      setLoading(false);
+      run(true);
+    } else {
+      answered.current = false;
+      run(false);
+    }
+  }, [depsKey, cacheKey, run]);
 
   // Coming back to a list re-reads it, but quietly — the rows already on
   // screen stay put rather than flashing a spinner over themselves.
@@ -106,8 +183,13 @@ export function useApi<T>(
     }, [run]),
   );
 
+  // An explicit refresh (pull-to-refresh, a Retry) is a real round trip: it
+  // bypasses the read cache's freshness window so the user who asked for fresh
+  // data gets it. The quiet re-read on focus does not — that is the repeat call
+  // the cache exists to avoid.
   const refetch = useCallback(() => {
-    run(true);
+    forceFreshReads();
+    return run(true);
   }, [run]);
 
   return { data, loading, refreshing, error, refetch };

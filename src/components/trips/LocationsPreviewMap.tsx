@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PixelRatio, Platform, StyleSheet, Text, View } from 'react-native';
-import MapView, { PROVIDER_DEFAULT, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
+import MapView, { Polyline, PROVIDER_DEFAULT, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
 
 import { EndPin, PathLines } from '@components/map';
 import { directionsService } from '@services/directions.service';
@@ -8,6 +8,7 @@ import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
+import { PATH_BLUE } from '@utils/mapGraphics';
 import type { LatLng } from '@utils/polyline';
 
 /**
@@ -36,8 +37,16 @@ const FIT_MARGIN = 28;
 const toNative = (points: number) =>
   Platform.OS === 'android' ? PixelRatio.getPixelSizeForLayoutSize(points) : points;
 
-/** The straight line's one stretch is a hole — drawn dotted. */
-const STRAIGHT_BREAKS = [1];
+/*
+ * The straight stand-in, dotted — a booking preview, not a GPS line, so it
+ * keeps saying "as the crow flies". Google draws a round-capped dash as a dot
+ * the line's width, so the gap is the visible gap; Apple caps a near-zero dash
+ * round into a dot centred on it, so its gap must clear the dot too.
+ */
+const DOT_WIDTH = 4.5;
+const DOT_GAP = 6;
+const DOT_PATTERN =
+  Platform.OS === 'android' ? [1, toNative(DOT_GAP)] : [0.01, DOT_GAP + DOT_WIDTH];
 
 const LocationsPreviewMapComponent: React.FC<Props> = ({ pickup, drop, height = 170 }) => {
   const mapRef = useRef<MapView | null>(null);
@@ -125,7 +134,14 @@ const LocationsPreviewMapComponent: React.FC<Props> = ({ pickup, drop, height = 
         {roadPath ? (
           <PathLines points={roadPath} />
         ) : (
-          <PathLines points={straight} breaks={STRAIGHT_BREAKS} />
+          <Polyline
+            coordinates={straight}
+            strokeColor={PATH_BLUE}
+            strokeWidth={DOT_WIDTH}
+            lineCap="round"
+            lineJoin="round"
+            lineDashPattern={DOT_PATTERN}
+          />
         )}
         <EndPin coordinate={straight[0]} kind="pickup" mapReady={mapReady} />
         <EndPin coordinate={straight[1]} kind="drop" mapReady={mapReady} />

@@ -381,7 +381,8 @@ export function sortRoster<T extends Pick<StaffRow, 'id' | 'name' | 'active'>>(
     if (a.active !== b.active) {
       return a.active ? -1 : 1;
     }
-    return a.name.localeCompare(b.name);
+    // `String(…)`: one row without a name threw here and blanked the roster.
+    return String(a.name ?? '').localeCompare(String(b.name ?? ''));
   });
 }
 

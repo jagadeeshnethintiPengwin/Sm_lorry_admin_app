@@ -2,12 +2,14 @@
  * Live map parity with the web panel — the two live views as the map sees
  * them: picking a lorry narrows the map to it ("Showing X only · Show all
  * lorries"); a picked trip shows its route history by default (the driven
- * line with grey holes and arrows, the planned road faded, numbered stops,
- * the history in the sheet, the history legend); a stop tapped opens its
- * card — with the driver's reason — in place of the lorry's and is flown to;
- * closing the history brings back the live picture with the trip's halts
- * pinned, in a strip, and a "Show route history" button; a GPS unit does the
- * same for its day.
+ * line as one unbroken "Completed" line — no holes, dashes or arrows —
+ * numbered stops, the history in the sheet, the history legend); a stop
+ * tapped opens its card — with the driver's reason — in place of the lorry's
+ * and is flown to; closing the history brings back the live picture with the
+ * trip's halts pinned, in a strip, and a "Show route history" button; a GPS
+ * unit does the same for its day. The line is only ever two colours: the
+ * view model's `twoTone` — completed and to complete — for a running trip, a
+ * finished one, a unit on a trip and a unit with none.
  */
 const mockLive = jest.fn();
 const mockTracking = jest.fn();
@@ -43,6 +45,10 @@ jest.mock('../src/screens/tracking/trackingApi', () => ({
   },
 }));
 jest.mock('@hooks/useFocusedInterval', () => ({ useFocusedInterval: () => undefined }));
+// The picked lorry's card reads its GPS signals; left pending, the line stays hidden.
+jest.mock('@services/signals.service', () => ({
+  signalsService: { driver: () => new Promise(() => {}), trip: () => new Promise(() => {}) },
+}));
 jest.mock('@react-native-community/datetimepicker', () => () => null);
 jest.mock('react-native-responsive-screen', () => ({
   widthPercentageToDP: (value: string) => parseFloat(value),
@@ -86,7 +92,8 @@ import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 import { useTripsView } from '../src/screens/tracking/TripsView';
 import { useUnitsView } from '../src/screens/tracking/UnitsView';
 import type { TrackingViewModel } from '../src/screens/tracking/viewModel';
-import { GAP_GREY, PATH_BLUE } from '../src/utils/mapGraphics';
+import { setShowGpsPoints } from '../src/hooks/useShowGpsPoints';
+import { decodePolyline } from '../src/utils/polyline';
 
 /* ---------------------------------------------------------------- data */
 
@@ -173,6 +180,10 @@ const HISTORY = {
   ],
   breaks: [3],
 };
+/* The history's path as the map draws it: every point, one unbroken line. */
+const HISTORY_LINE = HISTORY.path.map(p => ({ latitude: p.lat, longitude: p.lng }));
+const LINE_KEYS = ['Completed', 'To complete'];
+const GONE_KEYS = ['Driven', 'No GPS · road estimated', 'No GPS signal', 'Planned road', 'GPS point', 'No signal > 5 min'];
 
 /* ---------------------------------------------------------------- harness */
 
@@ -287,20 +298,17 @@ describe('Trips on the road — one lorry alone', () => {
 });
 
 describe('Trips on the road — a picked trip’s route history', () => {
-  it('draws the history by default: grey holes, arrows, the road faded, numbered stops', async () => {
+  it('draws the history by default: one unbroken completed line, numbered stops', async () => {
     const root = await render(<TripsProbe />);
     await act(async () => vm.onSelectMarker('t1'));
     await flush();
 
     expect(mockHistoryTrip).toHaveBeenCalledWith('t1');
-    expect(vm.paths).toHaveLength(1);
-    expect(vm.paths?.[0]).toMatchObject({
-      color: PATH_BLUE,
-      gapColor: GAP_GREY,
-      arrows: true,
-      breaks: [3],
-    });
-    expect(vm.routeMuted).toBe(true);
+    // The guessed point and the hole are just part of the line — no runs, no dots.
+    expect(vm.twoTone?.completed).toEqual(HISTORY_LINE);
+    // No planned road stored for this trip: nothing to complete.
+    expect(vm.twoTone?.toComplete).toEqual([]);
+    expect(vm.paths ?? []).toEqual([]);
     const stops = vm.pins.filter(p => p.kind === 'stop' || p.kind === 'stopLive');
     expect(stops.map(p => p.number)).toEqual([1, 2]);
     expect(vm.onPinPress).toBeDefined();
@@ -309,12 +317,7 @@ describe('Trips on the road — a picked trip’s route history', () => {
     // The sheet holds the history, the legend keys what is drawn.
     expect(saysPart(root, 'Route history · #SMT-101')).toBe(true);
     expect(saysPart(root, '41.55 km')).toBe(true);
-    expect(vm.legend?.map(e => e.label)).toEqual([
-      'Driven',
-      'No GPS · road estimated',
-      'No GPS signal',
-      'Stop',
-    ]);
+    expect(vm.legend?.map(e => e.label)).toEqual(['Completed', 'Stop']);
   });
 
   it('opens a tapped stop’s card in place of the lorry’s, with the driver’s reason, and flies to it', async () => {
@@ -353,8 +356,8 @@ describe('Trips on the road — a picked trip’s route history', () => {
     await press(root, 'Close route history');
     await flush();
 
-    expect(vm.paths).toEqual([]);
-    expect(vm.routeMuted).toBe(false);
+    // No planned road stored, no history drawn: no line at all.
+    expect(vm.twoTone).toEqual({ completed: [], toComplete: [] });
     // Numbered oldest first — the driver's lunch is halt 1.
     const halts = vm.pins.filter(p => p.kind === 'stop' || p.kind === 'stopLive');
     expect(halts.map(p => [p.number, p.kind])).toEqual([
@@ -375,7 +378,7 @@ describe('Trips on the road — a picked trip’s route history', () => {
 
     await press(root, 'Show route history');
     await flush();
-    expect(vm.paths).toHaveLength(1);
+    expect(vm.twoTone?.completed).toEqual(HISTORY_LINE);
   });
 });
 
@@ -404,6 +407,71 @@ const DEVICE = (registration: string, lat: number) => ({
   vehicleStatus: null,
   matched: true,
   trip: null,
+});
+
+describe('Trips on the road — GPS points', () => {
+  const SIGNALS = {
+    points: [
+      { lat: 17.62, lng: 83.12, at: ist('09:00'), accuracyM: 10, source: 'app' },
+      { lat: 17.64, lng: 83.14, at: ist('10:30'), accuracyM: 10, source: 'native', replay: true },
+    ],
+    gaps: [{ from: ist('09:00'), to: ist('10:30'), minutes: 90 }],
+  };
+  const pointCard = (root: ReactTestInstance) =>
+    root.findAll(n => typeof n.type === 'string' && n.props.testID === 'signal-point-card');
+
+  beforeEach(() => {
+    mockHistoryTrip.mockResolvedValue({ ...HISTORY, signals: SIGNALS });
+  });
+
+  it('carries the GPS signal line on the picked lorry’s card — the trip’s, with no driver known', async () => {
+    const root = await render(<TripsProbe />);
+    await act(async () => vm.onSelectMarker('t1'));
+    await flush();
+    const line = root.findAll(n => n.props.tripId === 't1' && 'driverId' in n.props);
+    expect(line.length).toBeGreaterThan(0);
+    expect(line[0].props.driverId).toBeNull();
+  });
+
+  it('keeps the dots off by default; switched on, they dot the line (never a legend key) and a tapped dot opens its card', async () => {
+    const root = await render(<TripsProbe />);
+    await act(async () => vm.onSelectMarker('t1'));
+    await flush();
+    // Off by default: nothing but the two-tone line.
+    expect(vm.signals).toBeNull();
+    expect(vm.onSignalPress).toBeUndefined();
+    expect(saysPart(root, 'Show GPS points')).toBe(true);
+
+    await press(root, 'Show GPS points');
+    expect(vm.signals?.points).toHaveLength(2);
+    expect(vm.onSignalPress).toBeDefined();
+    // The diagnostic is never keyed on the map, nor its gaps.
+    expect(vm.legend?.map(e => e.label)).toEqual(['Completed', 'Stop']);
+
+    setSnap.mockClear();
+    const dot = vm.signals!.points[1];
+    await act(async () => vm.onSignalPress!(dot));
+    expect(pointCard(root)).toHaveLength(1);
+    expect(saysPart(root, 'Driver phone · background service')).toBe(true);
+    expect(vm.pickedSignal).toBe(dot);
+    expect(vm.focusPoint?.position).toEqual({ latitude: 17.64, longitude: 83.14 });
+    expect(setSnap).toHaveBeenCalledWith('peek');
+
+    // A stop closes it; a tap on nothing closes it too.
+    await act(async () => vm.onPinPress!(vm.pins.find(p => p.number === 1 && p.kind === 'stop')!));
+    expect(pointCard(root)).toHaveLength(0);
+    expect(card(root)).toHaveLength(1);
+    await act(async () => vm.onSignalPress!(dot));
+    expect(card(root)).toHaveLength(0);
+    await act(async () => vm.onSignalPress!(null));
+    expect(pointCard(root)).toHaveLength(0);
+    expect(vm.focusPoint).toBeNull();
+
+    // Switched off again: no dots, nothing to tap.
+    await press(root, 'Show GPS points');
+    expect(vm.signals).toBeNull();
+    expect(vm.onSignalPress).toBeUndefined();
+  });
 });
 
 describe('GPS units — a picked unit’s day', () => {
@@ -435,10 +503,12 @@ describe('GPS units — a picked unit’s day', () => {
     await act(async () => vm.onSelectMarker('AP31TE6165'));
     await flush();
 
-    expect(vm.markers.map(m => m.id)).toEqual(['AP31TE6165']);
+    expect(vm.markers.map(m => m.id)).toEqual(['tracker:AP31TE6165']);
     expect(saysPart(root, 'Showing AP31TE6165 only')).toBe(true);
     expect(mockHistoryUnit).toHaveBeenCalledWith('AP31TE6165', expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
-    expect(vm.paths?.[0]).toMatchObject({ gapColor: GAP_GREY, arrows: true, breaks: [3] });
+    // A unit with no trip: only the completed colour, for its day.
+    expect(vm.twoTone).toEqual({ completed: HISTORY_LINE, toComplete: [] });
+    expect(vm.legend?.map(e => e.label)).toEqual(['Completed', 'Stop']);
     expect(vm.pins.filter(p => p.kind === 'stop').map(p => p.number)).toEqual([1, 2]);
     expect(saysPart(root, 'Route history · AP31TE6165')).toBe(true);
 
@@ -453,15 +523,127 @@ describe('GPS units — a picked unit’s day', () => {
     );
   });
 
-  it('closed, goes back to the day’s raw trail — still with grey holes and arrows', async () => {
+  it('closed, goes back to the day’s trail — the completed line, its start pinned', async () => {
     const root = await render(<UnitsProbe />);
     await act(async () => vm.onSelectMarker('AP31TE6165'));
     await flush();
     await press(root, 'Hide history');
     await flush();
-    expect(vm.paths?.[0].id).toMatch(/^trail:/);
-    expect(vm.paths?.[0]).toMatchObject({ gapColor: GAP_GREY, arrows: true });
+    expect(vm.twoTone).toEqual({
+      completed: [
+        { latitude: 17.6, longitude: 83.1 },
+        { latitude: 17.7, longitude: 83.2 },
+      ],
+      toComplete: [],
+    });
+    expect(vm.pins.some(p => p.kind === 'trailStart')).toBe(true);
     expect(vm.onPinPress).toBeUndefined();
     expect(vm.legend).toBeUndefined();
+  });
+});
+
+/* ------------------------------------------------------- the two-tone line */
+
+/*
+ * Google's reference polyline: (38.5, -120.2) → (40.7, -120.95) →
+ * (43.252, -126.453). The lorry is halfway along the first segment.
+ */
+const ROAD = { version: 'v1', polyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@', lengthKm: 800 };
+// Decoded as the app decodes it, so the figures match to the last bit.
+const ROAD_POINTS = decodePolyline(ROAD.polyline);
+const AT = { latitude: 39.6, longitude: -120.575 };
+const PROGRESS = { version: 'v1', index: 0, lat: AT.latitude, lng: AT.longitude, alongKm: 125, lengthKm: 800 };
+const RUNNING_ROW = { ...LIVE[0], tripId: 'r1', reference: 'SMT-201' };
+
+describe('The two-tone line — completed and to complete', () => {
+  beforeEach(() => {
+    mockLive.mockResolvedValue([RUNNING_ROW]);
+    mockRoute.mockResolvedValue(ROAD);
+    mockTracking.mockResolvedValue({ halts: [], routeProgress: PROGRESS });
+    mockHistoryTrip.mockResolvedValue({ ...HISTORY, tripId: 'r1', reference: 'SMT-201' });
+  });
+  afterEach(() => setShowGpsPoints(false));
+
+  it('a running trip: its route history is completed, the planned road from the lorry to the drop is to complete', async () => {
+    const root = await render(<TripsProbe />);
+    await act(async () => vm.onSelectMarker('r1'));
+    await flush();
+
+    expect(vm.twoTone?.completed).toEqual(HISTORY_LINE);
+    expect(vm.twoTone?.toComplete).toEqual([AT, ROAD_POINTS[1], ROAD_POINTS[2]]);
+    expect(vm.legend?.map(e => e.label)).toEqual(['Completed', 'To complete', 'Stop']);
+
+    // History closed: the planned road itself, cut where the lorry is.
+    await press(root, 'Close route history');
+    await flush();
+    expect(vm.twoTone).toEqual({
+      completed: [ROAD_POINTS[0], AT],
+      toComplete: [AT, ROAD_POINTS[1], ROAD_POINTS[2]],
+    });
+    const keys = vm.legend?.map(e => e.label) ?? [];
+    expect(keys.filter(k => LINE_KEYS.includes(k))).toEqual(LINE_KEYS);
+    GONE_KEYS.forEach(gone => expect(keys).not.toContain(gone));
+    // Nothing else is drawn on the line: no leg, no replay trails, no dots.
+    expect(vm.lines).toEqual([]);
+    expect(vm.paths ?? []).toEqual([]);
+    expect(vm.signals ?? null).toBeNull();
+  });
+
+  it('a finished trip: entirely completed, nothing to complete', async () => {
+    mockHistoryTrip.mockResolvedValue({ ...HISTORY, tripId: 'r1', reference: 'SMT-201', live: false });
+    await render(<TripsProbe />);
+    await act(async () => vm.onSelectMarker('r1'));
+    await flush();
+
+    expect(vm.twoTone).toEqual({ completed: HISTORY_LINE, toComplete: [] });
+    expect(vm.legend?.map(e => e.label)).toEqual(['Completed', 'Stop']);
+  });
+
+  it('a GPS unit on a trip: its day is completed, its trip’s road on to the drop to complete', async () => {
+    mockTrackers.mockResolvedValue({
+      configured: true,
+      history: true,
+      summary: { total: 1, moving: 1, idling: 0, parked: 0, notReporting: 0 },
+      devices: [
+        { ...DEVICE('AP31TE6165', 17.7), trip: { id: 'r1', reference: 'SMT-201', status: 'IN_TRANSIT' } },
+      ],
+      unmatched: [],
+      untracked: [{ id: 'v9', registration: 'TS07AB1234', status: 'ACTIVE' }],
+    });
+    mockTrail.mockResolvedValue({
+      registration: 'AP31TE6165',
+      points: [
+        { lat: 17.6, lng: 83.1, at: ist('09:00'), speedKmph: 30, motion: 'moving' },
+        { lat: 17.7, lng: 83.2, at: ist('09:30'), speedKmph: 30, motion: 'moving' },
+      ],
+      stops: [],
+      distanceKm: 12,
+      movingMinutes: 30,
+      maxSpeedKmph: 50,
+    });
+    mockHistoryUnit.mockResolvedValue({ ...HISTORY, tripId: null, day: '2026-10-04' });
+    const root = await render(<UnitsProbe />);
+    // Fleet vehicles without a box: phones are GPS units now, so the heading names the box.
+    expect(saysPart(root, 'NO WHEELSEYE UNIT (1)')).toBe(true);
+    expect(saysPart(root, 'NO GPS UNIT')).toBe(false);
+
+    await act(async () => vm.onSelectMarker('AP31TE6165'));
+    await flush();
+    expect(vm.twoTone).toEqual({
+      completed: HISTORY_LINE,
+      toComplete: [AT, ROAD_POINTS[1], ROAD_POINTS[2]],
+    });
+    expect(vm.legend?.map(e => e.label)).toEqual(['Completed', 'To complete', 'Stop']);
+
+    // History closed: the trip's road in its two colours — the day's trail is
+    // not drawn over it, so neither are its ends.
+    await press(root, 'Hide history');
+    await flush();
+    expect(vm.twoTone).toEqual({
+      completed: [ROAD_POINTS[0], AT],
+      toComplete: [AT, ROAD_POINTS[1], ROAD_POINTS[2]],
+    });
+    expect(vm.pins.some(p => p.kind === 'trailStart' || p.kind === 'trailEnd')).toBe(false);
+    expect(vm.pins.map(p => p.kind)).toEqual(expect.arrayContaining(['pickup', 'drop']));
   });
 });

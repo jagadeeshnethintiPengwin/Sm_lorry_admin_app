@@ -21,8 +21,12 @@ import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
-import { useTripRoute } from '@hooks/useTripRoute';
+import { useShowGpsPoints } from '@hooks/useShowGpsPoints';
+import { useRouteSplit } from '@hooks/useTripRoute';
+import type { MapSignalPoint } from '@utils/gpsSignals';
 import { lastBearing, truckColour } from '@utils/mapGraphics';
+import { twoToneLine } from '@utils/routeSplit';
+import { sameDot } from '@utils/signalMap';
 import {
   ROUTE_HISTORY_REFRESH_MS,
   emptyHistoryText,
@@ -33,6 +37,7 @@ import {
 
 import { RouteHistoryMap, type HistoryTruck, type RouteHistoryMapHandle } from './routeHistory/RouteHistoryMap';
 import { RouteHistoryPanel } from './routeHistory/RouteHistoryPanel';
+import { SignalPointCard } from './routeHistory/SignalPointCard';
 import { StopDetailCard } from './routeHistory/StopDetailCard';
 import { subjectKey, useRouteHistory, type RouteHistorySubject } from './routeHistory/useRouteHistory';
 import { dayLabel, istToday, shiftDay } from './tracking/helpers';
@@ -40,19 +45,28 @@ import { useTripTracking } from './tracking/hooks';
 import { RoundButton } from './tracking/ui';
 
 /**
- * Route History — WheelsEye-style, for a trip or for one GPS unit's day.
+ * Route History — WheelsEye-style, for a trip, one GPS unit's day or one
+ * driver's day.
  *
- *   the map on top: the road driven (blue on a white edge, dashed where the
- *   road was guessed across a GPS silence, dotted across a hole), a numbered
- *   pin at every stop, the truck at the latest point while live · tap a stop
+ *   the map on top: the road driven as one unbroken "Completed" blue line on
+ *   a white casing (guessed road and GPS silences included — nothing else on
+ *   the line), a numbered pin at every stop, the truck at the latest point
+ *   while live · tap a stop
  *   (pin or row) and the map flies to it with its card over the map — how
  *   long it stood, where, arrived / left, Open in Maps, ‹ Prev · Next › ·
  *   below: the totals, Play route, and the Timeline | Stops lists
  *
- * A GPS unit's history has a day picker (today by default, never a future
- * day). A live history is re-read once a minute, keeping the picked stop and
- * the scroll. A trip's history also draws its planned road faded underneath,
- * and carries the driver's reason on any stop that overlaps a halt they
+ * "Show GPS points" — an optional diagnostic, off by default, remembered per
+ * signed-in user — draws every fix behind the line as a small dot — navy
+ * from the driver's phone, teal from the GPS unit; a dot tapped opens its
+ * card in the stop card's place. Gaps are never drawn on the map (the GPS
+ * signals panel lists them). A server that sends no `signals` draws no dots
+ * and shows no switch.
+ *
+ * A GPS unit's or a driver's history has a day picker (today by default,
+ * never a future day). A live history is re-read once a minute, keeping the picked stop and
+ * the scroll. A running trip's history also draws its planned road from the
+ * lorry on to the drop in the "To complete" slate, and carries the driver's reason on any stop that overlaps a halt they
  * logged ("Lunch", "Tyre puncture"). An older server without route history answers 404, which reads
  * as "coming soon" — not as an error. The web panel's `RouteHistoryPanel`.
  */
@@ -61,6 +75,8 @@ type Rt = RouteProp<RootStackParamList, 'RouteHistory'>;
 
 /** Where the card sits until it has been measured — about its height. */
 const CARD_ROOM_GUESS = s(196);
+/** The GPS point's card, until measured. */
+const POINT_CARD_GUESS = s(140);
 const MAP_EDGE = s(10);
 const EMPTY_STOPS: RouteHistoryStop[] = [];
 
@@ -71,6 +87,8 @@ export const RouteHistoryScreen: React.FC = () => {
 
   const tripId = 'tripId' in params ? params.tripId : null;
   const registration = 'registration' in params ? params.registration : null;
+  const driverId = 'driverId' in params ? params.driverId : null;
+  const driverName = 'name' in params ? params.name : undefined;
   const today = useMemo(() => istToday(), []);
   const [day, setDay] = useState(() => {
     const asked = 'day' in params ? params.day : undefined;
@@ -83,8 +101,10 @@ export const RouteHistoryScreen: React.FC = () => {
     () =>
       tripId !== null
         ? { kind: 'trip', tripId }
-        : { kind: 'unit', registration: registration ?? '', day },
-    [tripId, registration, day],
+        : driverId !== null
+          ? { kind: 'driver', driverId, day }
+          : { kind: 'unit', registration: registration ?? '', day },
+    [tripId, driverId, registration, day],
   );
   const key = subjectKey(subject);
   const { history, loading, error, missing, refreshing, refresh, retry } = useRouteHistory(subject);
@@ -93,6 +113,8 @@ export const RouteHistoryScreen: React.FC = () => {
   const stops = history?.stops ?? EMPTY_STOPS;
   /** Every pick is a new object — picking the same stop again flies back to it. */
   const [pick, setPick] = useState<{ key: string; number: number } | null>(null);
+  /** The tapped GPS point whose card is open instead — remembered with its subject. */
+  const [pointPick, setPointPick] = useState<{ key: string; point: MapSignalPoint } | null>(null);
   const picked = pick && pick.key === key ? pick.number : null;
   const { stop: pickedStop, prev, next } = stopNeighbours(stops, picked);
 
@@ -134,6 +156,8 @@ export const RouteHistoryScreen: React.FC = () => {
   const pickStop = useCallback(
     (stop: RouteHistoryStop, fromMap = false) => {
       setPick({ key, number: stop.number });
+      // One card at a time: a stop closes a GPS point's.
+      setPointPick(null);
       if (fromMap) {
         scrollToStop(stop.number);
       }
@@ -158,15 +182,79 @@ export const RouteHistoryScreen: React.FC = () => {
   );
 
   /*
-   * A trip's planned road (faded under the line) and its halts — whose
-   * reasons the stops carry. Read once (the road) and once a minute (the
-   * halts), only for a trip.
+   * A trip's planned road cut at its progress, and its halts — whose reasons
+   * the stops carry. Read once (the road) and once a minute (the progress and
+   * the halts), only for a trip. While the trip runs, the road from the lorry
+   * on to the drop is the "To complete" line beside the driven one.
    */
-  const plannedRoad = useTripRoute(tripId)?.points ?? null;
-  const { halts } = useTripTracking(tripId, ROUTE_HISTORY_REFRESH_MS);
+  const { progress: tripProgress, distance: tripDistance, halts } = useTripTracking(
+    tripId,
+    ROUTE_HISTORY_REFRESH_MS,
+  );
+  const { split: tripSplit } = useRouteSplit(tripId, tripProgress);
+  const historyPath = history?.path ?? null;
+  const tripRunning = Boolean(history?.live) && tripDistance?.stage !== 'delivered';
+  const toComplete = useMemo(
+    () =>
+      twoToneLine({ driven: historyPath, route: tripSplit ?? null, running: tripRunning })
+        .toComplete,
+    [historyPath, tripSplit, tripRunning],
+  );
   const noteFor = useCallback(
     (stop: RouteHistoryStop) => haltNoteFor(stop, halts, Date.now()),
     [halts],
+  );
+
+  /* ------------------------------------------------------------ GPS points */
+  const [showPoints, setShowPoints] = useShowGpsPoints();
+  const allSignals = history?.signals ?? null;
+  const drawnSignals = showPoints ? allSignals : null;
+  const pickedPoint =
+    pointPick &&
+    pointPick.key === key &&
+    drawnSignals?.points.some(p => sameDot(p, pointPick.point))
+      ? pointPick.point
+      : null;
+  /* The point's card must not hide the dot: the map pans (never zooms) when it would. */
+  const pointRoom = useRef(POINT_CARD_GUESS);
+  const pointRef = useRef<MapSignalPoint | null>(null);
+  const revealPoint = useCallback(() => {
+    const point = pointRef.current;
+    if (point) {
+      mapRef.current?.reveal(
+        { latitude: point.lat, longitude: point.lng },
+        pointRoom.current + MAP_EDGE,
+      );
+    }
+  }, []);
+  const pickPoint = useCallback(
+    (point: MapSignalPoint | null) => {
+      pointRef.current = point;
+      if (point) {
+        // One card at a time: a GPS point closes a stop's.
+        setPick(null);
+        setPointPick({ key, point });
+        revealPoint();
+      } else {
+        setPointPick(null);
+      }
+    },
+    [key, revealPoint],
+  );
+  const closePoint = useCallback(() => {
+    pointRef.current = null;
+    setPointPick(null);
+  }, []);
+  const onPointCardLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const height = Math.round(event.nativeEvent.layout.height);
+      const off = Math.abs(height - pointRoom.current) > s(12);
+      pointRoom.current = height;
+      if (off) {
+        revealPoint();
+      }
+    },
+    [revealPoint],
   );
 
   /* ------------------------------------------------------------ the map */
@@ -192,6 +280,10 @@ export const RouteHistoryScreen: React.FC = () => {
   /* ------------------------------------------------------------ play */
   const plate = history?.registration ?? registration;
   const onPlay = useMemo(() => {
+    if (driverId !== null) {
+      // A driver's day is their phone's road, not one lorry's replay.
+      return null;
+    }
     if (tripId !== null) {
       return () =>
         navigation.navigate('TripReplay', {
@@ -205,7 +297,7 @@ export const RouteHistoryScreen: React.FC = () => {
     // The fleet replay on this lorry alone, for this day — pushed, so a replay
     // already open behind this screen keeps its own window.
     return () => navigation.push('LiveFleetMap', { view: 'replay', plate, day });
-  }, [tripId, plate, day, history?.reference, navigation, params]);
+  }, [driverId, tripId, plate, day, history?.reference, navigation, params]);
 
   /* ------------------------------------------------------------ words */
   const reference = history?.reference ?? ('reference' in params ? params.reference : undefined);
@@ -213,7 +305,9 @@ export const RouteHistoryScreen: React.FC = () => {
     tripId !== null
       ? [reference ? `#${reference}` : null, history?.registration].filter(Boolean).join(' · ') ||
         'Trip'
-      : `${plate ?? ''} · ${dayLabel(day, today)}`;
+      : driverId !== null
+        ? `${driverName ?? 'Driver'} · ${dayLabel(day, today)}`
+        : `${plate ?? ''} · ${dayLabel(day, today)}`;
 
   let state: { icon: IconName; title: string; text: string; action?: { label: string; icon: IconName; onPress: () => void } } | null = null;
   if (!history && missing) {
@@ -234,7 +328,7 @@ export const RouteHistoryScreen: React.FC = () => {
     state = {
       icon: 'route',
       title: 'Nothing to show yet',
-      text: emptyHistoryText(tripId !== null ? 'trip' : 'unit'),
+      text: emptyHistoryText(tripId !== null ? 'trip' : driverId !== null ? 'driver' : 'unit'),
     };
   }
 
@@ -273,15 +367,17 @@ export const RouteHistoryScreen: React.FC = () => {
           <RouteHistoryMap
             ref={mapRef}
             path={history.path}
-            breaks={history.breaks}
             stops={stops}
             picked={picked}
             truck={truck}
             mapType={mapType}
             fitKey={key}
             onStopPress={pickFromMap}
-            road={plannedRoad}
+            toComplete={toComplete}
             noteFor={noteFor}
+            signals={drawnSignals}
+            pickedSignal={pickedPoint}
+            onSignalPress={pickPoint}
           />
           {pickedStop ? (
             <View style={styles.cardWrap} onLayout={onCardLayout} pointerEvents="box-none">
@@ -293,6 +389,10 @@ export const RouteHistoryScreen: React.FC = () => {
                 onNext={next ? () => pickStop(next, true) : null}
                 onClose={closeCard}
               />
+            </View>
+          ) : pickedPoint ? (
+            <View style={styles.cardWrap} onLayout={onPointCardLayout} pointerEvents="box-none">
+              <SignalPointCard point={pickedPoint} onClose={closePoint} />
             </View>
           ) : null}
           <View style={styles.mapTools} pointerEvents="box-none">
@@ -354,7 +454,10 @@ export const RouteHistoryScreen: React.FC = () => {
               onPickStop={pickFromList}
               onPlay={onPlay}
               noteFor={noteFor}
-              hasRoad={Boolean(plannedRoad && plannedRoad.length > 1)}
+              hasRoad={toComplete.length > 1}
+              signals={allSignals}
+              showPoints={showPoints}
+              onShowPoints={setShowPoints}
               onListLayout={y => (listY.current = y)}
               onRowLayout={(number, y) => rowY.current.set(number, y)}
             />

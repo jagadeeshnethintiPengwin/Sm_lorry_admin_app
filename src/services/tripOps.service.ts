@@ -3,6 +3,7 @@ import type { AdminTrip, PageMeta } from './fleet.service';
 import { readDayTrail, type DayTrail } from '@utils/dayTrail';
 import { listQuery, type Page } from '@utils/listPaging';
 import { companyNameFrom } from '@utils/officeForms';
+import { readSuggestions, type TripSort, type TripSuggestions } from '@utils/tripSuggest';
 
 /**
  * The office's hand on a running trip, beyond changing its status — the
@@ -28,6 +29,9 @@ export type OfficeDocumentRequest = {
   createdAt: string | null;
 };
 
+/** The longest `q` `GET /trips/suggest` accepts (`@MaxLength(100)`). */
+export const SUGGEST_QUERY_MAX = 100;
+
 const asPage = (data: unknown, page: number): Page<AdminTrip> => {
   const body = (data ?? {}) as { items?: unknown; meta?: PageMeta; total?: number };
   const items = Array.isArray(body.items) ? (body.items as AdminTrip[]) : [];
@@ -44,6 +48,8 @@ export const tripOpsService = {
   /**
    * One page of trips. Status, date window and search are the server's to
    * apply — `search` matches the trip reference and the customer's company.
+   * `customerId` / `driverId` / `vehicleId` narrow it to one of them (the
+   * Trips search's picked suggestion), and `sort` orders it.
    */
   async page(o: {
     page: number;
@@ -52,9 +58,26 @@ export const tripOpsService = {
     search?: string;
     from?: string;
     to?: string;
+    customerId?: string;
+    driverId?: string;
+    vehicleId?: string;
+    sort?: TripSort | null;
   }): Promise<Page<AdminTrip>> {
     const { data } = await apiClient.get('/trips', { params: listQuery(o) });
     return asPage(data, o.page);
+  },
+
+  /**
+   * The customers, drivers, vehicles and trips behind what was typed (two
+   * characters or more) — up to five of each, with each one's trip tally.
+   */
+  async suggest(q: string): Promise<TripSuggestions> {
+    // `TripSuggestQueryDto.q` is `@MaxLength(100)`: a longer paste is cut
+    // rather than answered with a 400 that empties the suggestions.
+    const { data } = await apiClient.get('/trips/suggest', {
+      params: { q: q.trim().slice(0, SUGGEST_QUERY_MAX) },
+    });
+    return readSuggestions(data);
   },
 
   /**

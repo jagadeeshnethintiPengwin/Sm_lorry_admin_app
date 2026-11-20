@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 
 import {
@@ -50,7 +50,7 @@ export const FleetExpensesScreen: React.FC = () => {
   const { params } = useRoute<Rt>();
   const { owner, id, label } = params;
 
-  const { data, loading, error, refetch } = useApi<ExpenseLedger>(
+  const { data, loading, refreshing, error, refetch } = useApi<ExpenseLedger>(
     () => expenseService.ledger(owner, id),
     [owner, id],
   );
@@ -65,6 +65,17 @@ export const FleetExpensesScreen: React.FC = () => {
     setFresh(null);
   }, [data]);
   const ledger = fresh ?? data ?? EMPTY_LEDGER;
+  // Read defensively — a reply without the list must not crash on `.length`.
+  const items = ledger.items ?? [];
+  const entryCount = Number(ledger.count ?? items.length);
+  /*
+   * Something to draw: a ledger read, or the one an add answered with.
+   *
+   * The card and the list were drawn whenever loading had stopped — so a
+   * ledger that failed to load showed "Could not load the expenses" directly
+   * above "₹0 · No expenses yet", the empty ledger contradicting the error.
+   */
+  const hasLedger = fresh !== null || data !== null || (!loading && !error);
 
   const [adding, setAdding] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -89,7 +100,11 @@ export const FleetExpensesScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content padding={12} safeBottom>
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refetch} />}
+      >
         <ListState
           loading={loading && !fresh}
           error={fresh ? null : error}
@@ -98,13 +113,13 @@ export const FleetExpensesScreen: React.FC = () => {
           onRetry={refetch}
         />
 
-        {!loading || fresh ? (
+        {hasLedger ? (
           <>
             <Card padding={12}>
               <Text style={styles.kicker}>TOTAL SPENT</Text>
               <Text style={styles.total}>{rupees(ledger.total)}</Text>
               <Text style={styles.count}>
-                {ledger.count} {ledger.count === 1 ? 'entry' : 'entries'} ·{' '}
+                {entryCount} {entryCount === 1 ? 'entry' : 'entries'} ·{' '}
                 {owner === 'vehicle' ? 'booked against this lorry' : 'booked against this driver'}
               </Text>
               {breakdown.length > 0 ? (
@@ -120,7 +135,7 @@ export const FleetExpensesScreen: React.FC = () => {
               ) : null}
             </Card>
 
-            {ledger.items.length === 0 ? (
+            {items.length === 0 ? (
               <Card padding={16}>
                 <View style={styles.empty}>
                   <IconWell
@@ -141,7 +156,7 @@ export const FleetExpensesScreen: React.FC = () => {
               </Card>
             ) : (
               <Card padding={0} clip>
-                {ledger.items.map((entry, index) => (
+                {items.map((entry, index) => (
                   <View
                     key={entry.id}
                     style={[styles.entry, index > 0 && styles.entryDivider]}

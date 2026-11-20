@@ -117,6 +117,7 @@ const BookingChangeHistoryComponent: React.FC<Props> = ({ bookingId, style }) =>
         ? bookingEditsService.changes(bookingId)
         : Promise.resolve([] as BookingChangeEntry[]),
     [bookingId],
+    { cacheKey: 'booking-history' },
   );
   const [showAll, setShowAll] = useState(false);
 

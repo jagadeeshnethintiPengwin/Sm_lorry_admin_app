@@ -2,7 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Card, Icon, ListState } from '@components/index';
-import type { FleetVehicle, MapPath, MapPin } from '@components/common/FleetMap';
+import type { FleetVehicle, MapPin } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import { RouteLegend } from '@components/common/TwoToneRoute';
 import { useRouteSplit } from '@hooks/useTripRoute';
@@ -20,16 +20,30 @@ import {
   clockTime,
   countBuckets,
   describeAge,
+  feedName,
   fixAgeSeconds,
   isPlottable,
+  lastSeenOf,
   mapTone,
   matchesQuery,
+  noSignalNote,
+  noSignalSince,
   pillOf,
+  quietFeedLine,
+  signalOf,
   toneOf,
   type FleetBucket,
 } from '@utils/liveFleet';
 import { distanceOf, kmProgress } from '@utils/distance';
-import { GAP_GREY, PATH_BLUE, stopLabel } from '@utils/mapGraphics';
+import { appStatusView, freshestStatus, type DriverAppStatus } from '@utils/driverStatus';
+import { DriverAppStatusLine } from '@components/fleet/DriverAppStatus';
+import { LiveSignalLine } from '@components/fleet/LiveSignalLine';
+import { useDriverStatuses } from '@hooks/useDriverStatuses';
+import { useShowGpsPoints } from '@hooks/useShowGpsPoints';
+import type { MapSignalPoint } from '@utils/gpsSignals';
+import { sameDot } from '@utils/signalMap';
+import { LINE_COLOURS, stopLabel } from '@utils/mapGraphics';
+import { twoToneLine } from '@utils/routeSplit';
 import {
   haltNoteFor,
   haltStops,
@@ -39,6 +53,7 @@ import {
 } from '@utils/routeHistory';
 
 import { HistorySheetBody, HistorySheetHeader } from '../routeHistory/HistorySheet';
+import { SignalPointCard } from '../routeHistory/SignalPointCard';
 import { StopDetailCard } from '../routeHistory/StopDetailCard';
 import { useRouteHistory, type RouteHistorySubject } from '../routeHistory/useRouteHistory';
 import { HaltStrip } from './HaltStrip';
@@ -50,6 +65,7 @@ import {
   CardAction,
   ChipRow,
   ProgressTrack,
+  QuietNotice,
   SearchField,
   SeparationBanner,
   StatusPill,
@@ -63,12 +79,18 @@ import type { TrackingContext, TrackingViewModel } from './viewModel';
  * lorry parked off one. The web panel's "Trips on the road" board.
  *
  * Picking a lorry narrows the map to it ("Showing X only · Show all
- * lorries"). A picked trip shows its route history by default — the road
- * driven (dashed where guessed, grey dots across a hole, arrows along it)
- * over its planned road faded, with numbered stops — and the history's
- * totals and lists in the sheet; closed, the live two-colour road with the
- * trip's halts pinned and listed in a strip. A stop or halt tapped opens its
- * card in place of the lorry's.
+ * lorries"). The picked trip's line is drawn in exactly two colours — the
+ * road driven "Completed" (blue) and the planned road from the lorry to the
+ * drop "To complete" (slate), nothing else on it (`twoToneLine`). By default
+ * the completed part is its route history — one unbroken line from the
+ * trip's start, with numbered stops — and the history's totals and lists are
+ * in the sheet; closed, the completed part is the planned road up to the
+ * lorry, with the trip's halts pinned and listed in a strip. A stop or halt
+ * tapped opens its card in place of the lorry's. With the optional "Show GPS
+ * points" diagnostic on (off by default), a drawn history also dots every fix
+ * behind its line; a dot tapped opens its card the same way. The picked lorry's card
+ * says how fresh its GPS signals are ("Last GPS signal 40 s ago · 5-min
+ * coverage today 92%").
  */
 
 type Filter = 'all' | FleetBucket;
@@ -76,12 +98,15 @@ type Filter = 'all' | FleetBucket;
 /** How often the board is re-read — the rate the driver app reports at. */
 const POLL_MS = 3_000;
 
-const NO_PATHS: MapPath[] = [];
-
 /** A board row, in the shape the cards and the map draw. */
 export type TripRow = ReturnType<typeof toTripRow>;
 
-export function toTripRow(trip: LiveTrip, now: number) {
+export function toTripRow(
+  trip: LiveTrip,
+  now: number,
+  /** The driver app's newest state — a push merged over the row's own (`freshestStatus`). */
+  appStatus: DriverAppStatus | null = trip.appStatus ?? null,
+) {
   const onTrip = trip.status !== 'IDLE';
   const tone = toneOf(trip, now);
   const ageSeconds = fixAgeSeconds(trip.lastPingAt, now);
@@ -92,6 +117,13 @@ export function toTripRow(trip: LiveTrip, now: number) {
   const dist = distanceOf(trip);
   const toLatLng = (p?: { lat: number; lng: number } | null): LatLng | null =>
     isPlottable(p) ? { latitude: p.lat, longitude: p.lng } : null;
+  /*
+   * Quiet (grey at its last known spot) or never placed — either way it stays
+   * on the board, and on the map whenever there is a spot to draw.
+   */
+  const signal = signalOf(trip);
+  const lastSeenAt = lastSeenOf(trip);
+  const feed = signal === 'stale' ? feedName(trip.source) : null;
 
   return {
     trip,
@@ -116,6 +148,17 @@ export function toTripRow(trip: LiveTrip, now: number) {
     source: trip.source ? SOURCE_META[trip.source] : null,
     ageSeconds,
     age: describeAge(ageSeconds),
+    /** `live`, `stale` (gone quiet — drawn grey at its last spot) or `none` (never placed). */
+    signal,
+    lastSeenAt,
+    /** `No signal since 20:09 · Driver mobile`, or `No position yet`; null while live. */
+    quietLine:
+      signal === 'live' ? null : [noSignalSince(lastSeenAt, now), feed].filter(Boolean).join(' · '),
+    /** The label on its truck while quiet — `No signal · last seen 20:09`. */
+    note: signal === 'stale' ? noSignalNote(lastSeenAt, now) : null,
+    /** The driver app — open, in the background, phone service, quiet, off — and its warnings. */
+    appStatus,
+    app: appStatusView(appStatus, now),
     /*
      * The route as its two ends, when the board sent them. For a lorry off a
      * trip the one-line `route` only says "Not on a trip", which the pill does.
@@ -161,6 +204,12 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
   const [refreshing, setRefreshing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  /*
+   * The driver apps, live: each `driver-status` push lands at once and beats
+   * the board's own `appStatus` until a newer poll arrives.
+   */
+  const liveStatuses = useDriverStatuses(active);
+  const [polledAt, setPolledAt] = useState(0);
 
   /*
    * One read at a time. On a slow connection a read can take longer than the
@@ -175,6 +224,7 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     inFlight.current = true;
     try {
       setTrips(await tripService.live());
+      setPolledAt(Date.now());
       setFailure(null);
       setLoaded(true);
       setUpdatedAt(Date.now());
@@ -208,8 +258,17 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
 
   const rows = useMemo(() => {
     const now = Date.now();
-    return trips.map(trip => toTripRow(trip, now));
-  }, [trips]);
+    return trips.map(trip =>
+      toTripRow(
+        trip,
+        now,
+        freshestStatus(trip.appStatus, polledAt, liveStatuses, {
+          tripId: trip.status === 'IDLE' ? null : trip.tripId,
+          registration: trip.registration,
+        }),
+      ),
+    );
+  }, [trips, polledAt, liveStatuses]);
   const counts = useMemo(() => countBuckets(rows.map(row => row.bucket)), [rows]);
 
   const [filter, setFilter] = useState<Filter>('all');
@@ -264,15 +323,30 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
   );
 
   const toMarker = useCallback(
-    (row: TripRow): FleetVehicle => ({
-      id: row.id,
-      registration: row.plate,
-      position: row.position as LatLng,
-      // The truck shows what the lorry is doing; "delivered" is the card's.
-      tone: mapTone(row.tone, row.trip.motion),
-      heading: row.trip.heading ?? null,
-      source: row.trip.source ?? null,
-    }),
+    (row: TripRow): FleetVehicle =>
+      row.signal === 'stale'
+        ? {
+            /*
+             * Gone quiet: kept on the map at its last known spot — grey,
+             * facing north, the clock badge and since when on its label.
+             */
+            id: row.id,
+            registration: row.plate,
+            position: row.position as LatLng,
+            tone: 'no_signal',
+            heading: 0,
+            source: 'last-known',
+            note: row.note,
+          }
+        : {
+            id: row.id,
+            registration: row.plate,
+            position: row.position as LatLng,
+            // The truck shows what the lorry is doing; "delivered" is the card's.
+            tone: mapTone(row.tone, row.trip.motion),
+            heading: row.trip.heading ?? null,
+            source: row.trip.source ?? null,
+          },
     [],
   );
   const allMarkers = useMemo<FleetVehicle[]>(
@@ -304,7 +378,7 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
   );
   const lines = useMemo(
     () =>
-      road ? [{ id: `route:${selected?.id}`, coordinates: road, color: palette.gold, casing: true }] : [],
+      road ? [{ id: `route:${selected?.id}`, coordinates: road, color: LINE_COLOURS.toComplete }] : [],
     [road, selected?.id],
   );
 
@@ -323,11 +397,31 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
   const history = routeHistory.history;
   const showHistory = historyOpen && selectedTripId !== null;
   /*
-   * With a driven line to draw, that line is the map's subject: drawn with
-   * its silences dashed and dotted and arrows along it, framed, the planned
-   * road faded beneath it.
+   * With a driven line to draw, that line is the map's subject: drawn as the
+   * completed line (silences and guessed road included), framed, with only
+   * the road still to complete drawn from the planned road.
    */
   const historyDrawn = showHistory && history !== null && history.path.length > 1;
+
+  /*
+   * The drawn history's GPS points — a dot per fix — while the optional "Show
+   * GPS points" diagnostic is on (off by default); a tapped dot opens its card
+   * in place of the lorry's (and of a stop's).
+   */
+  const [showPoints, setShowPoints] = useShowGpsPoints();
+  const historySignals = historyDrawn ? (history?.signals ?? null) : null;
+  const drawnSignals = showPoints ? historySignals : null;
+  const [pointPick, setPointPick] = useState<{
+    tripId: string;
+    point: MapSignalPoint;
+    seq: number;
+  } | null>(null);
+  const pickedPoint =
+    pointPick &&
+    pointPick.tripId === selectedTripId &&
+    drawnSignals?.points.some(p => sameDot(p, pointPick.point))
+      ? pointPick.point
+      : null;
 
   /*
    * What the map pins: the history's numbered stops when it has them (they
@@ -364,6 +458,8 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
       }
       pickSeq.current += 1;
       setPick({ tripId: selectedTripId, key: stop.key, seq: pickSeq.current });
+      // One card at a time: a stop closes a GPS point's.
+      setPointPick(null);
       setFollowing(false);
       // The card floats over a resting sheet — lower it so the stop shows.
       setSnap('peek');
@@ -382,6 +478,21 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     [mapStops, pickStop],
   );
   const closeStop = useCallback(() => setPick(null), []);
+  const onSignalPress = useCallback(
+    (point: MapSignalPoint | null) => {
+      if (!point || !selectedTripId) {
+        setPointPick(null);
+        return;
+      }
+      setPick(null);
+      pickSeq.current += 1;
+      setPointPick({ tripId: selectedTripId, point, seq: pickSeq.current });
+      setFollowing(false);
+      setSnap('peek');
+    },
+    [selectedTripId, setSnap],
+  );
+  const closePoint = useCallback(() => setPointPick(null), []);
   const onPinPress = useCallback(
     (pin: MapPin) => {
       const stop = mapStops.find(st => st.key === pin.id);
@@ -413,21 +524,21 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     return list;
   }, [selected?.id, selected?.pickup, selected?.drop, mapStops]);
 
-  const paths = useMemo<MapPath[]>(
+  /*
+   * The picked trip's line in its two colours: completed — the drawn route
+   * history, else the planned road up to the lorry — and to complete, the
+   * planned road from the lorry to the drop while the trip still runs.
+   */
+  const running =
+    selected?.dist.stage !== 'delivered' && !(historyDrawn && history && !history.live);
+  const twoTone = useMemo(
     () =>
-      historyDrawn && history
-        ? [
-            {
-              id: `history:${selectedTripId}`,
-              points: history.path,
-              breaks: history.breaks,
-              color: PATH_BLUE,
-              gapColor: GAP_GREY,
-              arrows: true,
-            },
-          ]
-        : NO_PATHS,
-    [historyDrawn, history, selectedTripId],
+      twoToneLine({
+        driven: historyDrawn && history ? history.path : null,
+        route: routeSplit,
+        running,
+      }),
+    [historyDrawn, history, routeSplit, running],
   );
 
   /*
@@ -476,6 +587,7 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
       setSelectedId(row.id);
       setSoloId(row.id);
       setPick(null);
+      setPointPick(null);
       setFollowing(false);
       setSnap('peek');
       focusSoon(row.position, fromList);
@@ -497,6 +609,7 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     setSelectedId(null);
     setSoloId(null);
     setPick(null);
+    setPointPick(null);
     setFollowing(false);
   }, []);
 
@@ -539,14 +652,14 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
   const legend = useMemo(
     () =>
       historyDrawn && history
-        ? historyLegend(historyFacts(history, Boolean(routeSplit), mapStops.length))
+        ? historyLegend(historyFacts(twoTone.toComplete.length > 1, mapStops.length))
         : tripsLegend({
-            split: Boolean(routeSplit),
-            leg: lines.length > 0,
+            completed: twoTone.completed.length > 1,
+            toComplete: twoTone.toComplete.length > 1 || lines.length > 0,
             halts: mapStops.length > 0,
             haltLive: mapStops.some(stop => stop.ongoing),
           }),
-    [historyDrawn, history, routeSplit, lines.length, mapStops],
+    [historyDrawn, history, twoTone, lines.length, mapStops],
   );
 
   const onPlay = useMemo(
@@ -565,12 +678,15 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     subtitle: loaded
       ? `${rows.length} tracked · ${rows.length - counts.off_trip} on trips`
       : 'Finding vehicles…',
-    live: !loaded ? 'loading' : offline ? 'offline' : 'live',
+    /*
+     * A first read that failed is not "loading": the sheet already says it
+     * could not load, and a LOADING chip over it would never change until a
+     * retry got through.
+     */
+    live: !loaded ? (failure ? 'offline' : 'loading') : offline ? 'offline' : 'live',
     markers,
     lines,
-    paths,
-    route: routeSplit ?? null,
-    routeMuted: historyDrawn,
+    twoTone,
     pins,
     onPinPress,
     highlightedPinId: pickedStop?.key ?? null,
@@ -579,6 +695,16 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
         ? {
             key: `${pickedStop.key}#${pick.seq}`,
             position: { latitude: pickedStop.lat, longitude: pickedStop.lng },
+          }
+        : null,
+    signals: drawnSignals,
+    pickedSignal: pickedPoint,
+    onSignalPress: drawnSignals ? onSignalPress : undefined,
+    focusPoint:
+      pickedPoint && pointPick
+        ? {
+            key: `${pickedPoint.at}#${pointPick.seq}`,
+            position: { latitude: pickedPoint.lat, longitude: pickedPoint.lng },
           }
         : null,
     legend,
@@ -624,7 +750,10 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
         onClose={() => {
           setHistoryOpen(false);
           setPick(null);
+          setPointPick(null);
         }}
+        showPoints={showPoints}
+        onShowPoints={setShowPoints}
       />
     ) : (
       <TripsHeader counts={counts} loaded={loaded} />
@@ -642,7 +771,7 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
         onPickStop={pickHistoryStop}
         onPlay={onPlay}
         noteFor={noteFor}
-        hasRoad={Boolean(routeSplit)}
+        hasRoad={twoTone.toComplete.length > 1}
       />
     ) : (
       <>
@@ -684,7 +813,11 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
           what="live vehicles"
           emptyIcon="truck"
           emptyHint="Vehicles appear here once a trip is under way or a tracked lorry reports its position."
-          onRetry={refresh}
+          onRetry={() => {
+            // The spinner while it asks — the error stayed put until the answer came.
+            setLoading(true);
+            refresh();
+          }}
         />
 
         {loaded && rows.length > 0 && visible.length === 0 ? (
@@ -710,6 +843,8 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
         }
         onClose={closeStop}
       />
+    ) : pickedPoint ? (
+      <SignalPointCard point={pickedPoint} onClose={closePoint} />
     ) : selected ? (
       <SelectedTripCard
         row={selected}
@@ -737,6 +872,10 @@ export function useTripsView(ctx: TrackingContext): TrackingViewModel {
     onBack: () => {
       if (pickedStop) {
         closeStop();
+        return true;
+      }
+      if (pickedPoint) {
+        closePoint();
         return true;
       }
       if (selectedId) {
@@ -809,7 +948,7 @@ const TripCard: React.FC<{ row: TripRow; onPress: () => void }> = memo(({ row, o
     <Card
       padding={12}
       onPress={onPress}
-      accessibilityLabel={`${row.plate}, ${row.pill.label}, ${row.age}. Show on the map`}
+      accessibilityLabel={`${row.plate}, ${row.pill.label}, ${row.quietLine ?? row.age}. Show on the map`}
       accentColor={tone.color}
       accentWidth={3}
     >
@@ -848,25 +987,42 @@ const TripCard: React.FC<{ row: TripRow; onPress: () => void }> = memo(({ row, o
             </Text>
           </View>
 
+          {/* The driver app, live — just the chips when the line below says "No signal since…". */}
+          <DriverAppStatusLine
+            status={row.appStatus}
+            hideLabel={Boolean(row.quietLine) && row.app?.kind === 'stale'}
+            style={styles.appLine}
+          />
+
           {/*
             Which feed placed this lorry — the first question asked when one
             looks wrong on the map, because it decides who to ring — and how
             long ago it was heard from.
           */}
           <View style={styles.metaRow}>
-            <View style={styles.metaLeft}>
-              <View
-                style={[
-                  styles.sourceDot,
-                  { backgroundColor: row.source?.color ?? palette.slate400 },
-                ]}
-              />
-              <Text style={styles.metaText} numberOfLines={1}>
-                {row.source?.label ?? 'Source unknown'}
-                {/* Off a trip the pill does not say what it is doing; this does. */}
-                {!row.onTrip ? ` · ${tone.label}` : ''}
-              </Text>
-            </View>
+            {row.quietLine ? (
+              // Quiet: since when, and which feed fell silent.
+              <View style={styles.metaLeft}>
+                <Icon name="wifi-off" size={11} color={MOTION_COLOURS.not_reporting.colour} />
+                <Text style={[styles.metaText, styles.quietText]} numberOfLines={1}>
+                  {row.quietLine}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.metaLeft}>
+                <View
+                  style={[
+                    styles.sourceDot,
+                    { backgroundColor: row.source?.color ?? palette.slate400 },
+                  ]}
+                />
+                <Text style={styles.metaText} numberOfLines={1}>
+                  {row.source?.label ?? 'Source unknown'}
+                  {/* Off a trip the pill does not say what it is doing; this does. */}
+                  {!row.onTrip ? ` · ${tone.label}` : ''}
+                </Text>
+              </View>
+            )}
             <View style={styles.metaRight}>
               <Icon name="clock" size={10} color={noSignal ? palette.red : palette.slate400} />
               <Text
@@ -921,15 +1077,18 @@ const SelectedTripCard: React.FC<{
    * What only the lorry's own unit knows — speed and ignition — is left out,
    * not guessed, when the position came from the phone.
    */
-  const facts = [
-    row.source?.via ?? 'source unknown',
-    row.speed !== null && row.speed > 0 ? `${row.speed} km/h` : null,
-    row.ignition === null ? null : row.ignition ? 'Ignition on' : 'Ignition off',
-    row.trip.gpsAccurate === false ? 'weak GPS' : null,
-    row.ageSeconds === null ? 'no fix yet' : `fix ${row.age}`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const facts =
+    row.quietLine ??
+    [
+      row.source?.via ?? 'source unknown',
+      row.speed !== null && row.speed > 0 ? `${row.speed} km/h` : null,
+      row.ignition === null ? null : row.ignition ? 'Ignition on' : 'Ignition off',
+      row.trip.gpsAccurate === false ? 'weak GPS' : null,
+      row.ageSeconds === null ? 'no fix yet' : `fix ${row.age}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  const quiet = row.signal !== 'live';
 
   return (
     <View style={[floating.card, styles.selCard]}>
@@ -958,24 +1117,51 @@ const SelectedTripCard: React.FC<{
             'Trip on the road'
           : ['Not on a trip', row.driver].filter(Boolean).join(' · ')}
       </Text>
+      <DriverAppStatusLine status={row.appStatus} style={styles.appLine} />
 
       <View style={styles.selFacts}>
-        <View
-          style={[styles.sourceDot, { backgroundColor: row.source?.color ?? palette.slate400 }]}
-        />
-        <Text style={styles.selFactsText}>{facts}</Text>
+        {quiet ? (
+          <View style={styles.quietIcon}>
+            <Icon name="wifi-off" size={11} color={MOTION_COLOURS.not_reporting.colour} />
+          </View>
+        ) : (
+          <View
+            style={[styles.sourceDot, { backgroundColor: row.source?.color ?? palette.slate400 }]}
+          />
+        )}
+        <Text style={[styles.selFactsText, quiet ? styles.quietText : null]}>{facts}</Text>
       </View>
 
       <View style={styles.selArea}>
         <Icon name="map-pin" size={11} color={palette.gold} />
         <Text style={styles.selAreaText} numberOfLines={1}>
           {!row.position
-            ? 'No GPS fix to place it'
-            : area === undefined
-              ? 'Locating…'
-              : (area ?? 'Area unavailable')}
+            ? row.signal === 'stale'
+              ? 'Last position not on file'
+              : 'No position yet'
+            : `${quiet ? 'Last known · ' : ''}${
+                area === undefined ? 'Locating…' : (area ?? 'Area unavailable')
+              }`}
         </Text>
       </View>
+
+      {/*
+        What the driver's phone has actually sent — the newest signal and
+        today's five-minute coverage (the trip's, when the driver is not known).
+      */}
+      <LiveSignalLine
+        driverId={row.appStatus?.driverId ?? null}
+        tripId={row.onTrip ? row.id : null}
+        style={styles.signalLine}
+      />
+
+      {/* Quiet on a trip: who to chase, in the trip screens' words. */}
+      {row.signal === 'stale' && row.onTrip ? (
+        <QuietNotice
+          text={quietFeedLine(row.trip.source, row.lastSeenAt)}
+          style={styles.sepSpacer}
+        />
+      ) : null}
 
       {row.route ? (
         <View style={styles.selRoute}>
@@ -1043,6 +1229,10 @@ const SelectedTripCard: React.FC<{
 
 const styles = StyleSheet.create({
   pressed: { opacity: 0.8 },
+  quietText: { color: MOTION_COLOURS.not_reporting.colour, marginLeft: s(5) },
+  quietIcon: { marginRight: s(1) },
+  appLine: { marginTop: s(4) },
+  signalLine: { marginTop: s(5) },
   chipRow: { marginTop: s(8) },
   routeLegend: { marginHorizontal: s(12) },
   soloSpaced: { marginTop: s(8) },

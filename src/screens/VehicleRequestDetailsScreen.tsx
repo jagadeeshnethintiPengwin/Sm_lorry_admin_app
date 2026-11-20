@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -8,7 +8,7 @@ import {
   type AdminVehicleRequestDetail,
 } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
-import { openExternalUrl } from '@utils/openExternalUrl';
+import { useDocumentOpener } from '@hooks/useDocumentOpener';
 
 import {
   AppHeader,
@@ -18,6 +18,7 @@ import {
   Content,
   Footer,
   Icon,
+  ImageViewerModal,
   ListState,
   Screen,
   Toast,
@@ -111,6 +112,13 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
   const booking = (data?.booking ?? null) as Record<string, unknown> | null;
   const papers = data?.documents ?? [];
   const company = requestCompanyOf(data);
+  /*
+   * The booking's papers open through a signed link, as the Documents archive
+   * does. They were handed to the phone as their stored `/uploads/…` path,
+   * which is guarded and which the system viewer sends no token to — every
+   * paper opened onto a 401 — and a refusal from the OS was never caught.
+   */
+  const opener = useDocumentOpener();
 
   const [answering, setAnswering] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -296,19 +304,35 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
                 </Text>
               ) : (
                 papers.map((d, i) => {
-                  const url = d.fileUrl ? String(d.fileUrl) : null;
+                  const id = d.id ? String(d.id) : null;
+                  const name = String(d.name ?? 'Document');
+                  const openable = Boolean(d.fileUrl) && id !== null;
+                  const opening = id !== null && opener.openingId === id;
                   return (
                     <Pressable
-                      key={String(d.id ?? i)}
-                      disabled={!url}
-                      onPress={() => (url ? openExternalUrl(url) : undefined)}
-                      style={styles.paper}
+                      key={id ?? String(i)}
+                      disabled={!openable || opener.openingId !== null}
+                      onPress={() =>
+                        id
+                          ? opener.view({
+                              id,
+                              name,
+                              fileUrl: d.fileUrl ? String(d.fileUrl) : null,
+                            })
+                          : undefined
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={openable ? `Open ${name}` : `${name} — no file stored`}
+                      accessibilityState={{ disabled: !openable, busy: opening }}
+                      style={({ pressed }) => [styles.paper, pressed && styles.pressed]}
                     >
                       <Text style={styles.paperName} numberOfLines={1}>
-                        {String(d.name ?? 'Document')}
+                        {name}
                       </Text>
                       <Text style={styles.paperKind}>{String(d.kind ?? '')}</Text>
-                      {url ? (
+                      {opening ? (
+                        <ActivityIndicator size="small" color={palette.navy} />
+                      ) : openable ? (
                         <Icon name="chevron-right" size={13} color={palette.navy} />
                       ) : null}
                     </Pressable>
@@ -351,6 +375,14 @@ export const VehicleRequestDetailsScreen: React.FC = () => {
           onSubmit={submitAnswer}
         />
       ) : null}
+
+      {/* A picture opens here; a PDF goes to the phone's own viewer. */}
+      <ImageViewerModal
+        visible={opener.viewer !== null}
+        uri={opener.viewer?.uri}
+        title={opener.viewer?.title}
+        onClose={opener.closeViewer}
+      />
     </Screen>
   );
 };
@@ -374,7 +406,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     backgroundColor: '#dcfce7',
   },
-  bookedText: { marginLeft: s(5), ...font(9, '800', { color: '#166534' }) },
+  bookedText: { flexShrink: 1, marginLeft: s(5), ...font(9, '800', { color: '#166534' }) },
   forCompany: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -447,7 +479,8 @@ const styles = StyleSheet.create({
     paddingVertical: s(5),
     borderRadius: radius.sm,
   },
-  paperName: { flex: 1, ...font(11, '700', { color: palette.navy }) },
+  paperName: { flex: 1, minWidth: 0, ...font(11, '700', { color: palette.navy }) },
+  pressed: { opacity: 0.7 },
   paperKind: {
     marginHorizontal: s(6),
     ...font(9, '700', { color: palette.slate500 }),

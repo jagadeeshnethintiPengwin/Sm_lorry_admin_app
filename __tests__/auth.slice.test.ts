@@ -12,19 +12,20 @@ jest.mock('@services/auth.service', () => ({ authService: {} }));
 import authReducer, {
   login,
   logout,
+  profileRestored,
   sessionCleared,
   verifyTwoStep,
 } from '../src/store/slices/auth.slice';
 import type { OwnerProfile } from '../src/types';
 
 const EMAIL = 'owner@simhadritransport.in';
+/* The session profile exactly as `POST /auth/login` answers it. */
 const PROFILE: OwnerProfile = {
   id: 'u1',
   name: 'Suresh Reddy',
-  initials: 'SR',
   mobile: '+919876500001',
   email: EMAIL,
-  businessName: 'Simhadri Transport',
+  role: 'OWNER',
 };
 
 describe('auth slice — email/password sign-in', () => {
@@ -180,5 +181,25 @@ describe('auth slice — two-step sign-in', () => {
     expect(next.isAuthenticated).toBe(false);
     expect(next.status).toBe('failed');
     expect(next.error).toBe('That code is not correct');
+  });
+});
+
+/**
+ * A relaunch resumes a stored session without signing in, so only Splash's
+ * own check (`GET /owner/profile`) knows who it is. Kept in the store, so
+ * Menu and Log out name the operator from the first frame.
+ */
+describe('auth slice — a resumed session', () => {
+  it('keeps the profile Splash read, and counts as signed in', () => {
+    const next = authReducer(undefined, profileRestored(PROFILE));
+    expect(next.profile).toEqual(PROFILE);
+    expect(next.isAuthenticated).toBe(true);
+  });
+
+  it('is forgotten again when the server ends the session', () => {
+    const resumed = authReducer(undefined, profileRestored(PROFILE));
+    const next = authReducer(resumed, sessionCleared());
+    expect(next.profile).toBeNull();
+    expect(next.isAuthenticated).toBe(false);
   });
 });

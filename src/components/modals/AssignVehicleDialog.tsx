@@ -1,19 +1,61 @@
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 
 import { CenterModal } from './CenterModal';
 import { PaperList } from '@components/common/DocumentDates';
 import { Icon } from '@components/common/Icon';
+import { ListState } from '@components/common/ListState';
 import { Loader } from '@components/common/Loader';
 import { RadialGlow } from '@components/common/RadialGlow';
+import { ListSearchBar } from '@components/common/ListSearch';
 import { gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { hp, s } from '@theme/metrics';
-import { vehicleService } from '@services/fleet.service';
+import { vehicleService, type AdminVehicle } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 import { vehiclePapers } from '@utils/fleetPapers';
+import { collectAllPages } from '@utils/listPaging';
+
+/**
+ * Every lorry in the fleet, a full page (100) at a time.
+ *
+ * This read `vehicles?limit=100` once, so in a fleet past a hundred the spare
+ * lorries on later pages were never offered — the office was told "Every
+ * lorry already has a driver" with free ones on page two. The server has no
+ * "unassigned" filter, so the whole fleet is read and the free ones picked
+ * out here; the search box below then narrows a long list.
+ */
+export async function readWholeFleet(): Promise<{ items: AdminVehicle[] }> {
+  const all = await collectAllPages<AdminVehicle>(async (page, limit) => {
+    const result = await vehicleService.page({ page, limit });
+    const total = Number(result.meta?.total);
+    return {
+      items: result.items,
+      total: Number.isFinite(total) ? total : result.items.length,
+      page,
+      counts: {},
+    };
+  });
+  return { items: all.items };
+}
+
+/** Whether a lorry answers what was typed — plate (spaces ignored), type, make or model. */
+export function vehicleMatches(vehicle: AdminVehicle, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return true;
+  }
+  const squash = (v: unknown) => String(v ?? '').toLowerCase().replace(/\s+/g, '');
+  if (squash(vehicle.registration).includes(q.replace(/\s+/g, ''))) {
+    return true;
+  }
+  return [vehicle.type, vehicle.capacity, vehicle.make, vehicle.model]
+    .map(v => String(v ?? '').toLowerCase())
+    .some(v => v.includes(q));
+}
 
 /**
  * Gives a driver a lorry.
@@ -48,6 +90,20 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
   onClose,
 }) => {
   const [chosen, setChosen] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+
+  /*
+   * Each opening starts with nothing picked. The dialog stays mounted on the
+   * roster, so the last pick survived the close — and on the next driver's
+   * Assign the button was already lit, for a lorry that had since been
+   * handed out and was no longer even in the list.
+   */
+  useEffect(() => {
+    if (!visible) {
+      setChosen(null);
+      setQuery('');
+    }
+  }, [visible]);
 
   /*
    * Read when the dialog opens rather than once on mount.
@@ -56,17 +112,23 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
    * operator assigning one, a trip ending. Reading at open means the list is
    * what is true now, not what was true when the screen loaded.
    */
-  const { data, loading } = useApi(
-    () => (visible ? vehicleService.page({ limit: 100 }) : Promise.resolve(null)),
+  const { data, loading, refreshing, error: loadError, refetch } = useApi(
+    () => (visible ? readWholeFleet() : Promise.resolve(null)),
     [visible],
   );
+  // A retry after a failure re-reads as a refresh, with no list to keep up.
+  const reading = loading || (refreshing && !data);
 
+  const spare = useMemo(
+    () => (data?.items ?? []).filter(vehicle => !vehicle.driverId),
+    [data],
+  );
   const free = useMemo(() => {
     const now = new Date();
-    return (data?.items ?? [])
-      .filter(vehicle => !vehicle.driverId)
+    return spare
+      .filter(vehicle => vehicleMatches(vehicle, query))
       .map(vehicle => ({ vehicle, papers: vehiclePapers(vehicle, now) }));
-  }, [data]);
+  }, [spare, query]);
 
   return (
     <CenterModal
@@ -98,11 +160,15 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
       </LinearGradient>
 
       <View style={styles.body}>
-        {loading ? (
+        {reading ? (
           <View style={styles.state}>
             <Loader size={26} label="Loading vehicles…" />
           </View>
-        ) : free.length === 0 ? (
+        ) : loadError ? (
+          // A failed read is not an empty yard: "No spare vehicle" here sent
+          // the office looking for lorries when it was the signal that failed.
+          <ListState error={loadError} what="vehicles" onRetry={refetch} />
+        ) : spare.length === 0 ? (
           <View style={styles.state}>
             <Text style={styles.stateTitle}>No spare vehicle</Text>
             <Text style={styles.stateBody}>
@@ -110,6 +176,25 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
             </Text>
           </View>
         ) : (
+          <>
+          {/* A long fleet is searched, not scrolled — shown once there is a list to narrow. */}
+          {spare.length > 6 ? (
+            <ListSearchBar
+              value={query}
+              onChangeText={setQuery}
+              placeholder="Search plate or type"
+              accessibilityLabel="Search spare vehicles"
+              style={styles.search}
+            />
+          ) : null}
+          {free.length === 0 ? (
+            <View style={styles.state}>
+              <Text style={styles.stateTitle}>No match</Text>
+              <Text style={styles.stateBody}>
+                No spare lorry matches “{query.trim()}”.
+              </Text>
+            </View>
+          ) : (
           <ScrollView
             style={styles.list}
             contentContainerStyle={styles.listContent}
@@ -161,6 +246,8 @@ const AssignVehicleDialogComponent: React.FC<AssignVehicleDialogProps> = ({
               );
             })}
           </ScrollView>
+          )}
+          </>
         )}
 
         {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -226,6 +313,7 @@ const styles = StyleSheet.create({
   },
 
   body: { padding: s(14), flexShrink: 1, minHeight: 0 },
+  search: { marginBottom: s(10) },
   list: { maxHeight: hp(38), flexShrink: 1, minHeight: 0 },
   listContent: { paddingVertical: s(3), paddingHorizontal: s(2) },
 

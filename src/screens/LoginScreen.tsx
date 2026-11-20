@@ -2,22 +2,32 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   BackHandler,
   Image,
+  KeyboardAvoidingView,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
-import { useNavigation } from '@react-navigation/native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { Button, Icon, OtpInput, Screen } from '@components/index';
+import {
+  Button,
+  FORM_KEYBOARD_BEHAVIOR,
+  Icon,
+  OtpInput,
+  Screen,
+} from '@components/index';
 import { useAppDispatch } from '@store/index';
 import { login, verifyTwoStep } from '@store/slices/auth.slice';
 import { authService } from '@services/auth.service';
 import type { TwoStepChallenge } from '@services/auth.service';
-import type { RootStackParamList } from '@navigation/types';
+import type { AuthStackParamList, RootStackParamList } from '@navigation/types';
+import { takeResumeRoute, type ResumeRoute } from '@navigation/navigationRef';
 import { useTopInset } from '@hooks/useTopInset';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { alpha, gradients, palette } from '@theme/colors';
@@ -42,6 +52,32 @@ const EMPTY_CODE = ['', '', '', '', '', ''];
 const SIGN_IN_EXPIRED = /email and password again/i;
 
 /**
+ * The stack to land on after signing in.
+ *
+ * The dashboard, as always — unless the server ended the last session
+ * mid-use, when the screen the operator was on goes on top of it (a tab is
+ * opened on that tab instead). The web panel does the same with
+ * `/login?next=<page>`, so the work they were doing is where they left it.
+ */
+export function landingState(resume: ResumeRoute | null) {
+  if (resume?.tab) {
+    return {
+      index: 0,
+      routes: [
+        { name: 'Tabs', params: { screen: resume.tab, params: resume.params } },
+      ],
+    };
+  }
+  if (resume) {
+    return {
+      index: 1,
+      routes: [{ name: 'Tabs' }, { name: resume.name, params: resume.params }],
+    };
+  }
+  return { index: 0, routes: [{ name: 'Tabs' }] };
+}
+
+/**
  * Screen 2 — Admin Login.
  *
  * Email + password sign-in — the same credentials as the web panel. On success
@@ -60,11 +96,22 @@ export const LoginScreen: React.FC = () => {
   const dispatch = useAppDispatch();
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  /*
+   * Why they are here, when it was not their choice — the server ended the
+   * session mid-use (`returnToSignIn`). Shown until they try to sign in, so a
+   * refusal underneath is never read alongside a stale reason.
+   */
+  const route = useRoute<RouteProp<AuthStackParamList, 'Login'>>();
+  const [notice, setNotice] = useState<string | null>(
+    route.params?.notice ?? null,
+  );
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  /* Reveal the typed password — the eye toggle on the right of the field. */
+  const [showPassword, setShowPassword] = useState(false);
 
   const canSubmit = email.trim().length > 3 && password.length >= 4;
 
@@ -107,7 +154,13 @@ export const LoginScreen: React.FC = () => {
    * Shared by both doors: a one-step password sign-in, and the emailed code.
    */
   const enterApp = useCallback(() => {
-    navigation.reset({ index: 0, routes: [{ name: 'Tabs' }] });
+    /*
+     * The route names are checked where they were recorded (the live stack);
+     * here they are replayed as React Navigation's own reset shape.
+     */
+    navigation.reset(
+      landingState(takeResumeRoute()) as Parameters<typeof navigation.reset>[0],
+    );
   }, [navigation]);
 
   const signIn = useCallback(async () => {
@@ -116,6 +169,7 @@ export const LoginScreen: React.FC = () => {
     }
     setBusy(true);
     setFailure(null);
+    setNotice(null);
     try {
       const result = await dispatch(
         login({ email: email.trim(), password }),
@@ -276,7 +330,9 @@ export const LoginScreen: React.FC = () => {
    * is not a code to show or to send.
    */
   const localCode =
-    typeof challenge?.devCode === 'string' && /^\d{6}$/.test(challenge.devCode)
+    __DEV__ &&
+    typeof challenge?.devCode === 'string' &&
+    /^\d{6}$/.test(challenge.devCode)
       ? challenge.devCode
       : null;
 
@@ -303,6 +359,27 @@ export const LoginScreen: React.FC = () => {
           the status bar for a moment on every cold start.
         */}
         <SafeAreaView edges={['bottom']} style={styles.safe}>
+        {/*
+          The form scrolls, and rises with the keyboard.
+
+          It was a fixed column: on a small phone, or with the system font
+          turned up, the keyboard sat over the password box and Sign In — and
+          over Verify on the code step — with nothing to scroll and nothing to
+          tap outside to put it away. `flexGrow` keeps the trust badge pinned
+          to the bottom (`marginTop: 'auto'`) whenever everything fits.
+          Both platforms, as on every form: see `FORM_KEYBOARD_BEHAVIOR`.
+        */}
+        <KeyboardAvoidingView
+          style={styles.safe}
+          behavior={FORM_KEYBOARD_BEHAVIOR}
+        >
+        <ScrollView
+          style={styles.safe}
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+        >
         {/* Logo + heading */}
         <View style={[styles.head, { paddingTop: topInset + s(16) }]}>
           <View style={styles.logoCard}>
@@ -455,7 +532,7 @@ export const LoginScreen: React.FC = () => {
                 {resending
                   ? 'Sending…'
                   : seconds > 0
-                    ? `Resend in ${seconds}s`
+                    ? `Resend code in ${seconds}s`
                     : 'Resend code'}
               </Text>
               <Text
@@ -472,6 +549,16 @@ export const LoginScreen: React.FC = () => {
         ) : (
           /* Login card */
           <View style={styles.card}>
+            {notice ? (
+              <View
+                style={styles.notice}
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+              >
+                <Icon name="clock" size={13} color={palette.goldText} />
+                <Text style={styles.noticeText}>{notice}</Text>
+              </View>
+            ) : null}
             <Text style={styles.label}>EMAIL</Text>
             <View style={styles.inputRow}>
               <View style={styles.fieldIcon}>
@@ -501,7 +588,7 @@ export const LoginScreen: React.FC = () => {
                 onChangeText={setPassword}
                 placeholder="Your password"
                 placeholderTextColor={palette.slate400}
-                secureTextEntry
+                secureTextEntry={!showPassword}
                 autoCapitalize="none"
                 autoCorrect={false}
                 textContentType="password"
@@ -510,6 +597,24 @@ export const LoginScreen: React.FC = () => {
                 style={styles.input}
                 accessibilityLabel="Password"
               />
+              {/*
+               * Show / hide the password. Sits inside the field row, right of
+               * the input, so it reads as part of the box. The icon shows the
+               * action's result — an eye to reveal, eye-off to hide again.
+               */}
+              <Pressable
+                onPress={() => setShowPassword(v => !v)}
+                style={styles.eyeBtn}
+                hitSlop={s(8)}
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+              >
+                <Icon
+                  name={showPassword ? 'eye-off' : 'eye'}
+                  size={16}
+                  color={palette.slate400}
+                />
+              </Pressable>
             </View>
 
             {failure ? (
@@ -549,6 +654,8 @@ export const LoginScreen: React.FC = () => {
             </View>
           </LinearGradient>
         </View>
+        </ScrollView>
+        </KeyboardAvoidingView>
         </SafeAreaView>
       </LinearGradient>
     </Screen>
@@ -559,6 +666,8 @@ const styles = StyleSheet.create({
   field: { flex: 1 },
   /* Fills the gradient; the inset comes from `SafeAreaView`'s own padding. */
   safe: { flex: 1 },
+  /* At least the screen's height, so the trust badge still sits at the foot. */
+  scroll: { flexGrow: 1 },
   /* Sits where the PIN field was, saying what happens next instead. */
   hint: {
     ...font(9, '600', { color: palette.slate500 }),
@@ -695,6 +804,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  /* "Your session ended — sign in again": the local test code's amber box. */
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: s(12),
+    paddingVertical: s(8),
+    paddingHorizontal: s(10),
+    backgroundColor: palette.goldTint,
+    borderWidth: 1,
+    borderColor: palette.goldSoft,
+    borderRadius: radius.lg,
+  },
+  noticeText: {
+    ...font(10, '700', { lineHeight: 1.35, color: palette.goldText }),
+    flex: 1,
+    marginLeft: s(7),
+  },
   /* Holds the button in place whether or not the error line is showing. */
   failureSpacer: { marginBottom: s(4) },
   input: {
@@ -702,6 +828,13 @@ const styles = StyleSheet.create({
     paddingVertical: s(10),
     paddingHorizontal: s(12),
     ...font(12, '700', { color: palette.navy }),
+  },
+  /* The show/hide eye, tucked against the right edge of the password field. */
+  eyeBtn: {
+    paddingVertical: s(10),
+    paddingHorizontal: s(12),
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pinRow: { paddingHorizontal: s(11), marginBottom: s(14) },
   pinInput: {

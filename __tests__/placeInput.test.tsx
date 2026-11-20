@@ -32,6 +32,7 @@ import { Text } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { PlaceInput } from '../src/components/inputs/PlaceInput';
+import { ScrollRevealContext } from '../src/components/common/ScreenContainer';
 import type { PlaceDetail } from '../src/services/places.service';
 
 const SUGGESTIONS = [
@@ -172,4 +173,41 @@ it('asks nothing for a single letter', async () => {
   type(root, 'G');
   await settle();
   expect(mockSearch).not.toHaveBeenCalled();
+});
+
+/*
+ * The list is drawn under the field, and Android scrolls a focused field only
+ * until it clears the keyboard — so on New Trip the suggestions sat behind the
+ * keyboard and the footer, unseen, and a place typed but never picked saved
+ * with no coordinates. Opening a list asks the form's Content to bring the
+ * field to the top of the view; a value written from outside never does.
+ */
+it('asks the form to scroll the field up when suggestions open', async () => {
+  const reveal = jest.fn();
+  let renderer: TestRenderer.ReactTestRenderer | null = null;
+  act(() => {
+    renderer = TestRenderer.create(
+      <ScrollRevealContext.Provider value={reveal}>
+        <Host opening="" />
+      </ScrollRevealContext.Provider>,
+    );
+  });
+  const root = (renderer as unknown as TestRenderer.ReactTestRenderer).root;
+  act(() => {
+    setOutside('Vijayawada');
+  });
+  await settle();
+  expect(reveal).not.toHaveBeenCalled();
+
+  type(root, 'Gun');
+  await settle();
+  expect(rows(root)).toHaveLength(2);
+  expect(reveal).toHaveBeenCalledTimes(1);
+});
+
+it('still works with no form around it to scroll', async () => {
+  const root = render();
+  type(root, 'Gun');
+  await settle();
+  expect(rows(root)).toHaveLength(2);
 });

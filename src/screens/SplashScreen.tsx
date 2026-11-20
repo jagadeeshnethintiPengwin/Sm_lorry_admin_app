@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -23,6 +24,8 @@ import { connectRealtime } from '@services/realtime';
 import { registerForPush } from '@services/push';
 import { ApiError } from '@services/api.client';
 import type { AuthStackParamList, RootStackParamList } from '@navigation/types';
+import { useAppDispatch } from '@store/index';
+import { profileRestored } from '@store/slices/auth.slice';
 
 /**
  * Screen 1 — Splash.
@@ -45,6 +48,7 @@ export const SplashScreen: React.FC = () => {
   const rootNavigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dispatch = useAppDispatch();
 
   /**
    * Whether the stored session still works — settled while the bar fills.
@@ -67,7 +71,12 @@ export const SplashScreen: React.FC = () => {
         return false;
       }
       try {
-        await authService.getProfile();
+        /*
+         * The answer is the account, not just a yes — kept in redux so Menu
+         * and the Log out sheet name the operator from the first frame
+         * rather than waiting on a request of their own.
+         */
+        dispatch(profileRestored(await authService.getProfile()));
         /*
          * A resumed session never passes through sign-in, so this is the only
          * place the socket gets opened for someone who was already logged in —

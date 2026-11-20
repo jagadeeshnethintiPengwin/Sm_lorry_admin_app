@@ -84,7 +84,11 @@ export const VehicleRequestsScreen: React.FC = () => {
   const navigation = useNavigation<Nav>();
   const [tab, setTab] = useState<Tab>('OPEN');
 
-  const { data, loading, refreshing, error, refetch } = useApi(() => allVehicleRequests(), []);
+  const { data, loading, refreshing, error, refetch } = useApi(
+    () => allVehicleRequests(),
+    [],
+    { cacheKey: 'vehicle-requests' },
+  );
   const items = useMemo(() => data?.items ?? [], [data]);
   const counts = useMemo(() => requestCounts(items, data?.counts), [items, data?.counts]);
   const rows = useMemo(
@@ -263,8 +267,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: s(6),
   },
-  company: { flex: 1, ...font(12, '800', { color: palette.navy }) },
-  pill: { paddingHorizontal: s(8), paddingVertical: s(3), borderRadius: radius.pill },
+  company: { flex: 1, minWidth: 0, ...font(12, '800', { color: palette.navy }) },
+  // Held off a long company name, and never squeezed by it.
+  pill: {
+    flexShrink: 0,
+    marginLeft: s(8),
+    paddingHorizontal: s(8),
+    paddingVertical: s(3),
+    borderRadius: radius.pill,
+  },
   pillText: font(9, '800'),
   companyBadge: {
     flexDirection: 'row',
@@ -307,7 +318,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     backgroundColor: '#dcfce7',
   },
-  bookedText: { marginLeft: s(5), ...font(9, '800', { color: '#166534' }) },
+  bookedText: { flexShrink: 1, marginLeft: s(5), ...font(9, '800', { color: '#166534' }) },
   foot: {
     flexDirection: 'row',
     alignItems: 'center',

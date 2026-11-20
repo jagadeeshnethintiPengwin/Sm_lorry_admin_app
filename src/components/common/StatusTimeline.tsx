@@ -1,6 +1,7 @@
 import React, { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from './Gradient';
 
 import { Icon, IconName } from './Icon';
 import { PulseGlow } from './Animations';
@@ -101,14 +102,16 @@ const Row = memo<{ step: TimelineStep; isLast: boolean; nextDone: boolean }>(
 
         <View style={styles.body}>
           <View style={styles.titleRow}>
+            {/* Shrinks (and wraps) so a long title cannot push its badge off the card. */}
             <Text
-              style={
+              style={[
                 isCurrent && !navyTone
                   ? styles.titleCurrent
                   : step.state === 'pending'
                   ? styles.titlePending
-                  : styles.title
-              }
+                  : styles.title,
+                styles.titleShrink,
+              ]}
             >
               {step.title}
             </Text>
@@ -142,7 +145,8 @@ const StatusTimelineComponent: React.FC<StatusTimelineProps> = ({ steps }) => (
   <View>
     {steps.map((step, index) => (
       <Row
-        key={step.title}
+        // The index too: two steps may share a title (a second "Halted").
+        key={`${index}:${step.title}`}
         step={step}
         isLast={index === steps.length - 1}
         nextDone={steps[index + 1]?.state === 'done'}
@@ -201,11 +205,12 @@ const styles = StyleSheet.create({
   connectorGold: { backgroundColor: palette.gold },
   connectorGrey: { backgroundColor: palette.gray200 },
 
-  body: { flex: 1, paddingBottom: s(6) },
+  body: { flex: 1, minWidth: 0, paddingBottom: s(6) },
   titleRow: { flexDirection: 'row', alignItems: 'center' },
   title: font(11, '800', { color: palette.navy }),
   titleCurrent: font(11, '800', { color: palette.red }),
   titlePending: font(11, '800', { color: palette.slate400 }),
+  titleShrink: { flexShrink: 1 },
   badge: {
     marginLeft: s(6),
     paddingVertical: s(1),

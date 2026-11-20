@@ -9,16 +9,26 @@ import {
   type RouteHistory,
 } from '@utils/routeHistory';
 
-/** Whose route history: a trip's, or one GPS unit's day (IST `YYYY-MM-DD`). */
+/**
+ * Whose route history: a trip's, one GPS unit's day, or one driver's day
+ * (their phone's fixes and all) — days are IST `YYYY-MM-DD`.
+ */
 export type RouteHistorySubject =
   | { kind: 'trip'; tripId: string }
-  | { kind: 'unit'; registration: string; day: string };
+  | { kind: 'unit'; registration: string; day: string }
+  /** A driver's phone as a GPS unit — `vehicles/trackers/phone/:driverId/route-history`. */
+  | { kind: 'phone'; driverId: string; day: string }
+  | { kind: 'driver'; driverId: string; day: string };
 
 /** What loaded data is keyed by — a new trip or day reads as "loading" by itself. */
 export const subjectKey = (subject: RouteHistorySubject): string =>
   subject.kind === 'trip'
     ? `trip:${subject.tripId}`
-    : `unit:${subject.registration}:${subject.day}`;
+    : subject.kind === 'driver'
+      ? `driver:${subject.driverId}:${subject.day}`
+      : subject.kind === 'phone'
+        ? `phone:${subject.driverId}:${subject.day}`
+        : `unit:${subject.registration}:${subject.day}`;
 
 /** Read a history only while there is a subject; null reads nothing. */
 const keyOf = (subject: RouteHistorySubject | null): string | null =>
@@ -90,7 +100,11 @@ export function useRouteHistory(subject: RouteHistorySubject | null): RouteHisto
       const raw =
         asking.kind === 'trip'
           ? await routeHistoryService.trip(asking.tripId)
-          : await routeHistoryService.unit(asking.registration, asking.day);
+          : asking.kind === 'driver'
+            ? await routeHistoryService.driver(asking.driverId, asking.day)
+            : asking.kind === 'phone'
+              ? await routeHistoryService.phone(asking.driverId, asking.day)
+              : await routeHistoryService.unit(asking.registration, asking.day);
       if (!alive.current || wanted.current !== asked) {
         return;
       }

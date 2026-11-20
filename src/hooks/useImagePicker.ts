@@ -76,6 +76,24 @@ const offerSettings = (title: string, message: string) => {
   ]);
 };
 
+/**
+ * Lets the source sheet finish closing before the next thing opens.
+ *
+ * The sheet is a React Native `Modal` (a native window). Its caller closes it
+ * and launches the camera in the same breath, so the camera Activity could
+ * start while that window was still being torn down — and on the New
+ * Architecture that race could take the app down with it. Two animation frames
+ * let React commit the close; the short delay covers the native Modal's own
+ * dismissal, so the sheet is gone before the camera opens. Bounded, so it can
+ * never hang the camera.
+ */
+const afterSheetClosed = (): Promise<void> =>
+  new Promise(resolve => {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => setTimeout(resolve, 250)),
+    );
+  });
+
 /** Android needs an explicit runtime CAMERA grant; iOS uses Info.plist. */
 const ensureCameraPermission = async (): Promise<boolean> => {
   if (Platform.OS !== 'android') {
@@ -186,11 +204,24 @@ export const useImagePicker = () => {
     }
     setIsPicking(true);
     try {
+      // Let the source sheet finish closing before the camera window opens.
+      await afterSheetClosed();
       const res = await launchCamera({ ...sized(options), saveToPhotos: false });
       if (res.didCancel) {
         return [];
       }
       return handleResult(res.assets, res.errorCode, res.errorMessage);
+    } catch {
+      /*
+       * A native launch that rejects — a missing camera Activity, a provider
+       * the OEM wired differently — must surface as a message, never as an
+       * unhandled rejection that reaches the screen and takes the app with it.
+       */
+      Alert.alert(
+        'Could not open the camera',
+        'Please try again, or choose a photo or file from the phone instead.',
+      );
+      return [];
     } finally {
       setIsPicking(false);
     }
@@ -200,11 +231,25 @@ export const useImagePicker = () => {
     async (selectionLimit = 1, options?: PickOptions): Promise<PickedImage[]> => {
       setIsPicking(true);
       try {
+        /*
+         * Same race the camera guards against: the gallery opens a native
+         * window too, and launching it while the source sheet's `Modal` is
+         * still being torn down could crash on the New Architecture. The camera
+         * path waited and this one did not — which is the kind of difference
+         * that shows up as "the gallery crashes on some phones". Wait here too.
+         */
+        await afterSheetClosed();
         const res = await launchImageLibrary({ ...sized(options), selectionLimit });
         if (res.didCancel) {
           return [];
         }
         return handleResult(res.assets, res.errorCode, res.errorMessage);
+      } catch {
+        Alert.alert(
+          'Could not open the gallery',
+          'Please try again, or take a photo or choose a file instead.',
+        );
+        return [];
       } finally {
         setIsPicking(false);
       }

@@ -1,12 +1,14 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   AppHeader,
   BlinkDot,
+  Button,
   Card,
   AssignVehicleDialog,
   Content,
@@ -14,7 +16,9 @@ import {
   ALL_TIME,
   dateRangeParams,
   type DateRange,
+  HighlightText,
   Icon,
+  ListSearchBar,
   ListState,
   PaperList,
   Screen,
@@ -30,8 +34,8 @@ import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { driverService, vehicleService } from '@services/fleet.service';
 import type { AdminDriver } from '@services/fleet.service';
-import { useDebounced } from '@hooks/useDebounced';
 import { useListExport } from '@hooks/useListExport';
+import { useListSearch } from '@hooks/useListSearch';
 import { usePagedList } from '@hooks/usePagedList';
 import { driverPapers, type KeyPaper } from '@utils/fleetPapers';
 import {
@@ -42,6 +46,7 @@ import {
 } from '@utils/fleetLists';
 import { fetchAllPages, nearBottom, showingLine } from '@utils/paging';
 import { driverExportTable } from '@utils/fleetExport';
+import { SEARCH_HINT, noMatchTitle } from '@utils/searchMatch';
 
 /**
  * Screen 10 — Drivers List.
@@ -108,6 +113,7 @@ function toRow(driver: AdminDriver, now: Date): DriverRow {
 
   const vehicle = driver.vehicle as { registration?: string } | null;
   const rating = Number(driver.rating ?? 0);
+  // Completed trips: `totalTrips` rises only when the office approves one.
   const trips = Number(driver.totalTrips ?? 0);
 
   // The DL document's dates, or the driver's own `licenceValid` for a licence
@@ -126,12 +132,11 @@ function toRow(driver: AdminDriver, now: Date): DriverRow {
     score: `${rating.toFixed(1)} ★ RATING`,
     scoreColor:
       rating >= 4.5 ? palette.green : rating >= 4 ? palette.gold : palette.red,
-    meta: [user.mobile, `${trips} trip${trips === 1 ? '' : 's'}`]
+    meta: [user.mobile, `${trips} completed`]
       .filter(Boolean)
       .join(' · '),
-    vehicle: vehicle?.registration
-      ? `${vehicle.registration}${onTrip ? ' · IN TRIP' : ''}`
-      : undefined,
+    // The plate alone: being on a trip is said once, by the pill beside it.
+    vehicle: vehicle?.registration ?? undefined,
     onTrip,
     // A lapsed licence puts the red rail on the card, so it stands out in a
     // scroll of drivers before anyone reads a date.
@@ -144,15 +149,14 @@ export const DriversScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
-  const [query, setQuery] = useState('');
-  const search = useDebounced(query.trim());
+  const { query, setQuery, term, settling } = useListSearch();
   const [tab, setTab] = useState<'all' | DriverStatus>('all');
   const [sort, setSort] = useState('name');
   const [range, setRange] = useState<DateRange>(ALL_TIME);
 
   const filters = useMemo(
-    () => ({ status: tab, sort, search, ...dateRangeParams(range) }),
-    [tab, sort, search, range],
+    () => ({ status: tab, sort, search: term, ...dateRangeParams(range) }),
+    [tab, sort, term, range],
   );
 
   const list = usePagedList<AdminDriver>(
@@ -166,6 +170,17 @@ export const DriversScreen: React.FC = () => {
     const now = new Date();
     return list.items.map(driver => toRow(driver, now));
   }, [list.items]);
+
+  const narrowed = tab !== 'all' || range.preset !== 'all';
+  /* A chip or the joined window may be all that hides the match — look wider. */
+  const searchAll = useCallback(() => {
+    setTab('all');
+    setRange(ALL_TIME);
+  }, []);
+  /* Never "No driver matches" for a term the server has not been asked yet. */
+  const searching = settling && rows.length === 0;
+  const noMatch =
+    Boolean(term) && !list.loading && !searching && !list.error && rows.length === 0;
 
   // The API's own tally, which covers the whole roster rather than this page.
   const counts = (list.meta?.counts ?? {}) as Record<string, number>;
@@ -255,30 +270,14 @@ export const DriversScreen: React.FC = () => {
         onRightPress={exporter.start}
       />
 
-      <View style={styles.searchWrap}>
-        <View style={styles.search}>
-          <Icon name="search" size={16} color={palette.slate400} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search name, mobile, DL..."
-            placeholderTextColor={palette.slate400}
-            style={styles.searchInput}
-            accessibilityLabel="Search drivers"
-            autoCorrect={false}
-          />
-          {query ? (
-            <Pressable
-              onPress={() => setQuery('')}
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              hitSlop={s(6)}
-            >
-              <Icon name="x" size={14} color={palette.slate400} />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      <ListSearchBar
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search driver name, mobile, DL, vehicle no. (last 4 digits)…"
+        busy={settling || (list.loading && !!term)}
+        accessibilityLabel="Search drivers"
+        style={styles.searchBar}
+      />
 
       <View style={styles.chipRow}>
         <FilterChips
@@ -302,7 +301,6 @@ export const DriversScreen: React.FC = () => {
       <Content
         padding={12}
         contentStyle={styles.contentTop}
-        safeBottom
         scrollEventThrottle={200}
         onScroll={e => {
           if (nearBottom(e.nativeEvent)) {
@@ -312,18 +310,36 @@ export const DriversScreen: React.FC = () => {
         refreshControl={<RefreshControl refreshing={list.refreshing} onRefresh={refetch} />}
       >
         <ListState
-          loading={list.loading}
+          loading={list.loading || searching}
+          loadingLabel={query.trim() ? 'Searching…' : undefined}
           error={list.error}
           empty={rows.length === 0}
           what="drivers"
-          emptyIcon="user-plus"
+          emptyIcon={term ? 'package-search' : 'user-plus'}
+          emptyTitle={term ? noMatchTitle('driver', term) : undefined}
           emptyHint={
-            search || tab !== 'all' || range.preset !== 'all'
-              ? 'No drivers match these filters.'
-              : 'Add a driver with the + button to get started.'
+            term
+              ? SEARCH_HINT
+              : narrowed
+                ? 'No drivers match these filters.'
+                : 'Add a driver with the + button to get started.'
           }
           onRetry={refetch}
         />
+        {noMatch && narrowed ? (
+          <Button
+            label="Search all drivers"
+            variant="outline"
+            icon="search"
+            iconSize={12}
+            padding={8}
+            paddingHorizontal={14}
+            fontSize={10}
+            borderColor={palette.border}
+            onPress={searchAll}
+            style={styles.searchAll}
+          />
+        ) : null}
 
         {rows.map(driver => (
           <Card
@@ -361,9 +377,12 @@ export const DriversScreen: React.FC = () => {
 
               <View style={styles.body}>
                 <View style={styles.head}>
-                  <Text style={styles.name} numberOfLines={1}>
-                    {driver.name}
-                  </Text>
+                  <HighlightText
+                    text={driver.name}
+                    query={term}
+                    style={styles.name}
+                    numberOfLines={1}
+                  />
                   <Text
                     style={[styles.score, { color: driver.scoreColor }]}
                     numberOfLines={1}
@@ -372,9 +391,12 @@ export const DriversScreen: React.FC = () => {
                   </Text>
                 </View>
 
-                <Text style={styles.meta} numberOfLines={1}>
-                  {driver.meta}
-                </Text>
+                <HighlightText
+                  text={driver.meta}
+                  query={term}
+                  style={styles.meta}
+                  numberOfLines={1}
+                />
 
                 <PaperList papers={driver.licence} style={styles.licence} />
 
@@ -386,14 +408,14 @@ export const DriversScreen: React.FC = () => {
                         size={12}
                         color={driver.onTrip ? palette.navy : palette.slate500}
                       />
-                      <Text
+                      <HighlightText
+                        text={driver.vehicle}
+                        query={term}
                         style={
                           driver.onTrip ? styles.vehicleOn : styles.vehicleOff
                         }
                         numberOfLines={1}
-                      >
-                        {driver.vehicle}
-                      </Text>
+                      />
                     </View>
                   ) : (
                     <Text style={styles.noVehicle}>No vehicle assigned</Text>
@@ -408,6 +430,12 @@ export const DriversScreen: React.FC = () => {
                       ) : (
                         <View style={styles.offlineDot} />
                       )}
+                      {/*
+                        The web roster's three states — Online, On Trip,
+                        Offline. A driver on a trip read ONLINE here, with
+                        "IN TRIP" tacked onto the plate, a name the panel
+                        never uses.
+                      */}
                       <Text
                         style={
                           driver.online
@@ -415,7 +443,11 @@ export const DriversScreen: React.FC = () => {
                             : styles.pillOfflineText
                         }
                       >
-                        {driver.online ? 'ONLINE' : 'OFFLINE'}
+                        {driver.onTrip
+                          ? 'ON TRIP'
+                          : driver.online
+                            ? 'ONLINE'
+                            : 'OFFLINE'}
                       </Text>
                     </View>
                   ) : (
@@ -477,7 +509,7 @@ export const DriversScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  searchWrap: {
+  searchBar: {
     /*
      * Asymmetric on purpose.
      *
@@ -489,33 +521,19 @@ const styles = StyleSheet.create({
      */
     paddingTop: s(10),
     paddingBottom: s(7),
-    paddingHorizontal: s(12),
-    backgroundColor: palette.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: palette.border,
   },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: s(9),
-    paddingHorizontal: s(11),
-    backgroundColor: palette.screenBg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-    borderRadius: radius.lg,
-  },
-  searchInput: {
-    flex: 1,
-    padding: 0,
-    marginLeft: s(8),
-    ...font(11, '600', { color: palette.navy }),
-  },
+  searchAll: { alignSelf: 'center', width: 'auto', marginBottom: s(12) },
 
   chipRow: { flexDirection: 'row', alignItems: 'center', paddingRight: s(12) },
   chipsFlex: { flex: 1, paddingRight: s(8) },
   sort: { width: s(96), marginTop: s(10) },
 
-  contentTop: { paddingTop: s(10) },
+  /*
+   * Room under the last driver for the FAB (20 up, 44 tall), or it covers
+   * that card's pill and Assign button at the end of the list. A tab screen —
+   * the tab bar below already clears the gesture bar, so no inset is added.
+   */
+  contentTop: { paddingTop: s(10), paddingBottom: s(20 + 44 + 12) },
 
   row: { flexDirection: 'row', alignItems: 'flex-start' },
   avatar: {

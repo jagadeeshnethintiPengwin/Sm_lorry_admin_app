@@ -39,3 +39,19 @@ export function poolLabel(name: string, driver: { offDuty?: boolean; status?: un
       ? `${name} — on trip`
       : `${name} — online`;
 }
+
+/**
+ * Whether an approval was refused because the driver is off duty — the one
+ * refusal the office may overrule with `assignOffDuty`.
+ *
+ * The server words it "<name> has signed off. Assign anyway to call them back
+ * on duty." and sends no code. This matched "off duty" only, so the refusal
+ * never met it: the operator got a dead-end error instead of the "Assign
+ * anyway" prompt. Older wording ("off duty") still counts.
+ */
+export function isOffDutyRefusal(message: unknown): boolean {
+  return (
+    typeof message === 'string' &&
+    /signed off|off[\s-]duty|assign anyway/i.test(message)
+  );
+}

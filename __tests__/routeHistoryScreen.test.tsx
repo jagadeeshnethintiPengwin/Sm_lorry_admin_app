@@ -4,10 +4,16 @@
  * flying the map there with its card — Prev / Next, and a re-tap flying back
  * rather than closing — the calm "coming soon" for an older server's 404,
  * the error with its retry, the empty day, the once-a-minute re-read while
- * live (keeping the picked stop), and "Play route".
+ * live (keeping the picked stop), and "Play route". The line: one clean
+ * "Completed" path (no holes, dashes or arrows) and, for a running trip, its
+ * planned road on to the drop "To complete". The GPS points: an optional
+ * diagnostic, off by default — a dot per fix when switched on, never a gap
+ * line or a legend key — a tapped dot's card (one card at a time with the
+ * stops) — and a driver's day.
  */
 const mockTrip = jest.fn();
 const mockUnit = jest.fn();
+const mockDriverHistory = jest.fn();
 const mockNavigate = jest.fn();
 const mockPush = jest.fn();
 const mockGoBack = jest.fn();
@@ -35,6 +41,7 @@ jest.mock('@services/routeHistory.service', () => ({
   routeHistoryService: {
     trip: (...a: unknown[]) => mockTrip(...a),
     unit: (...a: unknown[]) => mockUnit(...a),
+    driver: (...a: unknown[]) => mockDriverHistory(...a),
   },
 }));
 /*
@@ -98,21 +105,30 @@ jest.mock('react-native-maps', () => {
   const RN = require('react-native');
   const ReactLib = require('react');
   const MapView = ReactLib.forwardRef(
-    ({ children, onMapReady }: { children?: unknown; onMapReady?: () => void }, ref: unknown) => {
+    (
+      { children, onMapReady, onPress }: { children?: unknown; onMapReady?: () => void; onPress?: unknown },
+      ref: unknown,
+    ) => {
       ReactLib.useImperativeHandle(ref, () => ({
         animateToRegion: mockAnimate,
         fitToCoordinates: mockFit,
       }));
       ReactLib.useEffect(() => onMapReady?.(), [onMapReady]);
-      return ReactLib.createElement(RN.View, { testID: 'map' }, children);
+      return ReactLib.createElement(RN.View, { testID: 'map', onMapPress: onPress }, children);
     },
   );
   const Polyline = (props: Record<string, unknown>) =>
     ReactLib.createElement(RN.View, { testID: 'planned-road', ...props });
+  const Circle = (props: Record<string, unknown>) =>
+    ReactLib.createElement(RN.View, { testID: 'circle', ...props });
+  const Marker = ({ children, ...props }: { children?: unknown }) =>
+    ReactLib.createElement(RN.View, { testID: 'marker', ...props }, children);
   return {
     __esModule: true,
     default: MapView,
     Polyline,
+    Circle,
+    Marker,
     PROVIDER_DEFAULT: undefined,
     PROVIDER_GOOGLE: 'google',
   };
@@ -124,6 +140,7 @@ jest.mock('@components/map', () => {
   return {
     MapTypeToggle: () => null,
     PathLines: (props: Record<string, unknown>) => h(RN.View, { testID: 'path', ...props }),
+    LineSticker: (props: Record<string, unknown>) => h(RN.View, { testID: 'to-complete', ...props }),
     TruckMarker: (props: Record<string, unknown>) => h(RN.View, { testID: 'truck', ...props }),
     StopPin: ({ text, onPress, ongoing, label }: { text: string; onPress?: () => void; ongoing?: boolean; label?: string | null }) =>
       h(RN.Pressable, { onPress, accessibilityLabel: `Pin ${text}`, testID: `pin-${text}`, ongoing, label }),
@@ -135,6 +152,7 @@ import { Text } from 'react-native';
 import TestRenderer, { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { RouteHistoryScreen } from '../src/screens/RouteHistoryScreen';
+import { setShowGpsPoints } from '../src/hooks/useShowGpsPoints';
 
 /* ---------------------------------------------------------------- data */
 
@@ -272,13 +290,14 @@ describe('Route history — a trip', () => {
     expect(says(root, 'Ran for')).toBe(true);
     expect(says(root, 'Place 3')).toBe(true);
     expect(stopRows(root)).toEqual(['Stop 3', 'Stop 2', 'Stop 1']);
-    // The line goes to the map with its guessed road and its hole.
+    // The line goes to the map whole — the guessed point is just part of it.
     const path = root.find(node => node.props.testID === 'path' && Array.isArray(node.props.points));
+    expect(path.props.points).toHaveLength(3);
     expect(path.props.points[1]).toEqual({ latitude: 17.71, longitude: 83.21, est: true });
-    expect(path.props.breaks).toEqual([2]);
-    // The legend explains both.
-    expect(says(root, 'No GPS · road estimated')).toBe(true);
-    expect(says(root, 'No GPS signal')).toBe(true);
+    // The legend keys the line by its colour, nothing about guesses or holes.
+    expect(says(root, 'Completed')).toBe(true);
+    expect(says(root, 'No GPS · road estimated')).toBe(false);
+    expect(says(root, 'No GPS signal')).toBe(false);
     // Not live: no truck.
     expect(hosts(root, 'truck')).toHaveLength(0);
   });
@@ -465,29 +484,59 @@ describe('Route history — what the driver said, and the road planned', () => {
     expect(root.findAll(n => n.type === Text && textOf(n) === 'Driver: Lunch').length).toBeGreaterThan(1);
   });
 
-  it("draws the trip's planned road faded under the line, and keys it", async () => {
-    // Google's own example polyline — three points. A trip of its own: the
-    // planned road is cached for the session, and earlier trips had none.
+  /*
+   * Google's own example polyline — three points — with the lorry halfway
+   * along its first segment. A trip of its own: the planned road is cached
+   * for the session, and earlier trips had none.
+   */
+  const ROAD = { version: 'v1', polyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@', lengthKm: 500 };
+  const PROGRESS = { version: 'v1', index: 0, lat: 39.6, lng: -120.575, alongKm: 125, lengthKm: 500 };
+
+  it("draws a running trip's road from the lorry to the drop as to complete, and keys it", async () => {
     mockParams = { tripId: 't-road', reference: 'SMT-202' };
-    mockRoute.mockResolvedValue({ version: 'v1', polyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@', lengthKm: 500 });
+    mockRoute.mockResolvedValue(ROAD);
+    mockTracking.mockResolvedValue({ halts: [], routeProgress: PROGRESS });
+    mockTrip.mockResolvedValue({ ...HISTORY, live: true });
     const root = await render();
     expect(mockRoute).toHaveBeenCalledWith('t-road');
     await act(async () => {
       await Promise.resolve();
     });
-    const road = hosts(root, 'planned-road');
-    expect(road).toHaveLength(1);
-    expect(road[0].props.coordinates).toHaveLength(3);
-    expect(road[0].props.strokeColor).toBe('rgba(250,204,21,0.55)');
-    expect(says(root, 'Planned road')).toBe(true);
+    const ahead = hosts(root, 'to-complete');
+    expect(ahead).toHaveLength(1);
+    expect(ahead[0].props.tone).toBe('toComplete');
+    // From the lorry's point on the road, then the road's last two points.
+    expect(ahead[0].props.coordinates).toHaveLength(3);
+    expect(ahead[0].props.coordinates[0]).toEqual({ latitude: 39.6, longitude: -120.575 });
+    expect(says(root, 'Completed')).toBe(true);
+    expect(says(root, 'To complete')).toBe(true);
+    expect(says(root, 'Planned road')).toBe(false);
+    // No faded whole-road reference any more.
+    expect(hosts(root, 'planned-road')).toHaveLength(0);
   });
 
-  it('pins the stops with grey holes and arrows along the line', async () => {
+  it('draws a finished trip all completed — nothing to complete', async () => {
+    mockParams = { tripId: 't-road', reference: 'SMT-202' };
+    mockRoute.mockResolvedValue(ROAD);
+    mockTracking.mockResolvedValue({ halts: [], routeProgress: PROGRESS });
+    const root = await render();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hosts(root, 'to-complete')).toHaveLength(0);
+    expect(hosts(root, 'path')).toHaveLength(1);
+    expect(says(root, 'Completed')).toBe(true);
+    expect(says(root, 'To complete')).toBe(false);
+  });
+
+  it('draws the line as one clean path — no gaps, dots or arrows ride on it', async () => {
     const root = await render();
     const path = hosts(root, 'path')[0];
-    expect(path.props.gapColor).toBe('#64748b');
-    expect(path.props.mapReady).toBe(true);
-    expect('arrowSpacingKm' in path.props).toBe(true);
+    expect(path.props).not.toHaveProperty('breaks');
+    expect(path.props).not.toHaveProperty('gapColor');
+    expect(path.props).not.toHaveProperty('arrowSpacingKm');
+    // Nothing else is drawn as a line.
+    expect(hosts(root, 'planned-road')).toHaveLength(0);
   });
 });
 
@@ -525,5 +574,127 @@ describe('Route history — a GPS unit’s day', () => {
       plate: 'AP31TE6165',
       day: '2026-10-03',
     });
+  });
+});
+
+describe('Route history — GPS points', () => {
+  /* 20:09:41 IST on 4 Oct, and the fixes either side of an 81-minute silence. */
+  const SIGNALS = {
+    points: [
+      { lat: 17.7, lng: 83.2, at: ist('20:09'), accuracyM: 12, source: 'app' },
+      { lat: 17.705, lng: 83.205, at: ist('20:15'), accuracyM: 240, source: 'native' },
+      { lat: 17.71, lng: 83.21, at: ist('21:36'), accuracyM: 8, source: 'gps', replay: true, delaySec: 300 },
+    ],
+    gaps: [{ from: ist('20:15'), to: ist('21:36'), minutes: 81 }],
+  };
+  const GAP_LABEL = 'No signal 20:15 → 21:36 · 1 h 21 min';
+  const pointCard = (root: ReactTestInstance) => hosts(root, 'signal-point-card');
+  const circles = (root: ReactTestInstance) => hosts(root, 'circle');
+  const tapMap = (root: ReactTestInstance, latitude: number, longitude: number, action = 'press') =>
+    act(() =>
+      hosts(root, 'map')[0].props.onMapPress({ nativeEvent: { coordinate: { latitude, longitude }, action } }),
+    );
+  const toggle = (root: ReactTestInstance) =>
+    root.find(node => typeof node.type === 'string' && node.props.testID === 'gps-points-toggle');
+
+  beforeEach(() => {
+    mockTrip.mockResolvedValue({ ...HISTORY, signals: SIGNALS });
+  });
+  // The switch is remembered for the session — leave it off for the next test.
+  afterEach(() => setShowGpsPoints(false));
+
+  it('keeps the dots off by default — nothing but the line — with the switch to show them', async () => {
+    const root = await render();
+    expect(says(root, 'Show GPS points')).toBe(true);
+    expect(saysPart(root, '3 points')).toBe(true);
+    // Gaps are not drawn, so the switch does not count them either.
+    expect(saysPart(root, 'gap')).toBe(false);
+    expect(toggle(root).props.accessibilityState).toEqual({ checked: false });
+    expect(circles(root)).toHaveLength(0);
+    expect(hosts(root, 'planned-road')).toHaveLength(0);
+  });
+
+  it('switched on, dots every fix — never a gap line, its label or a legend key', async () => {
+    const root = await render();
+    press(root, 'Show GPS points');
+    expect(toggle(root).props.accessibilityState).toEqual({ checked: true });
+    // Three dots, and a ring round the one unsure by 240 m.
+    expect(circles(root)).toHaveLength(4);
+    const fills = circles(root).map(c => c.props.fillColor);
+    expect(fills).toContain('rgba(13,38,71,0.95)'); // the phone, navy
+    expect(fills).toContain('rgba(13,148,136,0.4)'); // the GPS unit, teal, replayed
+    // The silence is not drawn: no red dashed line, no label.
+    expect(hosts(root, 'planned-road')).toHaveLength(0);
+    expect(says(root, GAP_LABEL)).toBe(false);
+    expect(says(root, 'GPS point')).toBe(false);
+    expect(says(root, 'No signal > 5 min')).toBe(false);
+    // And off again.
+    press(root, 'Show GPS points');
+    expect(toggle(root).props.accessibilityState).toEqual({ checked: false });
+    expect(circles(root)).toHaveLength(0);
+  });
+
+  it("opens a tapped dot's card — one card at a time with the stops", async () => {
+    const root = await render();
+    press(root, 'Show GPS points');
+    tapMap(root, 17.71, 83.2101);
+    expect(pointCard(root)).toHaveLength(1);
+    expect(says(root, 'GPS POINT')).toBe(true);
+    expect(says(root, '21:36:00 IST · 4 Oct')).toBe(true);
+    expect(says(root, 'Lorry GPS unit')).toBe(true);
+    expect(says(root, 'Replayed')).toBe(true);
+    expect(says(root, 'Late')).toBe(true);
+    // The picked dot is ringed.
+    expect(circles(root).filter(c => c.props.strokeWidth === 2.5)).toHaveLength(1);
+
+    // A stop closes it, and a dot closes the stop's.
+    pressRow(root, 'Stop 2');
+    expect(pointCard(root)).toHaveLength(0);
+    expect(card(root)).toHaveLength(1);
+    tapMap(root, 17.7, 83.2);
+    expect(card(root)).toHaveLength(0);
+    expect(says(root, '20:09:00 IST · 4 Oct')).toBe(true);
+
+    // A marker's own tap is the marker's; a tap on nothing closes the card.
+    tapMap(root, 10, 70, 'marker-press');
+    expect(pointCard(root)).toHaveLength(1);
+    tapMap(root, 10, 70);
+    expect(pointCard(root)).toHaveLength(0);
+
+    tapMap(root, 17.7, 83.2);
+    press(root, 'Close GPS point details');
+    expect(pointCard(root)).toHaveLength(0);
+  });
+
+  it('draws no dots and offers no switch for a server that sends no signals', async () => {
+    mockTrip.mockResolvedValue(HISTORY);
+    const root = await render();
+    expect(says(root, 'Show GPS points')).toBe(false);
+    expect(circles(root)).toHaveLength(0);
+    tapMap(root, 17.7, 83.2);
+    expect(pointCard(root)).toHaveLength(0);
+  });
+});
+
+describe('Route history — a driver’s day', () => {
+  beforeEach(() => {
+    mockParams = { driverId: 'd1', day: '2026-10-03', name: 'Ramesh Kumar' };
+    mockDriverHistory.mockResolvedValue({ ...HISTORY, tripId: undefined, reference: undefined, day: '2026-10-03' });
+  });
+
+  it("reads the driver's day, with the day picker and the driver's name", async () => {
+    const root = await render();
+    expect(mockDriverHistory).toHaveBeenLastCalledWith('d1', '2026-10-03');
+    expect(mockUnit).not.toHaveBeenCalled();
+    expect(saysPart(root, 'Ramesh Kumar · ')).toBe(true);
+    expect(root.findAll(node => node.props.accessibilityLabel === 'Previous day').length).toBeGreaterThan(0);
+    // A driver's day is their phone's road, not a lorry's replay.
+    expect(says(root, 'Play route')).toBe(false);
+  });
+
+  it('says when the driver moved nowhere that day', async () => {
+    mockDriverHistory.mockResolvedValue({ live: false, summary: { km: 0, runningMinutes: 0, stops: 0, stoppedMinutes: 0 }, segments: [], stops: [], path: [] });
+    const root = await render();
+    expect(says(root, 'No movement recorded for this driver on this day.')).toBe(true);
   });
 });

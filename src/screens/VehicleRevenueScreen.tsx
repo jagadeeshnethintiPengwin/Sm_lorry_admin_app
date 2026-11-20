@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -39,10 +39,18 @@ type Rt = RouteProp<RootStackParamList, 'VehicleRevenue'>;
 export const VehicleRevenueScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { params } = useRoute<Rt>();
-  const { data, loading, error, refetch } = useApi<VehicleRevenue>(
+  const { data, loading, refreshing, error, refetch } = useApi<VehicleRevenue>(
     () => recordService.vehicleRevenue(params.vehicleId),
     [params.vehicleId],
   );
+  /*
+   * The lists read defensively: the service hands the reply over as sent, and
+   * an older server (or a lorry with no history) that leaves either list out
+   * would otherwise crash the screen on `.length`.
+   */
+  const byMonth = data?.byMonth ?? [];
+  const entries = data?.entries ?? [];
+  const count = Number(data?.count ?? 0);
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -52,7 +60,11 @@ export const VehicleRevenueScreen: React.FC = () => {
         showBack
         onBackPress={navigation.goBack}
       />
-      <Content padding={12} safeBottom>
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refetch} />}
+      >
         <ListState
           loading={loading}
           error={error}
@@ -67,11 +79,11 @@ export const VehicleRevenueScreen: React.FC = () => {
               <Text style={styles.kicker}>TOTAL REVENUE</Text>
               <Text style={styles.total}>{rupees(data.total)}</Text>
               <Text style={styles.count}>
-                {data.count} delivered trip{data.count === 1 ? '' : 's'}
+                {count} delivered trip{count === 1 ? '' : 's'}
               </Text>
-              {data.byMonth.length > 0 ? (
+              {byMonth.length > 0 ? (
                 <View style={styles.chips}>
-                  {data.byMonth.map(m => (
+                  {byMonth.map(m => (
                     <View key={m.month} style={styles.chip}>
                       <Text style={styles.chipText}>
                         {m.label} · {rupees(m.amount)}
@@ -82,7 +94,7 @@ export const VehicleRevenueScreen: React.FC = () => {
               ) : null}
             </Card>
 
-            {data.entries.length === 0 ? (
+            {entries.length === 0 ? (
               <Card padding={16}>
                 <View style={styles.empty}>
                   <IconWell
@@ -101,7 +113,7 @@ export const VehicleRevenueScreen: React.FC = () => {
               </Card>
             ) : (
               <Card padding={0} clip>
-                {data.entries.map((entry, index) => (
+                {entries.map((entry, index) => (
                   <Pressable
                     key={entry.tripId}
                     onPress={() => navigation.navigate('TripDetails', { tripId: entry.tripId })}

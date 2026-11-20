@@ -49,7 +49,7 @@ export type ProgressBarProps = {
 };
 
 const ProgressBarComponent: React.FC<ProgressBarProps> = ({
-  progress,
+  progress: rawProgress,
   height = 5,
   borderRadius = 3,
   trackColor = 'rgba(255,255,255,0.15)',
@@ -60,6 +60,15 @@ const ProgressBarComponent: React.FC<ProgressBarProps> = ({
   onComplete,
   style,
 }) => {
+  /*
+   * Clamped, and 0 for a value that is not a number. Progress is usually a
+   * ratio worked out from server figures (covered / total km), and a missing
+   * total makes it NaN or Infinity — which became a `NaN%` width and a NaN
+   * accessibility value rather than an empty bar.
+   */
+  const progress = Number.isFinite(rawProgress)
+    ? Math.max(0, Math.min(1, rawProgress))
+    : 0;
   const value = useSharedValue(duration === 0 ? progress : 0);
 
   // Kept in a ref so the worklet callback never captures a stale closure and

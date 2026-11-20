@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import {
+  Linking,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -9,6 +17,7 @@ import {
   AppHeader,
   Button,
   Card,
+  ConfirmDialog,
   Content,
   Icon,
   IconWell,
@@ -69,9 +78,10 @@ export const CustomerDetailsScreen: React.FC = () => {
    * call button. An operator checking who they were about to ring was reading
    * somebody else's record.
    */
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, error, refreshing, refetch } = useApi(
     () => customerService.get(customerId),
     [customerId],
+    { cacheKey: 'customer' },
   );
 
   /*
@@ -96,8 +106,11 @@ export const CustomerDetailsScreen: React.FC = () => {
   const recent = useApi(
     () => customerRecordService.shipments(customerId),
     [customerId],
+    { cacheKey: 'customer-shipments' },
   );
-  const stats = useApi(() => customerRecordService.stats(customerId), [customerId]);
+  const stats = useApi(() => customerRecordService.stats(customerId), [customerId], {
+    cacheKey: 'customer-stats',
+  });
   const wallet = useApi(() => customerRecordService.wallet(customerId), [customerId]);
   const shipments = recent.data?.items ?? [];
   const totalBilled = recent.data?.totalBilled ?? 0;
@@ -113,6 +126,16 @@ export const CustomerDetailsScreen: React.FC = () => {
       .filter(Boolean)
       .join(', ') || 'No address on file';
   const tripCount: number = Number(customer?._count?.bookings ?? 0);
+
+  /*
+   * The year they joined, or a dash. `new Date(…)` of a value it cannot read
+   * is an Invalid Date, whose year drew as "NaN" in the SINCE cell.
+   */
+  const sinceDate = customer?.since ? new Date(String(customer.since)) : null;
+  const sinceYear =
+    sinceDate && !Number.isNaN(sinceDate.getTime())
+      ? String(sinceDate.getFullYear())
+      : '—';
 
   const initials = company
     .split(/\s+/)
@@ -183,25 +206,46 @@ export const CustomerDetailsScreen: React.FC = () => {
    * unverified, and a trip cannot be assigned to their booking until this is
    * set — the same gate the web panel enforces, driven from here on the phone.
    */
+  const [toast, setToast] = useState<{
+    message: string;
+    tone: 'success' | 'error';
+  } | null>(null);
+  const hideToast = useCallback(() => setToast(null), []);
+
+  /*
+   * A refusal is said, in the server's words. There was no `catch`: the
+   * button stopped spinning, the account stayed as it was, and the rejection
+   * surfaced only as an unhandled-promise warning nobody on the phone sees.
+   */
   const [verifying, setVerifying] = useState(false);
+  /*
+   * Un-verifying asks first. It stops trips being assigned to the customer's
+   * bookings, and it went through on a single tap of a button beside Block —
+   * the web's bug B17, which the app had too.
+   */
+  const [confirmUnverify, setConfirmUnverify] = useState(false);
   const verifyAccount = useCallback(
     async (next: boolean) => {
       setVerifying(true);
       try {
         await customerService.verify(customerId, next);
         await refetch();
+      } catch (failure) {
+        setToast({
+          message:
+            failure instanceof Error && failure.message
+              ? failure.message
+              : next
+                ? 'Could not verify the account. Try again.'
+                : 'Could not un-verify the account. Try again.',
+          tone: 'error',
+        });
       } finally {
         setVerifying(false);
       }
     },
     [customerId, refetch],
   );
-
-  const [toast, setToast] = useState<{
-    message: string;
-    tone: 'success' | 'error';
-  } | null>(null);
-  const hideToast = useCallback(() => setToast(null), []);
 
   /*
    * Blocking, not deleting: the office stops a customer without losing their
@@ -291,6 +335,51 @@ export const CustomerDetailsScreen: React.FC = () => {
     }
   }, [customer, customerId, invoiceBusy]);
 
+  /*
+   * Pull to refresh re-reads the account and everything drawn from it — its
+   * shipments, the tally and the bills and photos.
+   */
+  const refetchRecent = recent.refetch;
+  const refetchWallet = wallet.refetch;
+  const refreshAll = useCallback(() => {
+    refetch();
+    refetchRecent();
+    refetchStats();
+    refetchWallet();
+  }, [refetch, refetchRecent, refetchStats, refetchWallet]);
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing} onRefresh={refreshAll} />
+  );
+
+  /*
+   * Nothing but the state until the account has been read. The profile used
+   * to be drawn under the spinner — and under "Could not load customer" — as
+   * a "—" company with GST NOT VERIFIED, ₹0 billed and live Edit / New
+   * Booking buttons, which read as a real (and empty) account.
+   */
+  if (!customer) {
+    return (
+      <Screen backgroundColor={palette.white}>
+        <AppHeader
+          title="Customer Profile"
+          showBack
+          onBackPress={navigation.goBack}
+        />
+        <Content padding={0} safeBottom refreshControl={refreshControl}>
+          <ListState
+            loading={loading}
+            error={error}
+            empty={!loading && !error}
+            what="customer"
+            emptyIcon="users"
+            emptyHint="This customer could not be found."
+            onRetry={refetch}
+          />
+        </Content>
+      </Screen>
+    );
+  }
+
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
@@ -299,16 +388,12 @@ export const CustomerDetailsScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content padding={0}>
-        <ListState
-          loading={loading}
-          error={error}
-          empty={!loading && !error && !customer}
-          what="customer"
-          emptyIcon="users"
-          emptyHint="This customer could not be found."
-          onRetry={refetch}
-        />
+      {/* Clear of the gesture bar, so the last actions are never under it. */}
+      <Content padding={0} safeBottom refreshControl={refreshControl}>
+        {/* A re-read that failed, over the account last read. */}
+        {error ? (
+          <ListState error={error} what="customer" onRetry={refetch} />
+        ) : null}
 
         {/* Customer hero */}
         <LinearGradient
@@ -355,8 +440,13 @@ export const CustomerDetailsScreen: React.FC = () => {
                     GST status is exactly what an operator would rely on when
                     deciding whether to raise a tax invoice.
                   */}
+                  {/*
+                    And only GST when there is a GSTIN: a verified account with
+                    none on file read "GST VERIFIED" beside "GSTIN Not
+                    provided" — the very claim this chip must not make.
+                  */}
                   <Text style={styles.verifiedText}>
-                    {verified ? 'GST VERIFIED' : 'NOT VERIFIED'}
+                    {verified ? (gstin ? 'GST VERIFIED' : 'VERIFIED') : 'NOT VERIFIED'}
                   </Text>
                 </View>
                 {/* Signed out and kept out — said where the name is. */}
@@ -394,17 +484,12 @@ export const CustomerDetailsScreen: React.FC = () => {
               <Text style={styles.statLabel}>BOOKINGS</Text>
             </View>
             <View style={[styles.stat, styles.statDivider]}>
-              <Text style={styles.statValueGold}>
-                {verified ? 'YES' : 'NO'}
-              </Text>
+              {/* Whether a GSTIN is on file — not whether the account is verified. */}
+              <Text style={styles.statValueGold}>{gstin ? 'YES' : 'NO'}</Text>
               <Text style={styles.statLabel}>GST</Text>
             </View>
             <View style={styles.stat}>
-              <Text style={styles.statValue}>
-                {customer?.since
-                  ? new Date(customer.since as string).getFullYear()
-                  : '—'}
-              </Text>
+              <Text style={styles.statValue}>{sinceYear}</Text>
               <Text style={styles.statLabel}>SINCE</Text>
             </View>
           </View>
@@ -475,11 +560,18 @@ export const CustomerDetailsScreen: React.FC = () => {
 
               <Pressable
                 onPress={call}
+                // No number, nothing to ring — greyed, as on the driver profile.
+                disabled={!mobile}
                 accessibilityRole="button"
+                accessibilityState={{ disabled: !mobile }}
                 accessibilityLabel={
                   mobile ? `Call ${contactName || company}` : 'No number on file'
                 }
-                style={({ pressed }) => [styles.callBtn, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.callBtn,
+                  pressed && styles.pressed,
+                  !mobile && styles.callDisabled,
+                ]}
               >
                 <Icon name="phone" size={14} color={palette.navy} />
               </Pressable>
@@ -604,6 +696,26 @@ export const CustomerDetailsScreen: React.FC = () => {
             <Card padding={12}>
               <Text style={styles.emptyTrips}>Loading shipments…</Text>
             </Card>
+          ) : recent.error ? (
+            /*
+             * A failed read, said as one — it fell through to "has not booked
+             * a shipment yet", which is a claim about the customer, not the
+             * network.
+             */
+            <Card padding={12}>
+              <Text style={styles.emptyTrips}>
+                Could not load shipments. {recent.error}
+              </Text>
+              <Pressable
+                onPress={refetchRecent}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading shipments"
+                style={({ pressed }) => [styles.retry, pressed && styles.pressed]}
+              >
+                <Text style={styles.retryText}>TRY AGAIN</Text>
+              </Pressable>
+            </Card>
           ) : !shipments.length ? (
             <Card padding={12}>
               <Text style={styles.emptyTrips}>
@@ -628,6 +740,19 @@ export const CustomerDetailsScreen: React.FC = () => {
           )}
 
           <Card padding={0} clip marginBottom={0} style={styles.records}>
+            {/* Every trip of theirs in the Trips list — its search, status
+                tabs, sort and Track, live trips first. */}
+            <RecordLink
+              icon="list"
+              title="View trips"
+              subtitle="In the Trips list — live first, with search and Track"
+              onPress={() =>
+                navigation.navigate('Trips', {
+                  entity: { kind: 'customer', id: customerId, label: company },
+                })
+              }
+              divider
+            />
             <RecordLink
               icon="package-search"
               title="All shipments"
@@ -653,9 +778,10 @@ export const CustomerDetailsScreen: React.FC = () => {
             <View style={styles.verifyBanner}>
               <Icon name="alert-triangle" size={16} color="#8a5a00" />
               <Text style={styles.verifyBannerText}>
-                Unverified account — signed up from the app. Check the GST and
-                address, then verify it so trips can be assigned to their
-                bookings.
+                {/* Not "signed up from the app": the office un-verifies its own
+                    accounts too, and the record does not say where one began. */}
+                Unverified account. Check the GST and address, then verify it so
+                trips can be assigned to their bookings.
               </Text>
             </View>
             <Button
@@ -702,7 +828,7 @@ export const CustomerDetailsScreen: React.FC = () => {
                 style={access.blockAction || access.showDelete ? styles.btnGap : null}
                 loading={verifying}
                 disabled={verifying}
-                onPress={() => verifyAccount(false)}
+                onPress={() => setConfirmUnverify(true)}
               />
             ) : null}
             {access.blockAction ? (
@@ -751,6 +877,23 @@ export const CustomerDetailsScreen: React.FC = () => {
         tone={toast?.tone}
         onHide={hideToast}
         safeBottom
+      />
+
+      {/* Un-verifying asks first — see `confirmUnverify`. */}
+      <ConfirmDialog
+        visible={confirmUnverify}
+        tone="danger"
+        icon="shield-off"
+        title="Un-verify this account?"
+        message={`${company || 'This customer'} goes back to unverified: trips can’t be assigned to their bookings until the office verifies them again.`}
+        confirmLabel="Un-verify"
+        cancelLabel="Keep verified"
+        busy={verifying}
+        onConfirm={() => {
+          setConfirmUnverify(false);
+          verifyAccount(false);
+        }}
+        onCancel={() => setConfirmUnverify(false)}
       />
 
       {/* Mounted per opening, so each starts clean and never shows the other
@@ -908,6 +1051,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  callDisabled: { opacity: 0.4 },
   dashedRow: {
     flexDirection: 'row',
     marginTop: s(10),
@@ -952,6 +1096,8 @@ const styles = StyleSheet.create({
 
   records: { marginTop: s(8) },
   emptyTrips: font(11, '600', { color: palette.slate500 }),
+  retry: { alignSelf: 'flex-start', marginTop: s(8) },
+  retryText: font(9, '800', { color: palette.navy, letterSpacing: 1 }),
   pillGold: {
     paddingVertical: s(2),
     paddingHorizontal: s(7),

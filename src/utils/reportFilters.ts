@@ -13,8 +13,12 @@
 export type DayRange = { from?: string; to?: string };
 
 export type ReportFilterAccessors<Row> = {
-  /** What the search box matches against. */
-  search: (row: Row) => string;
+  /**
+   * What the search box matches against — one string, or the row's cells, each
+   * matched on its own as the web table does (`r.some(cell => …)`), so a term
+   * never matches across the join of two neighbouring columns.
+   */
+  search: (row: Row) => string | readonly string[];
   /** The row's status, for the reports that filter on one. */
   status?: (row: Row) => string;
   /** The ISO date the date filter narrows on, or null when the row has none. */
@@ -67,7 +71,7 @@ export function filterReportRows<Row>(
     if (wantStatus && accessors.status?.(row) !== wantStatus) {
       return false;
     }
-    if (term && !accessors.search(row).toLowerCase().includes(term)) {
+    if (term && !matchesTerm(accessors.search(row), term)) {
       return false;
     }
     if (byDate) {
@@ -87,6 +91,13 @@ export function filterReportRows<Row>(
   });
 }
 
+/** Whether a lower-cased term is in the text, or in any one of the cells. */
+function matchesTerm(haystack: string | readonly string[], term: string): boolean {
+  return typeof haystack === 'string'
+    ? haystack.toLowerCase().includes(term)
+    : haystack.some(cell => String(cell).toLowerCase().includes(term));
+}
+
 /** The distinct statuses present, sorted — the dropdown's options. */
 export function statusOptions<Row>(
   rows: readonly Row[],
@@ -103,4 +114,48 @@ export function statusOptions<Row>(
     }
   }
   return [...seen].sort();
+}
+
+/** Rows on one page of a report — the web report screen's `PAGE_SIZE`. */
+export const REPORT_PAGE_SIZE = 15;
+
+export type ReportPage = {
+  /** The page shown, held inside `1…pageCount`. */
+  page: number;
+  pageCount: number;
+  /** Slice bounds into the filtered rows. */
+  start: number;
+  end: number;
+  /** "Showing 16–30 of 42 (3 filtered out)" — the web table's caption. */
+  caption: string;
+};
+
+/**
+ * One page of the filtered rows, and the caption under it.
+ *
+ * The phone drew every row of a report at once in one scroll view — fine for
+ * twenty, heavy for a year of trips. The web table pages fifteen at a time and
+ * says where it is; so does this. A page past the end (the filter narrowed
+ * under it) is held to the last one, as the web's `shownPage` is.
+ */
+export function reportPage(
+  total: number,
+  filteredOut: number,
+  page: number,
+  size: number = REPORT_PAGE_SIZE,
+): ReportPage {
+  const pageCount = Math.max(1, Math.ceil(total / size));
+  const shown = Math.min(Math.max(1, Math.floor(page) || 1), pageCount);
+  const start = (shown - 1) * size;
+  const end = Math.min(start + size, total);
+  const from = total ? start + 1 : 0;
+  return {
+    page: shown,
+    pageCount,
+    start,
+    end,
+    caption: `Showing ${from}–${end} of ${total}${
+      filteredOut > 0 ? ` (${filteredOut} filtered out)` : ''
+    }`,
+  };
 }

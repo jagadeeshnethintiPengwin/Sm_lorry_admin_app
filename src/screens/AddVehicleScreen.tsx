@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  KeyboardAvoidingView,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +19,7 @@ import {
   Content,
   FleetPapers,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   IconWell,
   ImageSourceSheet,
@@ -39,6 +41,7 @@ import { useDocumentPicker, useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
 import type { AdminDriver } from '@services/fleet.service';
 import { driverPapers } from '@utils/fleetPapers';
+import { UPLOAD_HINT, uploadFailureMessage } from '@utils/documentUpload';
 import {
   VEHICLE_STATUS_OPTIONS,
   statusChange,
@@ -47,12 +50,18 @@ import {
 import {
   isClean,
   packRegistration,
-  validateCapacity,
   validateRegistration,
   validateRequired,
   validateYear,
   type Errors,
 } from '@utils/validation';
+import {
+  CAPACITY_MAX,
+  capacityForField,
+  capacityFrom,
+  capacityToStore,
+  validateCapacity,
+} from '@utils/vehicleCapacity';
 
 /**
  * Screen 8 — Add New Vehicle.
@@ -258,6 +267,11 @@ export const AddVehicleScreen: React.FC = () => {
     Array<{ label: string; value: string }>
   >([]);
   const [typesFailed, setTypesFailed] = useState(false);
+  /*
+   * Each catalogue type's capacity label, so picking a type fills the
+   * capacity that belongs to it — as the web form does.
+   */
+  const capacityLabels = useRef<Record<string, string>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -267,6 +281,9 @@ export const AddVehicleScreen: React.FC = () => {
         if (cancelled) {
           return;
         }
+        capacityLabels.current = Object.fromEntries(
+          rows.map(row => [row.name, row.capacityLabel ?? '']),
+        );
         setTypeOptions([
           ...rows.map(row => ({
             label: row.capacityLabel
@@ -289,6 +306,19 @@ export const AddVehicleScreen: React.FC = () => {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  /**
+   * Picking a catalogue type fills its capacity, as the web form does
+   * (`capacityFrom` — a label too long for the field gives its tonnage part,
+   * and one too long even so leaves what was typed). "Other…" fills nothing.
+   */
+  const chooseType = useCallback((value: string) => {
+    setType(value);
+    const filled = capacityFrom(capacityLabels.current[value]);
+    if (filled) {
+      setCapacity(filled);
+    }
   }, []);
 
   useEffect(() => {
@@ -326,10 +356,9 @@ export const AddVehicleScreen: React.FC = () => {
    * Fills the form from the truck being edited.
    *
    * Runs once, only in edit mode, and reverses every transform the create path
-   * applies on the way out: the plate is stored packed, the capacity carries a
-   * ` Ton` suffix the numeric field must not show, and an off-catalogue type or
-   * make was folded into a plain string that has to be split back onto the
-   * "Other" field. Type and make are parked for the reconciliation effects
+   * applies on the way out: the plate is stored packed (the capacity is shown
+   * exactly as stored), and an off-catalogue type or make was folded into a
+   * plain string that has to be split back onto the "Other" field. Type and make are parked for the reconciliation effects
    * below rather than set here, since they depend on lists that load async.
    *
    * `prev || next` on each field so a fetch that lands after the operator has
@@ -337,6 +366,21 @@ export const AddVehicleScreen: React.FC = () => {
    * leaves the form blank to fill by hand.
    */
   const seeded = useRef(false);
+  /*
+   * A truck that would not load, said out loud.
+   *
+   * The read used to fail silently, leaving "Edit Vehicle" as a blank form —
+   * which reads as a truck with no details rather than a request that failed,
+   * and a Save from there would write whatever was typed over the real record.
+   * The reason is shown above the form with a retry; `loadAttempt` re-runs the
+   * read without leaving the screen.
+   */
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const retryLoad = useCallback(() => {
+    setLoadError(null);
+    setLoadAttempt(n => n + 1);
+  }, []);
   useEffect(() => {
     if (!editingId || seeded.current) {
       return;
@@ -349,16 +393,12 @@ export const AddVehicleScreen: React.FC = () => {
           return;
         }
         seeded.current = true;
+        setLoadError(null);
         setRegistration(prev => prev || String(v.registration ?? ''));
-        // `7 Ton` → `7`; the field holds only the number, and the suffix is
-        // re-added on save.
-        setCapacity(
-          prev =>
-            prev ||
-            String(v.capacity ?? '')
-              .replace(/\s*ton\s*$/i, '')
-              .trim(),
-        );
+        // Exactly as stored — "7 Ton", or a web-saved "Small truck · 2.5 Ton".
+        // The field used to strip " Ton" and demand a number, which left a
+        // lorry saved on the web uneditable here.
+        setCapacity(prev => prev || capacityForField(v.capacity));
         setYear(prev => prev || (v.year ? String(v.year) : ''));
         setModel(prev => prev || String(v.model ?? ''));
         setChassis(prev => prev || String(v.chassisNumber ?? ''));
@@ -386,12 +426,19 @@ export const AddVehicleScreen: React.FC = () => {
           });
         }
       })
-      // Best-effort: a truck that will not load leaves the form as-is.
-      .catch(() => undefined);
+      .catch(failure => {
+        if (!cancelled) {
+          setLoadError(
+            failure instanceof Error && failure.message
+              ? failure.message
+              : 'The vehicle could not be loaded.',
+          );
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [editingId]);
+  }, [editingId, loadAttempt]);
 
   /**
    * Matches the stored type to the catalogue once both are in hand.
@@ -527,16 +574,16 @@ export const AddVehicleScreen: React.FC = () => {
     /*
      * One body for both writes — the update DTO mirrors the create DTO's shape,
      * so a single field mapping serves either. Stored as the fleet screens read
-     * it: the plate packed of its spaces, the capacity given the ` Ton` suffix
-     * from the number typed. The two identifiers are sent only when filled —
-     * they are optional, and an empty string would fail the DTO's length rule
-     * and reject an otherwise valid truck — and the driver only when the assign
-     * row is on.
+     * it: the plate packed of its spaces, the capacity as typed (a bare
+     * number given the ` Ton` unit — see `capacityToStore`). The two
+     * identifiers are sent only when filled — they are optional, and an empty
+     * string would fail the DTO's length rule and reject an otherwise valid
+     * truck — and the driver only when the assign row is on.
      */
     const body = {
       registration: packRegistration(registration),
       type: effectiveType,
-      capacity: `${capacity.trim()} Ton`,
+      capacity: capacityToStore(capacity),
       make: effectiveMake,
       model: model.trim(),
       year: Number(year),
@@ -562,7 +609,16 @@ export const AddVehicleScreen: React.FC = () => {
         // Edit: write the details and return to the vehicle. No Upload Document
         // handoff — that is the create-only "now file its papers" step, and the
         // scans are edited from the details screen instead.
-        await vehicleService.update(editingId, withStatus);
+        /*
+         * Switching the assign row off on a lorry that had a driver unassigns
+         * them — an explicit `null`, the API's way to clear it. Leaving the
+         * field out (as this did) kept the driver on the truck whatever the
+         * switch said.
+         */
+        await vehicleService.update(
+          editingId,
+          !assignNow && assignedDriver ? { ...withStatus, driverId: null } : withStatus,
+        );
         navigation.goBack();
         return;
       }
@@ -627,6 +683,7 @@ export const AddVehicleScreen: React.FC = () => {
     }
   }, [
     assignNow,
+    assignedDriver,
     capacity,
     driverId,
     editingId,
@@ -678,7 +735,11 @@ export const AddVehicleScreen: React.FC = () => {
       setUploadError(null);
       setUploading(slot);
       try {
-        const stored = await uploadService.upload(file);
+        // Named, so the server keeps the truck's papers off the public file
+        // domain — an office upload with no kind is stored as public.
+        const stored = await uploadService.upload(file, {
+          kind: SLOT_KIND[slot] ?? 'RC',
+        });
         setUploads(current => ({
           ...current,
           [slot]: {
@@ -699,11 +760,8 @@ export const AddVehicleScreen: React.FC = () => {
          * answers 503 with a sentence explaining itself. Showing it beats a
          * tile that silently stays blank after the operator watched a spinner.
          */
-        setUploadError(
-          error instanceof Error
-            ? error.message
-            : 'That file could not be uploaded',
-        );
+        // `uploadFailureMessage` turns multer's bare 413 into the 5 MB limit.
+        setUploadError(uploadFailureMessage(error));
       } finally {
         setUploading(null);
       }
@@ -721,7 +779,37 @@ export const AddVehicleScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
+      {/*
+        * Lifts the form and its Save button clear of the keyboard, which
+        * otherwise covers the lower half of the form — Model, the chassis and
+        * engine numbers — with no way to see what is being typed. Both
+        * platforms: see `FORM_KEYBOARD_BEHAVIOR`.
+        */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
       <Content>
+        {loadError ? (
+          <Card padding={11} style={styles.loadErrorCard}>
+            <View style={styles.loadErrorRow}>
+              <Icon name="alert-circle" size={14} color={palette.red} />
+              <Text style={styles.errorText}>
+                Could not load this vehicle — {loadError}
+              </Text>
+            </View>
+            <Pressable
+              onPress={retryLoad}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading this vehicle"
+              hitSlop={s(6)}
+              style={({ pressed }) => [styles.loadRetry, pressed && styles.pressed]}
+            >
+              <Text style={styles.loadRetryText}>TRY AGAIN</Text>
+            </Pressable>
+          </Card>
+        ) : null}
+
         {/* BASIC INFO */}
         <Text style={styles.section}>
           BASIC INFO <Text style={styles.star}>*</Text>
@@ -744,7 +832,7 @@ export const AddVehicleScreen: React.FC = () => {
             required
             options={typeOptions}
             value={type}
-            onChange={setType}
+            onChange={chooseType}
             placeholder={
               typesFailed
                 ? 'Vehicle types could not be loaded'
@@ -771,13 +859,14 @@ export const AddVehicleScreen: React.FC = () => {
 
           <View style={styles.row}>
             <View style={[styles.col, styles.colGap]}>
+              {/* Text, as on the web — "7 Ton", or a catalogue label. */}
               <Input
-                label="Capacity (Ton)"
+                label="Capacity"
                 required
                 value={capacity}
                 onChangeText={setCapacity}
-                placeholder="7"
-                keyboardType="decimal-pad"
+                placeholder="e.g. 7 Ton"
+                maxLength={CAPACITY_MAX}
                 marginBottom={10}
                 error={errors.capacity}
               />
@@ -856,9 +945,9 @@ export const AddVehicleScreen: React.FC = () => {
         {/* IDENTIFIERS */}
         <Text style={[styles.section, styles.sectionGap]}>IDENTIFIERS</Text>
         <Card padding={12}>
+          {/* Optional, as on the web panel — sent only when filled in. */}
           <Input
             label="Chassis Number"
-            required
             value={chassis}
             onChangeText={setChassis}
             placeholder="17-character VIN"
@@ -928,6 +1017,7 @@ export const AddVehicleScreen: React.FC = () => {
                     <Image
                       source={{ uri: uploaded.preview }}
                       style={styles.slotThumb}
+                      resizeMethod="resize"
                     />
                     <View style={styles.slotThumbTick}>
                       <Icon name="check" size={9} color={palette.white} />
@@ -1075,6 +1165,7 @@ export const AddVehicleScreen: React.FC = () => {
           onPress={submitVehicle}
         />
       </Footer>
+      </KeyboardAvoidingView>
 
       <ImageSourceSheet
         visible={target !== null}
@@ -1083,13 +1174,19 @@ export const AddVehicleScreen: React.FC = () => {
         onGallery={() => attach(fromGallery)}
         onDocument={() => attach(pickDocument)}
         title="Upload Document"
-        subtitle="JPG · PNG · PDF · Max 10 MB"
+        /* The server's real cap is 5 MB — "Max 10 MB" invited files it refuses. */
+        subtitle={UPLOAD_HINT}
       />
     </Screen>
   );
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  loadErrorCard: { backgroundColor: palette.redTint },
+  loadErrorRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  loadRetry: { alignSelf: 'flex-start', marginTop: s(8), marginLeft: s(22) },
+  loadRetryText: font(9, '800', { color: palette.navy, letterSpacing: 1 }),
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
     marginBottom: s(8),

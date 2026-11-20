@@ -1,7 +1,9 @@
 /**
  * The planned road in two colours: decoding the route the server sends once,
- * cutting it at each tracking read's `routeProgress`, and the legend that
- * spells out covered / remaining / total.
+ * cutting it at each tracking read's `routeProgress`, the one two-tone line a
+ * map draws from it (`twoToneLine` — completed / to complete, for a running
+ * trip, a finished one and a unit with no trip), and the legend that spells
+ * out completed / to complete / total.
  */
 import { decodePolyline } from '../src/utils/polyline';
 import {
@@ -11,6 +13,7 @@ import {
   sameProgress,
   splitEncodedRoute,
   splitRoute,
+  twoToneLine,
   type LatLng,
   type PlannedRoute,
   type RouteProgress,
@@ -261,10 +264,10 @@ describe('routeLegendOf', () => {
     ...over,
   });
 
-  it('spells out covered, remaining and total on the road', () => {
+  it('spells out completed, to complete and total on the road', () => {
     expect(routeLegendOf(dist())).toEqual([
-      { tone: 'covered', text: 'Covered 128 km' },
-      { tone: 'remaining', text: 'Remaining 492 km' },
+      { tone: 'covered', text: 'Completed 128 km' },
+      { tone: 'remaining', text: 'To complete 492 km' },
       { tone: null, text: 'Total 620 km' },
     ]);
   });
@@ -273,14 +276,14 @@ describe('routeLegendOf', () => {
     expect(
       routeLegendOf(dist({ plannedEstimated: true, coveredKm: 12.5, plannedKm: 45, remainingKm: 32.5 }))
         .map(item => item.text),
-    ).toEqual(['Covered 12.5 km', 'Remaining ≈ 32.5 km', 'Total ≈ 45 km']);
+    ).toEqual(['Completed 12.5 km', 'To complete ≈ 32.5 km', 'Total ≈ 45 km']);
   });
 
   it('reads the same while arriving and before the start', () => {
     expect(routeLegendOf(dist({ stage: 'arriving' }))).toHaveLength(3);
     expect(
       routeLegendOf(dist({ stage: 'scheduled', coveredKm: 0, remainingKm: 620 }))[0].text,
-    ).toBe('Covered 0 km');
+    ).toBe('Completed 0 km');
   });
 
   it('says it is on the way to pickup before the load is on board', () => {
@@ -300,10 +303,77 @@ describe('routeLegendOf', () => {
 
   it('shows only what it knows without a planned distance', () => {
     const none = { plannedKm: null, remainingKm: null };
-    expect(routeLegendOf(dist(none))).toEqual([{ tone: 'covered', text: 'Covered 128 km' }]);
+    expect(routeLegendOf(dist(none))).toEqual([{ tone: 'covered', text: 'Completed 128 km' }]);
     expect(routeLegendOf(dist({ ...none, stage: 'to-pickup' }))[0].text).toBe(
       'On the way to pickup',
     );
     expect(routeLegendOf(dist({ ...none, stage: 'delivered' }))[0].text).toBe('Delivered');
+  });
+});
+
+describe('twoToneLine — the completed / to-complete split a map draws', () => {
+  // The lorry halfway along the second segment of the road.
+  const running = splitRoute(ROUTE, progress())!;
+  // What it actually drove — off the planned road a little, a GPS hole and a
+  // guessed stretch in it — from the trip's start to where it is now.
+  const driven = [
+    { ...pt(17, 78.4), t: 1 },
+    { ...pt(17.004, 78.401), t: 2, est: true },
+    { ...pt(17.008, 78.401), t: 3 },
+    { ...pt(17.008, 78.401), t: 4 }, // a repeat: no zero-length step
+    { ...pt(17.015, 78.4), t: 900 },
+  ];
+
+  it('a running trip: the recorded path is completed — one unbroken line — and the road on to the drop is to complete', () => {
+    const line = twoToneLine({ driven, route: running });
+    expect(line.completed).toEqual([
+      pt(17, 78.4),
+      pt(17.004, 78.401),
+      pt(17.008, 78.401),
+      pt(17.015, 78.4),
+    ]);
+    // No `t` / `est` riding along: nothing on the line marks a guess or a gap.
+    expect(line.completed.every(p => Object.keys(p).length === 2)).toBe(true);
+    expect(line.toComplete).toEqual([pt(17.015, 78.4), pt(17.02, 78.4), pt(17.03, 78.4)]);
+  });
+
+  it('a running trip with no recorded path drawn: the planned road, cut at the lorry', () => {
+    const line = twoToneLine({ route: running });
+    expect(line.completed).toEqual([pt(17, 78.4), pt(17.01, 78.4), pt(17.015, 78.4)]);
+    expect(line.toComplete).toEqual([pt(17.015, 78.4), pt(17.02, 78.4), pt(17.03, 78.4)]);
+    // The two colours meet exactly where the lorry is.
+    expect(line.completed[line.completed.length - 1]).toEqual(line.toComplete[0]);
+  });
+
+  it('a trip not yet started: all of it is to complete', () => {
+    const line = twoToneLine({ route: splitRoute(ROUTE, null) });
+    expect(line.completed).toEqual([]);
+    expect(line.toComplete).toEqual(P);
+  });
+
+  it('a finished trip: entirely completed, nothing to complete', () => {
+    // Delivered: the marker sits at the drop.
+    const delivered = splitRoute(ROUTE, progress({ index: 2, lat: 17.03, alongKm: 3.34 }))!;
+    expect(twoToneLine({ route: delivered })).toEqual({ completed: P, toComplete: [] });
+    // Finished but the last marker never reached the drop: still all completed.
+    expect(twoToneLine({ route: running, running: false })).toEqual({ completed: P, toComplete: [] });
+    // With its route history drawn, that is the completed line.
+    const withHistory = twoToneLine({ driven, route: running, running: false });
+    expect(withHistory.completed).toHaveLength(4);
+    expect(withHistory.toComplete).toEqual([]);
+  });
+
+  it('a GPS unit with no trip: only the completed colour, for its day', () => {
+    expect(twoToneLine({ driven })).toEqual({
+      completed: [pt(17, 78.4), pt(17.004, 78.401), pt(17.008, 78.401), pt(17.015, 78.4)],
+      toComplete: [],
+    });
+    expect(twoToneLine({ driven, route: null })).toEqual(twoToneLine({ driven }));
+  });
+
+  it('draws nothing from less than two distinct points', () => {
+    expect(twoToneLine({})).toEqual({ completed: [], toComplete: [] });
+    expect(twoToneLine({ driven: [pt(17, 78)] })).toEqual({ completed: [], toComplete: [] });
+    expect(twoToneLine({ driven: [pt(17, 78), pt(17, 78)] }).completed).toEqual([]);
   });
 });

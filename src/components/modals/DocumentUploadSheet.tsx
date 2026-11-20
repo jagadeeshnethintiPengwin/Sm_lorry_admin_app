@@ -166,9 +166,18 @@ const SheetFrame: React.FC<{
         accessibilityRole="button"
         accessibilityLabel="Dismiss"
       />
+      {/*
+        The top padding is the sheet's ceiling, kept with the keyboard up as
+        well as down. With only the `maxHeight` below, a sheet taller than the
+        room left above the keyboard — the photo preview, the number and both
+        dates — was lifted by the keyboard's full height and ran off the top,
+        taking its header and close button with it. Now it shrinks
+        (`flexShrink` on the sheet) and the ScrollView inside gives up the
+        room instead.
+      */}
       <KeyboardAvoidingView
         behavior="padding"
-        style={styles.avoid}
+        style={[styles.avoid, { paddingTop: top + s(16) }]}
         pointerEvents="box-none"
       >
         <Animated.View
@@ -281,6 +290,12 @@ const FilePreview: React.FC<{
             source={{ uri: file.uri }}
             style={styles.previewImage}
             resizeMode="contain"
+            // Decode the picked file at the tile's size, not its own. A camera
+            // or gallery capture is a 2000 px image — ~16 MB as a full bitmap,
+            // and a document photo far more — so decoding it at full size to
+            // show a small preview is what runs the app out of memory the
+            // moment a scan is attached. `resize` downsamples during decode.
+            resizeMethod="resize"
             onError={() => setThumbFailed(true)}
             accessibilityLabel="Preview of the chosen photo"
           />
@@ -503,6 +518,9 @@ const DocumentUploadSheetComponent: React.FC<DocumentUploadSheetProps> = ({
         setPhase('uploading');
         setProgress(0);
         const saved = await uploadService.upload(file, {
+          // Named (`DL`, `RC_BACK`…), so the paper stays off the public file
+          // domain — an office upload with no kind is stored as public.
+          kind: target.kind,
           onProgress: fraction => {
             if (alive.current) {
               setProgress(fraction);
@@ -530,7 +548,17 @@ const DocumentUploadSheetComponent: React.FC<DocumentUploadSheetProps> = ({
         setPhase('idle');
       }
     }
-  }, [file, form, onFile, onSubmit, onUploaded, slot, target.hasFile, target.owner]);
+  }, [
+    file,
+    form,
+    onFile,
+    onSubmit,
+    onUploaded,
+    slot,
+    target.hasFile,
+    target.kind,
+    target.owner,
+  ]);
 
   const chip =
     slot.expiring && form.expiresAt ? validity(form.expiresAt, slot.base) : null;
@@ -811,6 +839,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: radius.sheet,
     paddingTop: s(10),
     paddingHorizontal: s(16),
+    // Gives way above the keyboard — see the avoiding view.
+    flexShrink: 1,
+    minHeight: 0,
   },
   handle: {
     width: s(36),

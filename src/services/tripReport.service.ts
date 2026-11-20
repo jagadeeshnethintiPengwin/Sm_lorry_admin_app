@@ -80,25 +80,6 @@ type TripDoc = {
 const XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-/**
- * How the document kinds fold, matching the web: a goods receipt (the
- * consignment note under its several names), an invoice, and everything else a
- * loose paper. A photographed invoice is still an invoice — it belongs under
- * Invoice, not in the delivery gallery.
- */
-const GOODS_RECEIPT_KINDS = new Set([
-  'LR',
-  'WAYBILL',
-  'CHALLAN',
-  'EWAY',
-  'GR',
-  'GOODS_RECEIPT',
-]);
-const isGoodsReceiptKind = (kind: string): boolean =>
-  GOODS_RECEIPT_KINDS.has(kind);
-const isInvoiceKind = (kind: string): boolean =>
-  kind === 'INVOICE' || kind === 'BILL';
-
 /** Is this file an image (so it can be drawn in the PDF rather than listed)? */
 function isImageFile(name: string, fileUrl: string | null): boolean {
   const ext = (
@@ -165,13 +146,12 @@ export function splitTripDocs(docs: AdminDocument[]): {
     };
   });
 
-  // A delivery snap is an image that is not itself a goods receipt or invoice —
-  // the driver's photo of the load at the drop.
+  // A delivery snap is a proof-of-delivery photo — the driver's picture of the
+  // load at the drop, filed as POD. "Any image that is not a receipt or an
+  // invoice" swept in the loading photos (OTHER) too, so the report showed
+  // the lorry being loaded as its delivery; those stay with the papers.
   const isDeliveryPhoto = (r: (typeof rows)[number]): boolean =>
-    Boolean(r.fileUrl) &&
-    r.isImage &&
-    !isGoodsReceiptKind(r.kind) &&
-    !isInvoiceKind(r.kind);
+    Boolean(r.fileUrl) && r.isImage && r.kind === 'POD';
 
   const photos: PodPhoto[] = rows
     .filter(isDeliveryPhoto)
@@ -499,13 +479,180 @@ async function shareFile(options: {
   }
 }
 
+/** The rupee format the web workbook gives a money cell (`premium-excel.ts`). */
+export const RUPEE_FMT = '₹#,##0.00;[Red]-₹#,##0.00;"—"';
+
 /**
- * The report as a real `.xlsx` — one sheet, each section a heading row followed
- * by its label/value pairs with a blank row between, so it reads top to bottom
- * like the report but every value sits in its own cell.
+ * A money string back into the number behind it — the web workbook's
+ * `asAmount`.
  *
- * Written to base64 (there is no filesystem write on a phone the way the web's
- * `writeFile` assumes) and handed straight to the share sheet as a data URL.
+ * The sections are built for a printed page, so every amount arrives already
+ * formatted (`₹24,000`). Written as that string, the cell is text and the
+ * column cannot be totalled — which is what accounts do with it. Anything that
+ * is unmistakably an amount, and nothing else, goes back in as a number with
+ * the rupee format; a value with anything besides the symbol, digits,
+ * separators and a decimal (`₹2,400 (UTR 81…)`) keeps its qualifier as text.
+ */
+export function asAmount(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^₹\s?-?[\d,]+(\.\d{1,2})?$/.test(trimmed)) {
+    return null;
+  }
+  const n = Number(trimmed.replace(/[₹,\s]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** `95` → `1h 35m` — the halts sheet's total, as the web words it. */
+const haltTotalLabel = (minutes: number): string => {
+  const total = Math.max(0, Math.round(minutes));
+  return total < 60
+    ? `${total} min`
+    : `${Math.floor(total / 60)}h ${String(total % 60).padStart(2, '0')}m`;
+};
+
+type Cell = XLSX.CellObject;
+const textCell = (v: string): Cell => ({ t: 's', v });
+const numberCell = (v: number, z?: string): Cell => (z ? { t: 'n', v, z } : { t: 'n', v });
+
+/** Rows of cells into a sheet, with each `[row, col]` the writer understands. */
+function sheetOf(rows: Array<Array<Cell | null>>, widths: number[]): XLSX.WorkSheet {
+  const sheet: XLSX.WorkSheet = {};
+  let lastCol = 0;
+  rows.forEach((cells, r) => {
+    cells.forEach((cell, c) => {
+      if (cell) {
+        sheet[XLSX.utils.encode_cell({ r, c })] = cell;
+        lastCol = Math.max(lastCol, c);
+      }
+    });
+  });
+  sheet['!ref'] = XLSX.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: Math.max(0, rows.length - 1), c: Math.max(lastCol, widths.length - 1) },
+  });
+  sheet['!cols'] = widths.map(wch => ({ wch }));
+  return sheet;
+}
+
+/**
+ * The trip report as a workbook — the web panel's `buildTripWorkbook`
+ * (`downloadTripReport.ts:44-127`, `premium-excel.ts`), in what SheetJS can
+ * write on a phone.
+ *
+ *   • "Trip Report": the company, the title and a subtitle, then every
+ *     section as a heading with its label / value rows. Money is a real
+ *     number in the rupee format — it was text, so accounts could not total
+ *     the sheet.
+ *   • "Halts", whenever the run had stops: one stop per row, one fact per
+ *     column (stopped at, moved off, where, minutes as a number, why, who
+ *     recorded it), a total, and a filter over the header so the office can
+ *     sort by length or keep only the stops the driver logged.
+ *
+ * The web's colours and borders are not here: SheetJS's free build writes no
+ * cell styles. The facts, their types and their order are the web's.
+ */
+export function buildTripWorkbook(opts: {
+  company: string;
+  title: string;
+  subtitle: string;
+  sections: ReportSection[];
+  halts?: Halt[];
+}): XLSX.WorkBook {
+  const details: Array<Array<Cell | null>> = [
+    [textCell((opts.company || 'SMT Simhadri Transport').toUpperCase())],
+    [textCell(opts.title)],
+    [textCell(opts.subtitle)],
+    [],
+  ];
+  for (const section of opts.sections) {
+    details.push([textCell(section.title.toUpperCase())]);
+    for (const [label, value] of section.rows) {
+      const amount = asAmount(value);
+      details.push([
+        textCell(label),
+        amount === null ? textCell(value) : numberCell(amount, RUPEE_FMT),
+      ]);
+    }
+    details.push([]);
+  }
+
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheetOf(details, [34, 62]), 'Trip Report');
+
+  const halts = opts.halts ?? [];
+  if (halts.length > 0) {
+    const total = halts.reduce((sum, h) => sum + (h.minutes || 0), 0);
+    const running = halts.filter(h => h.ongoing).length;
+    const head = [
+      '#',
+      'Stopped at',
+      'Moved off',
+      'Location',
+      'Time stopped',
+      'Reason',
+      'Recorded by',
+    ];
+    const rows: Array<Array<Cell | null>> = [
+      [textCell((opts.company || 'SMT Simhadri Transport').toUpperCase())],
+      [
+        textCell(
+          `HALTS & STOPPAGES — ${halts.length} ${halts.length === 1 ? 'STOP' : 'STOPS'}`,
+        ),
+      ],
+      [
+        textCell(
+          `${opts.subtitle} · total time stopped ${haltTotalLabel(total)}${
+            running ? ` · ${running} still running` : ''
+          }`,
+        ),
+      ],
+      [],
+      head.map(textCell),
+    ];
+    const headerRow = rows.length - 1;
+    halts.forEach((h, i) => {
+      const place =
+        h.place?.trim() ||
+        (Number.isFinite(h.lat) && Number.isFinite(h.lng)
+          ? `${h.lat.toFixed(5)}, ${h.lng.toFixed(5)}`
+          : '—');
+      rows.push([
+        numberCell(i + 1),
+        textCell(timeOf(h.startedAt)),
+        textCell(h.ongoing ? 'Still stopped' : h.endedAt ? timeOf(h.endedAt) : '—'),
+        textCell(place),
+        // Minutes as a number, so the column sorts and totals.
+        numberCell(Math.max(0, Math.round(h.minutes || 0)), '0 "min"'),
+        textCell(
+          [h.reason?.trim(), h.note?.trim()].filter(Boolean).join(' — ') || '—',
+        ),
+        textCell(h.source === 'manual' ? 'Driver logged' : 'Automatic'),
+      ]);
+    });
+    const lastHalt = rows.length - 1;
+    rows.push([
+      null,
+      null,
+      null,
+      textCell('Total time stopped'),
+      numberCell(Math.round(total), '0 "min"'),
+    ]);
+    const sheet = sheetOf(rows, [5, 22, 22, 30, 14, 34, 15]);
+    sheet['!autofilter'] = {
+      ref: XLSX.utils.encode_range({
+        s: { r: headerRow, c: 0 },
+        e: { r: lastHalt, c: head.length - 1 },
+      }),
+    };
+    XLSX.utils.book_append_sheet(book, sheet, 'Halts');
+  }
+  return book;
+}
+
+/**
+ * The report as a real `.xlsx` — `buildTripWorkbook`, written to base64
+ * (there is no filesystem write on a phone the way the web's download
+ * assumes) and handed straight to the share sheet as a data URL.
  */
 export async function exportTripExcel(
   trip: TripLike,
@@ -521,21 +668,15 @@ export async function exportTripExcel(
    * business still mailed out sheets under the old one.
    */
   const company = await tripOpsService.companyName();
-  const title = `${company} — Trip #${trip.reference ?? trip.id ?? ''}`;
-
-  const aoa: string[][] = [[title], []];
-  for (const section of sections) {
-    aoa.push([section.title]);
-    for (const [label, value] of section.rows) {
-      aoa.push([label, value]);
-    }
-    aoa.push([]);
-  }
-
-  const sheet = XLSX.utils.aoa_to_sheet(aoa);
-  sheet['!cols'] = [{ wch: 26 }, { wch: 64 }];
-  const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, sheet, 'Trip Report');
+  const reference = String(trip.reference ?? trip.id ?? '');
+  const b: Record<string, any> = trip.booking ?? {};
+  const book = buildTripWorkbook({
+    company,
+    title: `Trip #${reference} — ${company}`,
+    subtitle: `Trip #${reference} · ${b.pickupPlace ?? '—'} → ${b.dropPlace ?? '—'}`,
+    sections,
+    halts: extras.halts ?? [],
+  });
   const base64 = XLSX.write(book, { type: 'base64', bookType: 'xlsx' });
 
   await shareFile({
@@ -712,6 +853,57 @@ async function savePdf(base64: string, filename: string): Promise<void> {
     // No PDF reader installed. The file is saved either way, which is what was
     // asked for; opening it was the courtesy.
   }
+}
+
+/**
+ * One filed document, downloaded as a PDF — the per-document Download the web
+ * panel offers on every paper. The server returns a stored PDF unchanged, or
+ * wraps an image scan (a photographed invoice, challan or POD) onto a page, so
+ * the office always saves a PDF whatever was uploaded.
+ *
+ * Shares the arraybuffer→validate→savePdf path with `exportTripDocument`, so
+ * an expired token is refreshed and retried, a non-PDF body is reported in the
+ * server's own words, and the file lands in Downloads (Android) / Files (iOS)
+ * exactly as the report does.
+ */
+export async function exportTripScan(
+  trip: TripLike,
+  documentId: string,
+  name?: string,
+): Promise<void> {
+  const key = String(trip.id ?? trip.reference ?? '');
+
+  let response;
+  try {
+    response = await apiClient.get<ArrayBuffer>(
+      `/trips/${encodeURIComponent(key)}/documents/scan/${encodeURIComponent(
+        documentId,
+      )}.pdf`,
+      { responseType: 'arraybuffer', timeout: DOCUMENT_TIMEOUT_MS },
+    );
+  } catch (failure) {
+    throw new Error(downloadErrorMessage(failure, 'document'));
+  }
+  const { data, headers } = response;
+
+  const bytes = new Uint8Array(data ?? new ArrayBuffer(0));
+  if (bytes.length === 0) {
+    throw new Error('The document came back empty. Try again.');
+  }
+  if (!isPdfBytes(bytes)) {
+    throw new Error(
+      messageFromBody(data) || 'The server did not send a PDF. Try again.',
+    );
+  }
+
+  const disposition = String(
+    (headers as Record<string, unknown>)?.['content-disposition'] ?? '',
+  );
+  const named = /filename="?([^";]+)"?/i.exec(disposition)?.[1];
+  const base = (name || 'document').replace(/\.[^.]+$/, '');
+  const fallback = `${base}.pdf`;
+
+  await savePdf(base64Of(bytes), named || fallback);
 }
 
 /** The trip report — details, route map, halts, photos and scans. */

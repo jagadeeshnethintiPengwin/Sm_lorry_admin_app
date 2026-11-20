@@ -35,4 +35,28 @@ ext {
     REACT_NATIVE_NODE_MODULES_DIR = new File(rootDir, "../node_modules/react-native").canonicalPath
 }
 
+/*
+ * Release builds ship every CPU type; debug builds stay 64-bit ARM only.
+ *
+ * `reactNativeArchitectures` in gradle.properties is `arm64-v8a` so a debug
+ * build compiles one ABI instead of four. A release built with that same
+ * setting shipped only 64-bit ARM libraries, and Google Play told every phone
+ * running 32-bit Android — budget and older phones, Android Go — "Your device
+ * isn't compatible with this version". So any release task (assembleRelease,
+ * bundleRelease, installRelease, `run-android --mode release`) builds all
+ * four; an App Bundle still hands each phone only its own ABI, so the download
+ * does not grow. An explicit -PreactNativeArchitectures=… still wins.
+ *
+ * Set on every project, here, before any is configured: Gradle copies a
+ * gradle.properties value into each project's own properties, so overriding
+ * it on the root alone left the app and every library reading `arm64-v8a`
+ * (and changing it from settings.gradle came too late to be read at all).
+ */
+def releaseBuild = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+if (releaseBuild && !gradle.startParameter.projectProperties.containsKey('reactNativeArchitectures')) {
+    allprojects {
+        ext.reactNativeArchitectures = 'armeabi-v7a,arm64-v8a,x86,x86_64'
+    }
+}
+
 apply plugin: "com.facebook.react.rootproject"

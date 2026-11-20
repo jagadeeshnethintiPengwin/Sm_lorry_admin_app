@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -31,7 +31,7 @@ const SERVER_CAP = 100;
 export const CustomerShipmentsScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { params } = useRoute<Rt>();
-  const { data, loading, error, refetch } = useApi<CustomerShipments>(
+  const { data, loading, error, refreshing, refetch } = useApi<CustomerShipments>(
     () => customerRecordService.shipments(params.customerId),
     [params.customerId],
   );
@@ -45,7 +45,12 @@ export const CustomerShipmentsScreen: React.FC = () => {
         showBack
         onBackPress={navigation.goBack}
       />
-      <Content padding={12} safeBottom>
+      {/* Pulled to re-read — a booking raised meanwhile shows without leaving. */}
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refetch} />}
+      >
         <ListState
           loading={loading}
           error={error}

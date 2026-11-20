@@ -299,7 +299,12 @@ const styles = StyleSheet.create({
   rowGap: { marginTop: s(8) },
   rowLive: { borderColor: '#86efac', backgroundColor: '#f0fdf4' },
   rowBody: { flex: 1, minWidth: 0, marginLeft: s(10) },
-  name: font(12, '800', { color: palette.navy }),
+  /*
+   * Shrinks so a long name ellipsizes beside its SMS / EMAIL tag. Without it
+   * `numberOfLines` had no width to cut at, and the name pushed the tag off
+   * the end of the row on a narrow phone.
+   */
+  name: { ...font(12, '800', { color: palette.navy }), flexShrink: 1 },
   meta: {
     ...font(9, '600', { color: palette.slate500 }),
     marginTop: s(1),
@@ -322,6 +327,7 @@ const styles = StyleSheet.create({
   codeLive: { color: palette.navy },
   nameRow: { flexDirection: 'row', alignItems: 'center' },
   viaTag: {
+    flexShrink: 0,
     marginLeft: s(5),
     paddingHorizontal: s(5),
     paddingVertical: s(1),

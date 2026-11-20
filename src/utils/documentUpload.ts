@@ -587,3 +587,113 @@ export function buildUploadBody(
 export function uploadedMessage(slot: DocumentSlot, replaced: boolean): string {
   return `${slot.fullTitle} ${replaced ? 'replaced' : 'uploaded'} — pending your review.`;
 }
+
+/* --------------------------------------------- Upload Document, as an edit */
+
+/** What the Upload Document screen read back for the paper it is editing. */
+export type PaperOnFile = OnFile & {
+  /** The stored scan's path, when one is on file. */
+  fileUrl?: string | null;
+};
+
+/** What the screen's form holds when Save is pressed. */
+export type PaperEdit = {
+  number: string;
+  /** `YYYY-MM-DD`, or '' for untouched. */
+  issuedAt: string;
+  expiresAt: string;
+  /** A scan picked and uploaded on this visit — not the one already on file. */
+  newFileUrl?: string | null;
+};
+
+export type PaperEditPlan = {
+  /** Per field, why Save is refused; empty when it can go. */
+  errors: { front?: string; issuedAt?: string; expiresAt?: string };
+  /** Only what changed — empty when nothing did. */
+  patch: { fileUrl?: string; number?: string; issuedAt?: string; expiresAt?: string };
+};
+
+/**
+ * What Upload Document sends, and what stops it — the web viewer's "Edit
+ * number & dates" and its upload dialog in one (`components/profile.tsx`,
+ * `components/DocUpload.tsx`).
+ *
+ * The screen used to demand a front scan, a number and an expiry on every
+ * save, and re-sent all three — so a date misread off the RC could not be
+ * corrected without photographing the card again, and every correction
+ * re-sent the number, which the server reads as a content change and sends an
+ * approved paper back to PENDING. Now, as on the web:
+ *
+ *  - a scan is needed only for a paper with nothing on it at all — a paper
+ *    whose details are on file (or are being typed) can be corrected alone;
+ *  - the number is optional, and sent only when it differs from the one on
+ *    file — so fixing a date keeps the approval;
+ *  - a date is sent only when it moved, and checked (the server's two rules,
+ *    in its words) only then, so odd dates already on record never hold up an
+ *    unrelated fix;
+ *  - an expiring paper still needs a valid-till date when none is on file —
+ *    an approved paper with no expiry could never warn anyone.
+ *
+ * A cleared box is not a way to erase a value (neither route can null one),
+ * so it is left out rather than sent.
+ */
+export function paperEditPlan(
+  kind: string,
+  onFile: PaperOnFile,
+  edit: PaperEdit,
+  now: Date = new Date(),
+): PaperEditPlan {
+  const errors: PaperEditPlan['errors'] = {};
+  const patch: PaperEditPlan['patch'] = {};
+
+  const storedNumber = String(onFile.number ?? '').trim();
+  const storedIssued = toDateInput(onFile.issuedAt);
+  const storedExpiry = toDateInput(onFile.expiresAt);
+  const number = edit.number.trim();
+  const expiring = carriesExpiry(kind);
+
+  const anythingOnPaper =
+    Boolean(onFile.fileUrl) ||
+    Boolean(edit.newFileUrl) ||
+    Boolean(storedNumber || storedIssued || storedExpiry) ||
+    Boolean(number || edit.issuedAt || edit.expiresAt);
+  if (!anythingOnPaper) {
+    errors.front = 'Attach the front of the document, or enter its details.';
+  }
+
+  const datesMoved =
+    (edit.issuedAt !== '' && edit.issuedAt !== storedIssued) ||
+    (edit.expiresAt !== '' && edit.expiresAt !== storedExpiry);
+  if (datesMoved) {
+    const found = checkDocumentDates(
+      {
+        issuedAt: edit.issuedAt || storedIssued || undefined,
+        expiresAt: edit.expiresAt || storedExpiry || undefined,
+      },
+      now,
+    );
+    if (found.issuedAt) {
+      errors.issuedAt = found.issuedAt;
+    }
+    if (found.expiresAt) {
+      errors.expiresAt = found.expiresAt;
+    }
+  }
+  if (expiring && !storedExpiry && !edit.expiresAt && !errors.front) {
+    errors.expiresAt = 'Choose the expiry date.';
+  }
+
+  if (edit.newFileUrl) {
+    patch.fileUrl = edit.newFileUrl;
+  }
+  if (number && number !== storedNumber) {
+    patch.number = number;
+  }
+  if (edit.issuedAt && edit.issuedAt !== storedIssued) {
+    patch.issuedAt = edit.issuedAt;
+  }
+  if (edit.expiresAt && edit.expiresAt !== storedExpiry) {
+    patch.expiresAt = edit.expiresAt;
+  }
+  return { errors, patch };
+}

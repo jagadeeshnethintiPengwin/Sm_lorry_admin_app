@@ -1,25 +1,19 @@
 /**
- * Live map parity with the web panel — the pure rules: direction arrows
- * along a driven line (spaced by zoom, capped), lorries folded into numbered
- * bubbles when zoomed out, the zoom buttons, the map narrowed to one lorry,
- * the legend showing only what is drawn, and a trip's halts and the
- * drivers' reasons on route-history stops.
+ * Live map parity with the web panel — the pure rules: lorries folded into
+ * numbered bubbles when zoomed out, the zoom buttons, the map narrowed to one
+ * lorry, the legend showing only what is drawn (a line is keyed only
+ * "Completed" and "To complete"), and a trip's halts and the drivers' reasons
+ * on route-history stops.
  */
 import {
   CLUSTER_OFF_DELTA,
-  GAP_GREY,
-  MAX_ARROWS,
-  PATH_BLUE,
-  ROUTE_LINE_COLOURS,
+  LINE_COLOURS,
   STOP_COLOURS,
-  arrowMarks,
-  arrowSpacingKm,
   clusterMarkers,
   clusterSize,
   clusterZoomRegion,
   zoomRegion,
   type MapRegion,
-  type PathPoint,
 } from '../src/utils/mapGraphics';
 import {
   haltNoteFor,
@@ -38,67 +32,8 @@ import {
   tripsLegend,
 } from '../src/screens/tracking/legend';
 
-/* ================================================================ arrows */
-
 const REGION: MapRegion = { latitude: 17.5, longitude: 78.5, latitudeDelta: 1, longitudeDelta: 1 };
 const SIZE = { width: 400, height: 800 };
-
-/** A straight run due north, `n` points 1 km apart (≈ 0.009° of latitude). */
-const north = (n: number, from = 17): PathPoint[] =>
-  Array.from({ length: n }, (_, i) => ({ latitude: from + i * 0.009, longitude: 78 }));
-
-describe('direction arrows', () => {
-  it('spaces them ~110 points apart at the zoom, snapped to a power of two', () => {
-    // 1° of longitude across 400 points at 17.5° N ≈ 0.266 km a point → ≈ 29 km.
-    const km = arrowSpacingKm(REGION, SIZE);
-    expect(km).toBe(32);
-    // A small pan or pinch changes nothing; a zoom level does.
-    expect(arrowSpacingKm({ ...REGION, latitude: 17.6, longitudeDelta: 1.05 }, SIZE)).toBe(32);
-    expect(arrowSpacingKm({ ...REGION, longitudeDelta: 0.5 }, SIZE)).toBe(16);
-    // Unmeasured, there is nothing to space them by.
-    expect(arrowSpacingKm(REGION, null)).toBeNull();
-    expect(arrowSpacingKm(null, SIZE)).toBeNull();
-    expect(arrowSpacingKm(REGION, { width: 0, height: 0 })).toBeNull();
-  });
-
-  it('puts one every spacing along the driven line, half a spacing in, pointing the way it went', () => {
-    const marks = arrowMarks(north(11), null, 2);
-    // 10 km of road, one every 2 km from 1 km in: 1, 3, 5, 7, 9.
-    expect(marks).toHaveLength(5);
-    marks.forEach(mark => expect(mark.bearing).toBeCloseTo(0, 0));
-    expect(marks[0].latitude).toBeCloseTo(17.009, 3);
-    // Southbound arrows point south.
-    const back = arrowMarks([...north(11)].reverse(), null, 2);
-    back.forEach(mark => expect(mark.bearing).toBeCloseTo(180, 0));
-  });
-
-  it('caps a long track at a wide zoom, stretching the spacing', () => {
-    const marks = arrowMarks(north(500), null, 0.5);
-    expect(marks.length).toBeLessThanOrEqual(MAX_ARROWS);
-    expect(marks.length).toBeGreaterThan(MAX_ARROWS - 2);
-  });
-
-  it('rides only road actually driven — never a guessed stretch or a hole', () => {
-    const points: PathPoint[] = [
-      ...north(6),
-      // A guessed stretch north…
-      { latitude: 17.054, longitude: 78, est: true },
-      { latitude: 17.063, longitude: 78, est: true },
-      { latitude: 17.072, longitude: 78, est: true },
-    ];
-    const marks = arrowMarks(points, null, 1);
-    expect(marks.every(m => m.latitude <= 17.045 + 1e-9)).toBe(true);
-    // A hole (a `breaks` index) is skipped too.
-    const holed = arrowMarks(north(11), [6], 1);
-    expect(holed.some(m => m.latitude > 17.045 && m.latitude < 17.054)).toBe(false);
-  });
-
-  it('draws none without a spacing or a line', () => {
-    expect(arrowMarks(north(11), null, null)).toEqual([]);
-    expect(arrowMarks(north(1), null, 2)).toEqual([]);
-    expect(arrowMarks(north(11), null, 0)).toEqual([]);
-  });
-});
 
 /* ================================================================ clusters */
 
@@ -219,57 +154,52 @@ describe('the map narrowed to one lorry', () => {
 const labels = (entries: Array<{ label: string }>) => entries.map(e => e.label);
 
 describe('the legend — only what is drawn', () => {
-  it('keys a route history the web way: each line and the stops only when present', () => {
-    expect(labels(historyLegend({ est: false, holes: false, road: false, stops: false }))).toEqual([
-      'Driven',
-    ]);
-    const all = historyLegend({ est: true, holes: true, road: true, stops: true });
-    expect(labels(all)).toEqual([
-      'Driven',
-      'No GPS · road estimated',
-      'No GPS signal',
-      'Planned road',
-      'Stop',
-    ]);
-    expect(all.map(e => e.shape)).toEqual(['line', 'dashes', 'dots', 'line', 'pin']);
-    expect(all[1].color).toBe(PATH_BLUE);
-    // A hole is grey dots, the planned road faded yellow, a stop orange.
-    expect(all[2].color).toBe(GAP_GREY);
-    expect(all[3].color).toBe(ROUTE_LINE_COLOURS.muted);
-    expect(all[4].color).toBe(STOP_COLOURS.done);
+  const LINE_KEYS = ['Completed', 'To complete'];
+  const GONE = ['Driven', 'No GPS · road estimated', 'No GPS signal', 'Planned road', 'GPS point', 'No signal > 5 min'];
+
+  it('keys a route history with the line\'s two colours, then the stops', () => {
+    expect(labels(historyLegend({ toComplete: false, stops: false }))).toEqual(['Completed']);
+    const all = historyLegend({ toComplete: true, stops: true });
+    expect(labels(all)).toEqual(['Completed', 'To complete', 'Stop']);
+    expect(all.map(e => e.shape)).toEqual(['line', 'line', 'pin']);
+    expect(all[0].color).toBe(LINE_COLOURS.completed);
+    expect(all[1].color).toBe(LINE_COLOURS.toComplete);
+    expect(all[2].color).toBe(STOP_COLOURS.done);
   });
 
-  it('reads the facts off the history', () => {
-    expect(
-      historyFacts({ path: [{}, { est: true }], breaks: [1] }, false, 3),
-    ).toEqual({ est: true, holes: true, road: false, stops: true });
-    expect(historyFacts({ path: [{}, {}], breaks: [] }, true, 0)).toEqual({
-      est: false,
-      holes: false,
-      road: true,
-      stops: false,
-    });
+  it('reads the facts off what is drawn', () => {
+    expect(historyFacts(true, 3)).toEqual({ toComplete: true, stops: true });
+    expect(historyFacts(false, 0)).toEqual({ toComplete: false, stops: false });
   });
 
-  it('adds the halt only while a trip has halts, and the road as it is drawn', () => {
-    const bare = labels(tripsLegend({ split: false, leg: false, halts: false, haltLive: false }));
+  it('adds the halt only while a trip has halts, and the line as it is drawn', () => {
+    const bare = labels(
+      tripsLegend({ completed: false, toComplete: false, halts: false, haltLive: false }),
+    );
     expect(bare).not.toContain('Halt');
-    expect(bare).not.toContain('Route · covered');
+    expect(bare).not.toContain('Completed');
     expect(bare).toEqual(expect.arrayContaining(['Tracked · Lorry GPS', 'Tracked · Driver mobile']));
 
-    const picked = labels(tripsLegend({ split: true, leg: false, halts: true, haltLive: false }));
-    expect(picked).toEqual(expect.arrayContaining(['Route · covered', 'Route · remaining', 'Halt']));
+    const picked = labels(tripsLegend({ completed: true, toComplete: true, halts: true, haltLive: false }));
+    expect(picked).toEqual(expect.arrayContaining(['Completed', 'To complete', 'Halt']));
     expect(picked).not.toContain('Halt · still there');
-    expect(picked).not.toContain('Route line');
 
-    const noRoad = labels(tripsLegend({ split: false, leg: true, halts: true, haltLive: true }));
-    expect(noRoad).toEqual(expect.arrayContaining(['Route line', 'Halt', 'Halt · still there']));
+    // A finished trip is all completed — nothing left to key as to complete.
+    const done = labels(tripsLegend({ completed: true, toComplete: false, halts: true, haltLive: true }));
+    expect(done).toEqual(expect.arrayContaining(['Completed', 'Halt', 'Halt · still there']));
+    expect(done).not.toContain('To complete');
   });
 
-  it('draws the silences grey in every fixed key', () => {
-    for (const view of ['units', 'replay'] as const) {
-      const dots = LEGENDS[view].find(e => e.shape === 'dots');
-      expect(dots?.color).toBe(GAP_GREY);
+  it('keys a line only "Completed" and "To complete" in every fixed key', () => {
+    for (const view of ['trips', 'units'] as const) {
+      const lines = LEGENDS[view].filter(e => e.shape === 'line');
+      expect(labels(lines)).toEqual(LINE_KEYS);
+      expect(lines.map(e => e.color)).toEqual([LINE_COLOURS.completed, LINE_COLOURS.toComplete]);
+    }
+    for (const view of ['trips', 'units', 'replay'] as const) {
+      for (const gone of GONE) {
+        expect(labels(LEGENDS[view])).not.toContain(gone);
+      }
     }
   });
 });

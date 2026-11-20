@@ -1,7 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
   KeyboardAvoidingView,
-  Platform,
   Share,
   StyleSheet,
   Text,
@@ -20,6 +19,7 @@ import {
   FieldError,
   FieldLabel,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   Input,
   Screen,
@@ -259,7 +259,7 @@ export const StaffFormScreen: React.FC = () => {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
       >
         <Content>
           {editing ? null : (
@@ -348,8 +348,8 @@ export const StaffFormScreen: React.FC = () => {
                 <View style={styles.note}>
                   <Icon name="user-check" size={12} color={palette.slate500} />
                   <Text style={styles.noteText}>
-                    Share it with them in person; they can change it from their
-                    profile.
+                    Share it with them in person; they can change it from
+                    Admins &amp; access.
                   </Text>
                 </View>
               </Card>
@@ -392,7 +392,7 @@ export const StaffFormScreen: React.FC = () => {
         }
         message={
           outcome?.kind === 'created'
-            ? `Their starting password is ${outcome.password}\n\nShare it with them in person; they can change it from their profile.`
+            ? `Their starting password is ${outcome.password}\n\nShare it with them in person; they can change it from Admins & access.`
             : outcome?.message ?? ''
         }
         confirmLabel={outcome?.kind === 'created' ? 'Copy / share' : 'Close'}

@@ -1,31 +1,22 @@
 import { FLEET_TONE, SOURCE_META } from '@utils/liveFleet';
-import {
-  GAP_GREY,
-  PATH_BLUE,
-  ROUTE_LINE_COLOURS,
-  STOP_COLOURS,
-} from '@utils/mapGraphics';
+import { LINE_COLOURS, STOP_COLOURS } from '@utils/mapGraphics';
 
-import { REPLAY_PALETTE, UNIT_TRAIL_COLOUR } from './helpers';
+import { REPLAY_PALETTE } from './helpers';
 import type { TrackingView } from './types';
 
 /**
  * The live map's legend — the pure part: which keys each picture needs.
  *
- * The web panel shows a key only for what is on the map: the route-history
- * keys (driven, road estimated, no signal, planned road, stop) each only when
- * the history has that, the halt key only while a trip's halts are pinned,
- * the gold route line only when a trip has no road of its own. Drawn by
- * `MapControls`.
+ * The web panel shows a key only for what is on the map. A line has exactly
+ * two keys — "Completed" and "To complete" (the latter only while a trip
+ * still has road ahead) — and the rest are the trucks, the feed badges and the
+ * pins (stops, halts). Drawn by `MapControls`.
  */
 
 export type LegendEntry = {
   label: string;
-  /**
-   * A truck (the vehicles), a dot (a badge or a pin), a line swatch, a row of
-   * dots (a stretch with no GPS), or a dashed line (road guessed across one).
-   */
-  shape: 'truck' | 'badge' | 'line' | 'pin' | 'dots' | 'dashes';
+  /** A truck (the vehicles), a dot (a badge or a pin), or a line swatch. */
+  shape: 'truck' | 'badge' | 'line' | 'pin';
   color: string;
 };
 
@@ -50,19 +41,17 @@ const noSignal: LegendEntry = {
   shape: 'truck',
   color: FLEET_TONE.no_signal.color,
 };
-/* A picked trip's planned road: driven, then still to go. */
-const routeCovered: LegendEntry = {
-  label: 'Route · covered',
+/* The line's only two colours: where the lorry has driven, and the road ahead. */
+const completed: LegendEntry = {
+  label: 'Completed',
   shape: 'line',
-  color: ROUTE_LINE_COLOURS.completed,
+  color: LINE_COLOURS.completed,
 };
-const routeRemaining: LegendEntry = {
-  label: 'Route · remaining',
+const toComplete: LegendEntry = {
+  label: 'To complete',
   shape: 'line',
-  color: ROUTE_LINE_COLOURS.remaining,
+  color: LINE_COLOURS.toComplete,
 };
-/* A trip with no stored road: the gold leg between its ends. */
-const routeLine: LegendEntry = { label: 'Route line', shape: 'line', color: '#f5a623' };
 const lorryGps: LegendEntry = {
   label: 'Tracked · Lorry GPS',
   shape: 'badge',
@@ -73,8 +62,6 @@ const driverMobile: LegendEntry = {
   shape: 'badge',
   color: SOURCE_META.app.color,
 };
-/* A recorded path across a silence no road was found for — grey dots. */
-const noGps: LegendEntry = { label: 'No GPS signal', shape: 'dots', color: GAP_GREY };
 const halt: LegendEntry = { label: 'Halt', shape: 'pin', color: STOP_COLOURS.done };
 const haltLive: LegendEntry = {
   label: 'Halt · still there',
@@ -87,7 +74,7 @@ const haltLive: LegendEntry = {
  * what the map can show before anything is picked.
  */
 export const LEGENDS: Record<TrackingView, LegendEntry[]> = {
-  trips: [moving, idling, parked, noSignal, routeCovered, routeRemaining, lorryGps, driverMobile],
+  trips: [moving, idling, parked, noSignal, completed, toComplete, lorryGps, driverMobile],
   units: [
     moving,
     idling,
@@ -99,11 +86,9 @@ export const LEGENDS: Record<TrackingView, LegendEntry[]> = {
       shape: 'badge',
       color: SOURCE_META['last-known'].color,
     },
-    { label: "Day's trail", shape: 'line', color: UNIT_TRAIL_COLOUR },
-    noGps,
-    // A unit whose lorry is on a trip also draws that trip's road.
-    routeCovered,
-    routeRemaining,
+    // The day's trail is completed; a unit on a trip also has road to complete.
+    completed,
+    toComplete,
     { label: 'Stop', shape: 'pin', color: STOP_COLOURS.done },
     { label: 'Stop · still there', shape: 'pin', color: STOP_COLOURS.ongoing },
   ],
@@ -116,7 +101,6 @@ export const LEGENDS: Record<TrackingView, LegendEntry[]> = {
       shape: 'line',
       color: REPLAY_PALETTE[0],
     },
-    noGps,
   ],
 };
 
@@ -125,30 +109,21 @@ export const TRIP_LEGEND: LegendEntry[] = [...LEGENDS.trips, halt, haltLive];
 
 /** What a route history on the map has — each key shows only when it does. */
 export type HistoryLegendFacts = {
-  /** Road guessed across a GPS silence (`est` points) — dashed. */
-  est: boolean;
-  /** Holes no road was found for (`breaks`) — grey dots. */
-  holes: boolean;
-  /** The trip's planned road, faded underneath. */
-  road: boolean;
+  /** The planned road from the lorry to the drop is drawn — the trip still runs. */
+  toComplete: boolean;
   /** Numbered stops. */
   stops: boolean;
 };
 
 /**
  * The legend while a route history is drawn — the web panel's
- * `HISTORY_LEGEND`, the lines then the pins, each only when present.
+ * `HISTORY_LEGEND`: the line (completed, then to complete when there is road
+ * ahead), then the stop pins.
  */
 export function historyLegend(facts: HistoryLegendFacts): LegendEntry[] {
-  const list: LegendEntry[] = [{ label: 'Driven', shape: 'line', color: PATH_BLUE }];
-  if (facts.est) {
-    list.push({ label: 'No GPS · road estimated', shape: 'dashes', color: PATH_BLUE });
-  }
-  if (facts.holes) {
-    list.push(noGps);
-  }
-  if (facts.road) {
-    list.push({ label: 'Planned road', shape: 'line', color: ROUTE_LINE_COLOURS.muted });
+  const list: LegendEntry[] = [completed];
+  if (facts.toComplete) {
+    list.push(toComplete);
   }
   if (facts.stops) {
     list.push({ label: 'Stop', shape: 'pin', color: STOP_COLOURS.done });
@@ -158,10 +133,10 @@ export function historyLegend(facts: HistoryLegendFacts): LegendEntry[] {
 
 /** What "Trips on the road" has on the map besides the trucks. */
 export type TripsLegendFacts = {
-  /** The picked trip's road in two colours. */
-  split: boolean;
-  /** The gold leg, for a trip with no stored road. */
-  leg: boolean;
+  /** The picked trip's line has a completed part. */
+  completed: boolean;
+  /** …and road still to complete (the planned road, or the leg of a trip with none stored). */
+  toComplete: boolean;
   /** The picked trip's halts are pinned. */
   halts: boolean;
   /** One of them is still going on. */
@@ -169,17 +144,17 @@ export type TripsLegendFacts = {
 };
 
 /**
- * "Trips on the road": the trucks, the road as drawn (two colours, or the
- * gold leg), the feed badges, and the halt pins only while there are halts —
+ * "Trips on the road": the trucks, the line as drawn (completed, to
+ * complete), the feed badges, and the halt pins only while there are halts —
  * the web panel's `LEGEND` and its filters.
  */
 export function tripsLegend(facts: TripsLegendFacts): LegendEntry[] {
   const list: LegendEntry[] = [moving, idling, parked, noSignal];
-  if (facts.split) {
-    list.push(routeCovered, routeRemaining);
+  if (facts.completed) {
+    list.push(completed);
   }
-  if (facts.leg) {
-    list.push(routeLine);
+  if (facts.toComplete) {
+    list.push(toComplete);
   }
   list.push(lorryGps, driverMobile);
   if (facts.halts) {
@@ -191,16 +166,10 @@ export function tripsLegend(facts: TripsLegendFacts): LegendEntry[] {
   return list;
 }
 
-/** The legend facts of a drawn route history. */
-export function historyFacts(
-  history: { path: ReadonlyArray<{ est?: boolean }>; breaks: readonly number[] },
-  road: boolean,
-  stops: number,
-): HistoryLegendFacts {
-  return {
-    est: history.path.some(p => p.est),
-    holes: history.breaks.length > 0,
-    road,
-    stops: stops > 0,
-  };
+/**
+ * The legend facts of a drawn route history: whether the planned road still
+ * to complete is drawn with it (a trip still running), and how many stops.
+ */
+export function historyFacts(roadAhead: boolean, stops: number): HistoryLegendFacts {
+  return { toComplete: roadAhead, stops: stops > 0 };
 }

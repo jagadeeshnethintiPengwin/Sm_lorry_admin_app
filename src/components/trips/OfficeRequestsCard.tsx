@@ -63,14 +63,21 @@ const OfficeRequestsCardComponent: React.FC<Props> = ({
       if (!request) {
         return;
       }
-      const [file] = await pickFn();
-      if (!file) {
-        return;
-      }
-      setSending(request.id);
-      setFailure(null);
+      /*
+       * The pick is inside the try too: a camera permission prompt or picker
+       * that throws (no activity to show it over) was an unhandled rejection
+       * that left the row saying nothing at all.
+       */
       try {
-        const stored = await uploadService.upload(file);
+        const [file] = await pickFn();
+        if (!file) {
+          return;
+        }
+        setSending(request.id);
+        setFailure(null);
+        // Named, so the customer's paper stays off the public file domain —
+        // an office upload with no kind is stored as public.
+        const stored = await uploadService.upload(file, { kind: 'TRIP_DOCUMENT' });
         await tripOpsService.answerRequest(tripId, {
           requestId: request.id,
           name: file.fileName || `${request.documentType}.jpg`,

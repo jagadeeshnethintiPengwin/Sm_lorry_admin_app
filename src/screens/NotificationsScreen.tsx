@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -32,6 +33,7 @@ import { onLiveNotification } from '@services/realtime';
 import { useApi } from '@hooks/useApi';
 import { useFocusedInterval } from '@hooks/useFocusedInterval';
 import { notificationTarget } from '@utils/notificationTarget';
+import { followNotificationTarget } from '@navigation/navigationRef';
 import {
   alertAction,
   type OpenDeviation,
@@ -342,7 +344,7 @@ export const NotificationsScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, refreshing, error, refetch } = useApi(
     () => notificationService.list(),
     [],
   );
@@ -464,43 +466,15 @@ export const NotificationsScreen: React.FC = () => {
         return;
       }
       markRead(item);
-      switch (target.screen) {
-        case 'TripDetails':
-          navigation.navigate('TripDetails', target.params);
-          break;
-        case 'BookingReview':
-          navigation.navigate('BookingReview', target.params);
-          break;
-        case 'VehicleDetails':
-          navigation.navigate('VehicleDetails', target.params);
-          break;
-        case 'DriverDetails':
-          navigation.navigate('DriverDetails', target.params);
-          break;
-        case 'CustomerDetails':
-          navigation.navigate('CustomerDetails', target.params);
-          break;
-        case 'LiveTripTrack':
-          navigation.navigate('LiveTripTrack', target.params);
-          break;
-        case 'PodViewer':
-          navigation.navigate('PodViewer', target.params);
-          break;
-        case 'VehicleRequestDetails':
-          navigation.navigate('VehicleRequestDetails', target.params);
-          break;
-        case 'Trips':
-          navigation.navigate('Trips');
-          break;
-        case 'Staff':
-          navigation.navigate('Staff');
-          break;
-        case 'SignInCodes':
-          navigation.navigate('SignInCodes');
-          break;
-      }
+      /*
+       * The one shared follower, not a switch of our own: the push tap, the
+       * banner and the dashboard use it too, so a destination added there
+       * (a bare list, a `?id=` panel link, Replay, a document) opens here as
+       * well, instead of the row turning tappable and only marking itself read.
+       */
+      followNotificationTarget(target);
     },
-    [markRead, navigation],
+    [markRead],
   );
 
   /** The row's own decision, if it still has one open — see `alertOffers`. */
@@ -600,6 +574,12 @@ export const NotificationsScreen: React.FC = () => {
 
   const filtered = tab !== 'ALL' || unreadOnly;
 
+  /* A pull asks again for the feed and for the decisions its rows offer. */
+  const pullToRefresh = useCallback(() => {
+    refetch();
+    loadOpen();
+  }, [loadOpen, refetch]);
+
   return (
     <Screen backgroundColor={palette.white}>
       <AppHeader
@@ -674,11 +654,32 @@ export const NotificationsScreen: React.FC = () => {
 
       {/* The home-indicator inset belongs to whichever of the two is last on
           screen — the footer when there is one, the list when there is not. */}
-      <Content padding={12} safeBottom={!canSend}>
+      {/*
+        Pull to refresh, like every other list of server data here — the feed
+        was otherwise re-read only on focus or a live push, so a missed socket
+        left it stale with no way to ask again.
+      */}
+      <Content
+        padding={12}
+        safeBottom={!canSend}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={pullToRefresh}
+            tintColor={palette.navy}
+            colors={[palette.navy]}
+          />
+        }
+      >
+        {/*
+          A failed re-read keeps the rows already on screen. The error card
+          is for a feed that never loaded — drawn above a full list it read
+          as if the notifications below it had failed too.
+        */}
         <ListState
           loading={loading}
-          error={error}
-          empty={shown.length === 0}
+          error={data ? null : error}
+          empty={data !== null && shown.length === 0}
           what="notifications"
           emptyIcon="bell-ring"
           emptyHint={

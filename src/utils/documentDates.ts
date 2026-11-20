@@ -238,6 +238,23 @@ export function liveHealth(
   return left <= EXPIRING_WITHIN_DAYS ? 'EXPIRING' : 'VALID';
 }
 
+/**
+ * What a paper's stored `health` is worth when it has no expiry date on file.
+ *
+ * The server stamps every placeholder a new lorry starts with as EXPIRING — a
+ * paper nobody has filed yet — and only ever changes the stamp when a date
+ * arrives. So a dateless EXPIRING is that default, not a paper running out: a
+ * lorry added a minute ago read "Insurance is expiring · Fitness is expiring ·
+ * …" under its plate and in its chips (the web shows the same, its bug B11).
+ * Any other stamp (a dateless EXPIRED or VALID from older records) is kept.
+ */
+export function storedHealthWithoutDate(
+  stored: string | null | undefined,
+): 'VALID' | 'EXPIRED' | null {
+  const value = String(stored ?? '').toUpperCase();
+  return value === 'VALID' || value === 'EXPIRED' ? value : null;
+}
+
 /** Whether a paper that should carry an expiry has none on file yet. */
 export const needsExpiry = (
   kind: string | null | undefined,
@@ -379,18 +396,69 @@ const plural = (n: number, one: string, many: string): string =>
   n === 1 ? one : many;
 
 /**
+ * What "Approve all" will actually approve, from the rows a screen already has
+ * — the server's rule, row by row, so the button never offers more than it
+ * does.
+ *
+ * Only PENDING papers are touched (a rejected one waits for a new scan). Of
+ * those, an expired one is left pending (`blocked`), and so is one with
+ * nothing on file at all — no scan and no number, the placeholders a new lorry
+ * or driver starts with (`empty`). Approving those made a lorry with no papers
+ * assignable, which is why the server now leaves them, and the button must not
+ * count them.
+ */
+export function approveAllQueue(
+  rows: ReadonlyArray<{
+    reviewStatus?: string | null;
+    hasFile: boolean;
+    number?: string | null;
+    blocker?: string | null;
+  }>,
+): { approvable: number; empty: number } {
+  let approvable = 0;
+  let empty = 0;
+  for (const row of rows) {
+    if (String(row.reviewStatus ?? 'PENDING').toUpperCase() !== 'PENDING') {
+      continue;
+    }
+    if (row.blocker) {
+      continue;
+    }
+    if (!row.hasFile && !String(row.number ?? '').trim()) {
+      empty += 1;
+      continue;
+    }
+    approvable += 1;
+  }
+  return { approvable, empty };
+}
+
+/** The queue line's warning for papers "Approve all" will leave behind. */
+export function nothingOnFileLine(empty: number): string {
+  return empty > 0
+    ? `${empty} ${plural(empty, 'has', 'have')} nothing on file yet — upload the scan or enter the number first.`
+    : '';
+}
+
+/**
  * What to tell the office after "Approve all".
  *
- * The server approves every pending paper that is still in date and leaves
- * the expired ones pending, returning how many of each. A result that skipped
- * some is a warning, not a success: those papers still hold the driver or the
- * truck off the road until a renewed one is filed.
+ * The server approves every pending paper that is still in date and has
+ * something on file, and leaves the expired ones — and the empty placeholders
+ * — pending, returning how many of each. A result that skipped some is a
+ * warning, not a success: those papers still hold the driver or the truck off
+ * the road until a renewed one (or the scan) is filed.
  */
 export function approveAllSummary(
-  result: { approved?: number; skippedExpired?: number } | null | undefined,
+  result:
+    | { approved?: number; skippedExpired?: number; skippedEmpty?: number }
+    | null
+    | undefined,
 ): { tone: 'ok' | 'warn'; title: string; message: string } {
   const approved = Number(result?.approved);
   const skipped = Number(result?.skippedExpired ?? 0);
+  // `?? 0` for an API from before the rule — then there is nothing to say.
+  const empty = Number(result?.skippedEmpty ?? 0);
   if (!Number.isFinite(approved)) {
     // A reply without the counts — say what was asked for, and no more.
     return {
@@ -412,15 +480,20 @@ export function approveAllSummary(
           'ones',
         )} instead of approving ${plural(skipped, 'it', 'them')}.`
       : '';
+  const emptyLine =
+    empty > 0
+      ? `${empty} ${plural(empty, 'document', 'documents')} with nothing on file left pending — upload the scan or enter the number, then approve.`
+      : '';
 
-  if (skipped > 0) {
+  if (skipped > 0 || empty > 0) {
+    const left = skipped + empty;
     return {
       tone: 'warn',
       title:
         approved > 0
-          ? `${approved} approved · ${skipped} left pending`
+          ? `${approved} approved · ${left} left pending`
           : 'Nothing approved',
-      message: skippedLine,
+      message: [skippedLine, emptyLine].filter(Boolean).join('\n\n'),
     };
   }
   if (approved === 0) {

@@ -103,7 +103,8 @@ const AppHeaderComponent: React.FC<AppHeaderProps> = ({
             onPress={handleBack}
             activeOpacity={0.7}
             accessibilityRole="button"
-            accessibilityLabel="Go back"
+            // The `x` on the Add/Edit forms closes the form; say so.
+            accessibilityLabel={backIcon === 'x' ? 'Close' : 'Go back'}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
             <Icon name={backIcon} size={16} color={palette.white} />

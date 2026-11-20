@@ -90,8 +90,8 @@ android {
         applicationId "com.simhadritransport.admin"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 6
-        versionName "0.0.6"
+        versionCode 14
+        versionName "0.0.14"
 
         // Maps key read from local.properties (gitignored) and injected into
         // AndroidManifest as ${MAPS_API_KEY}.
@@ -113,9 +113,9 @@ android {
         }
           release {
             storeFile file('smlorry.jks')
-            storePassword '123456'
+            storePassword(findProperty('SMLORRY_RELEASE_STORE_PASSWORD') ?: System.getenv('SMLORRY_RELEASE_STORE_PASSWORD') ?: '')
             keyAlias 'smlorry'
-            keyPassword '123456'
+            keyPassword(findProperty('SMLORRY_RELEASE_KEY_PASSWORD') ?: System.getenv('SMLORRY_RELEASE_KEY_PASSWORD') ?: '')
         }
     }
     buildTypes {

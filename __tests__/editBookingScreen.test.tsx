@@ -11,6 +11,11 @@ const mockTypes = jest.fn();
 const mockUpdate = jest.fn();
 const mockGoBack = jest.fn();
 const mockDispatch = jest.fn();
+/** The screen's last `usePreventRemove` call — whether it guards, and what it does. */
+let mockPreventRemove: {
+  prevent: boolean;
+  onPrevented: (event: { data: { action: object } }) => void;
+} | null = null;
 /** The stack under Edit Booking — Review Booking opened it. */
 const mockState = {
   index: 1,
@@ -33,6 +38,13 @@ jest.mock('@react-navigation/native', () => ({
   },
   // `useApi` re-reads on focus; a test has no navigator to focus.
   useFocusEffect: () => undefined,
+  // The phone's own Back is a navigator event; the guard is held here to fire by hand.
+  usePreventRemove: (
+    prevent: boolean,
+    onPrevented: (event: { data: { action: object } }) => void,
+  ) => {
+    mockPreventRemove = { prevent, onPrevented };
+  },
 }));
 jest.mock('@services/fleet.service', () => ({
   bookingService: { get: (...a: unknown[]) => mockGet(...a) },
@@ -98,7 +110,9 @@ jest.mock('@components/index', () => {
       ),
     Select: ({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: unknown[] }) =>
       h(RN.View, { testID: `select:${label}`, value, onChange, options }),
-    ConfirmDialog: () => null,
+    // The discard question: its Discard as a plain pressable while it is up.
+    ConfirmDialog: ({ visible, onConfirm }: { visible: boolean; onConfirm: () => void }) =>
+      visible ? h(RN.Pressable, { testID: 'discard', onPress: onConfirm }) : null,
     Input: Field,
     PlaceInput: Field,
     Callout: ({ title, text }: { title?: string; text?: string }) =>
@@ -145,6 +159,8 @@ const BOOKING = {
   // 5:30 am in India on 7 Oct.
   expectedAt: '2026-10-07T00:00:00.000Z',
   receiverName: 'Anita Sharma',
+  // A receiver needs both halves — editing one is refused while the other is blank.
+  receiverPhone: '9848022110',
   trip: { status: 'IN_TRANSIT', driver: { user: { name: 'Ramesh Kumar' } } },
 };
 
@@ -187,6 +203,7 @@ beforeEach(() => {
   mockUpdate.mockReset().mockResolvedValue(BOOKING);
   mockGoBack.mockReset();
   mockDispatch.mockReset();
+  mockPreventRemove = null;
 });
 
 describe('EditBookingScreen', () => {
@@ -353,6 +370,52 @@ describe('EditBookingScreen', () => {
     expect(mockGoBack).not.toHaveBeenCalled();
     // Still there to try again.
     expect(button(root, 'Save changes').props.disabled).toBe(false);
+  });
+
+  describe("the phone's own Back", () => {
+    const BACK = { type: 'GO_BACK' };
+    const pressBack = async () => {
+      await act(async () => {
+        mockPreventRemove?.onPrevented({ data: { action: BACK } });
+      });
+    };
+    const discardShown = (root: ReactTestInstance) =>
+      root.findAll(node => node.props.testID === 'discard').length > 0;
+
+    it('lets an untouched form go without asking', async () => {
+      await render();
+      expect(mockPreventRemove?.prevent).toBe(false);
+    });
+
+    it('asks before throwing unsaved edits away, and Discard leaves', async () => {
+      const root = await render();
+      await act(async () => {
+        field(root, 'Receiver').props.onChangeText('Suresh');
+      });
+      expect(mockPreventRemove?.prevent).toBe(true);
+
+      await pressBack();
+      expect(discardShown(root)).toBe(true);
+      expect(mockDispatch).not.toHaveBeenCalled();
+
+      await act(async () => {
+        root.findByProps({ testID: 'discard' }).props.onPress();
+      });
+      expect(mockGoBack).toHaveBeenCalledTimes(1);
+      // That Back comes round the guard again — and is let through this time.
+      await pressBack();
+      expect(mockDispatch).toHaveBeenCalledWith(BACK);
+    });
+
+    it('lets the Back after a save through', async () => {
+      const root = await render();
+      await saveAfter(root, () => field(root, 'Receiver').props.onChangeText('Suresh'));
+      expect(mockGoBack).toHaveBeenCalledTimes(1);
+      mockDispatch.mockClear();
+      await pressBack();
+      expect(mockDispatch).toHaveBeenCalledWith(BACK);
+      expect(discardShown(root)).toBe(false);
+    });
   });
 
   it('says what to fix instead of sending what the server would refuse', async () => {

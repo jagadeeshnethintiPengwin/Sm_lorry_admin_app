@@ -48,6 +48,8 @@ export type PasswordFieldProps = {
   autoFocus?: boolean;
   marginBottom?: number;
   onSubmitEditing?: () => void;
+  /** Start revealed rather than masked (e.g. the current-password field). */
+  defaultVisible?: boolean;
 };
 
 const PasswordFieldComponent: React.FC<PasswordFieldProps> = ({
@@ -62,8 +64,9 @@ const PasswordFieldComponent: React.FC<PasswordFieldProps> = ({
   autoFocus = false,
   marginBottom = 0,
   onSubmitEditing,
+  defaultVisible = false,
 }) => {
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(defaultVisible);
   const [focused, setFocused] = useState(false);
 
   const toggle = useCallback(() => setVisible(current => !current), []);

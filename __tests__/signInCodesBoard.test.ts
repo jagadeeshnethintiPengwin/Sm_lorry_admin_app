@@ -10,6 +10,8 @@ const mockNavigate = jest.fn();
 jest.mock('@react-navigation/native', () => ({
   createNavigationContainerRef: () => ({
     isReady: () => true,
+    // Signed in: a link is followed only once the dashboard is on the stack.
+    getRootState: () => ({ routes: [{ name: 'Tabs' }] }),
     navigate: (...a: unknown[]) => mockNavigate(...a),
   }),
 }));

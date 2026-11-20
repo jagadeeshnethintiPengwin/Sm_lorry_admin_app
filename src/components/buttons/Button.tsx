@@ -148,7 +148,12 @@ const ButtonComponent: React.FC<ButtonProps> = ({
     <AnimatedPressable
       onPress={isDisabled ? undefined : onPress}
       onPressIn={isDisabled ? undefined : onPressIn}
-      onPressOut={isDisabled ? undefined : onPressOut}
+      /*
+       * Always released, even while disabled: a button that turns busy or
+       * disabled between press-in and press-out (a save started elsewhere, a
+       * form going invalid) would otherwise keep its pressed-in scale.
+       */
+      onPressOut={onPressOut}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityHint={accessibilityHint}
@@ -193,9 +198,17 @@ const ButtonComponent: React.FC<ButtonProps> = ({
           {leading}
           {leading && icon ? <View style={{ width: s(gap) }} /> : null}
           {icon ? <Icon name={icon} size={iconSize} color={spec.fg} /> : null}
+          {/*
+            * `flexShrink: 1` so a long label gives way to its glyphs. A Text in
+            * a row measures against the whole button width and does not shrink
+            * by default, so beside an icon a long label pushed the icon (or its
+            * own end) out past the button's edge on a 360dp phone instead of
+            * ending in an ellipsis.
+            */}
           <Text
             style={[
               font(fontSize, spec.weight, { color: spec.fg }),
+              styles.label,
               leading || icon ? { marginLeft: s(gap) } : null,
               iconRight ? { marginRight: s(gap) } : null,
               textStyle,
@@ -225,6 +238,7 @@ const styles = StyleSheet.create({
   // to its share of the width instead of holding its content min-width and
   // wrapping (which reads as the two buttons stacking).
   flexChild: { flexBasis: 0, minWidth: 0 },
+  label: { flexShrink: 1 },
   disabled: { opacity: 0.55 },
   // Multi-select chips — `padding:5px 10px; border-radius:14px`
   chip: {

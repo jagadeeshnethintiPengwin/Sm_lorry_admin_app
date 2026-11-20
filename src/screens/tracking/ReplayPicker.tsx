@@ -18,17 +18,22 @@ import { s } from '@theme/metrics';
 
 /** Opens the lorry search; lit gold while one lorry is replayed alone. */
 export const PlatePickerField: React.FC<{
+  /** The unit replayed alone, by name — `AP31TE6165`, `SMT181 · Driver mobile`. */
   plate: string | null;
+  /** That unit is a driver's phone — the field carries a handset, not a truck. */
+  phone?: boolean;
   onOpen: () => void;
   onClear: () => void;
   style?: StyleProp<ViewStyle>;
-}> = memo(({ plate, onOpen, onClear, style }) => (
+}> = memo(({ plate, phone = false, onOpen, onClear, style }) => (
   <View style={[styles.pickerRow, style]}>
     <Pressable
       onPress={onOpen}
       accessibilityRole="button"
       accessibilityLabel={
-        plate ? `Replaying ${plate} alone. Search another lorry` : 'All lorries. Search a registration'
+        plate
+          ? `Replaying ${plate} alone. Search another lorry`
+          : 'All lorries. Search a plate, driver or mobile'
       }
       style={({ pressed }) => [
         styles.picker,
@@ -36,9 +41,13 @@ export const PlatePickerField: React.FC<{
         pressed ? styles.pressed : null,
       ]}
     >
-      <Icon name={plate ? 'truck' : 'search'} size={13} color={plate ? palette.navy : palette.slate400} />
+      <Icon
+        name={plate ? (phone ? 'smartphone' : 'truck') : 'search'}
+        size={13}
+        color={plate ? palette.navy : palette.slate400}
+      />
       <Text style={plate ? styles.plate : styles.placeholder} numberOfLines={1}>
-        {plate ?? 'All lorries · search a registration'}
+        {plate ?? 'All lorries · search a plate, driver or mobile'}
       </Text>
       <Icon name="chevron-down" size={12} color={plate ? palette.navy : palette.slate400} />
     </Pressable>

@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { CommonActions, useNavigation, useRoute } from '@react-navigation/native';
+import {
+  KeyboardAvoidingView,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  CommonActions,
+  useNavigation,
+  usePreventRemove,
+  useRoute,
+} from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -13,6 +24,7 @@ import {
   Content,
   DateField,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   Input,
   ListState,
@@ -206,6 +218,12 @@ export const EditBookingScreen: React.FC = () => {
   /* ------------------------------------------------------- saving, leaving */
 
   /*
+   * Set the moment leaving is meant — saved, or changes discarded — so the
+   * guard below lets that one Back through.
+   */
+  const allowLeave = useRef(false);
+
+  /*
    * Back to the screen that opened this one, with the confirmation for its
    * toast — set on that screen's own route, which it reads as it returns.
    */
@@ -216,6 +234,7 @@ export const EditBookingScreen: React.FC = () => {
       if (previous && (previous.name === 'BookingReview' || previous.name === 'TripDetails')) {
         navigation.dispatch({ ...CommonActions.setParams({ saved: message }), source: previous.key });
       }
+      allowLeave.current = true;
       navigation.goBack();
     },
     [navigation],
@@ -269,6 +288,23 @@ export const EditBookingScreen: React.FC = () => {
     navigation.goBack();
   }, [plan, navigation]);
 
+  /*
+   * Nor on the phone's own Back — Android's back button, the iOS swipe.
+   * `leave` only guards the X and Cancel, so a stray back gesture threw every
+   * edit away without a word. The same question is asked; a save or a
+   * Discard already in hand goes straight through.
+   */
+  usePreventRemove(Boolean(plan?.dirty), ({ data }) => {
+    if (allowLeave.current) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    if (sending.current) {
+      return;
+    }
+    setLeaving(true);
+  });
+
   const reference = (booking.data as { reference?: string } | null)?.reference;
   const hasTrip = Boolean((booking.data as { trip?: unknown } | null)?.trip);
   const typeChangedOnTrip =
@@ -319,312 +355,326 @@ export const EditBookingScreen: React.FC = () => {
         onBackPress={leave}
       />
 
-      <Content>
-        {!form || !initial ? (
-          <ListState
-            loading={booking.loading}
-            error={booking.error}
-            what="the booking"
-            onRetry={booking.refetch}
-          />
-        ) : (
-          <>
-            {/* Who will hear about it — said before anything is changed. */}
-            {notice.tone === 'alert' ? (
-              <Callout
-                icon="bell-ring"
-                iconSize={15}
-                title={notice.title ?? undefined}
-                text={notice.text}
-                marginBottom={12}
-              />
-            ) : (
-              <View style={styles.info}>
-                <Icon name="bell" size={12} color={palette.slate500} />
-                <Text style={styles.infoText}>{notice.text}</Text>
-              </View>
-            )}
+      {/*
+        * The keyboard pushes the form up rather than covering it — the
+        * contacts and the driver's instructions sit at the foot of a long
+        * form, under the keyboard otherwise. Both platforms, as on the other
+        * forms (see `FORM_KEYBOARD_BEHAVIOR`).
+        */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
+        <Content>
+          {!form || !initial ? (
+            <ListState
+              // Try again re-reads quietly; still "loading", not a blank card.
+              loading={booking.loading || booking.refreshing}
+              error={booking.error}
+              what="the booking"
+              onRetry={booking.refetch}
+            />
+          ) : (
+            <>
+              {/* Who will hear about it — said before anything is changed. */}
+              {notice.tone === 'alert' ? (
+                <Callout
+                  icon="bell-ring"
+                  iconSize={15}
+                  title={notice.title ?? undefined}
+                  text={notice.text}
+                  marginBottom={12}
+                />
+              ) : (
+                <View style={styles.info}>
+                  <Icon name="bell" size={12} color={palette.slate500} />
+                  <Text style={styles.infoText}>{notice.text}</Text>
+                </View>
+              )}
 
-            {/* ROUTE */}
-            <Text style={styles.section}>ROUTE</Text>
-            <Card padding={12}>
-              {route('pickup')}
-              <View style={styles.divider} />
-              {route('drop')}
-            </Card>
+              {/* ROUTE */}
+              <Text style={styles.section}>ROUTE</Text>
+              <Card padding={12}>
+                {route('pickup')}
+                <View style={styles.divider} />
+                {route('drop')}
+              </Card>
 
-            {/* VEHICLE TYPE */}
-            <Text style={[styles.section, styles.sectionGap]}>VEHICLE TYPE</Text>
-            <Card padding={12}>
-              <Select
-                label="Vehicle type"
-                required
-                options={typeOptions}
-                value={typeValue}
-                onChange={pickType}
-                placeholder={types.loading ? 'Loading the catalogue…' : 'Select a vehicle type'}
-                error={errors.vehicleType}
-              />
-              {typeChangedOnTrip ? (
+              {/* VEHICLE TYPE */}
+              <Text style={[styles.section, styles.sectionGap]}>VEHICLE TYPE</Text>
+              <Card padding={12}>
+                <Select
+                  label="Vehicle type"
+                  required
+                  options={typeOptions}
+                  value={typeValue}
+                  onChange={pickType}
+                  placeholder={types.loading ? 'Loading the catalogue…' : 'Select a vehicle type'}
+                  error={errors.vehicleType}
+                />
+                {typeChangedOnTrip ? (
+                  <Text style={styles.hint}>
+                    The lorry already assigned stays on the trip — reassign it from the trip if it no
+                    longer fits.
+                  </Text>
+                ) : null}
+              </Card>
+
+              {/* CARGO */}
+              <Text style={[styles.section, styles.sectionGap]}>CARGO</Text>
+              <Card padding={12}>
+                <Input
+                  label="Material"
+                  required
+                  value={form.material}
+                  onChangeText={set('material')}
+                  placeholder="e.g. Steel pipes"
+                  maxLength={BOOKING_TEXT_MAX}
+                  error={errors.material}
+                  marginBottom={10}
+                />
+                <View style={styles.row}>
+                  <View style={[styles.col, styles.colLeft]}>
+                    <Input
+                      label="Weight (tonnes)"
+                      required
+                      value={form.weightTons}
+                      onChangeText={set('weightTons')}
+                      placeholder="e.g. 12.5"
+                      keyboardType="decimal-pad"
+                      maxLength={10}
+                      error={errors.weightTons}
+                    />
+                    {errors.weightTons ? null : (
+                      <Text style={styles.hint}>0.1 to 1000 tonnes</Text>
+                    )}
+                  </View>
+                  <View style={styles.col}>
+                    <Input
+                      label="Units"
+                      value={form.units}
+                      onChangeText={set('units')}
+                      placeholder="e.g. 25 bundles"
+                      maxLength={BOOKING_TEXT_MAX}
+                      error={errors.units}
+                    />
+                  </View>
+                </View>
+                <Select
+                  label="Package type"
+                  options={packageOptions}
+                  value={form.packageType.trim()}
+                  onChange={set('packageType')}
+                  placeholder="Not set"
+                  error={errors.packageType}
+                  containerStyle={styles.fieldGap}
+                />
+              </Card>
+
+              {/* SCHEDULE */}
+              <Text style={[styles.section, styles.sectionGap]}>SCHEDULE</Text>
+              <Card padding={12}>
+                <View style={styles.row}>
+                  <View style={[styles.col, styles.colLeft]}>
+                    <DateField
+                      label="Pickup date"
+                      required
+                      value={form.pickupDay}
+                      onChange={set('pickupDay')}
+                      placeholder="Select a date"
+                      error={errors.pickupDay}
+                    />
+                  </View>
+                  <View style={styles.col}>
+                    <TimeField
+                      label="Pickup time"
+                      value={form.pickupTime}
+                      onChange={set('pickupTime')}
+                      placeholder="Select a time"
+                    />
+                  </View>
+                </View>
+                <Select
+                  label="Time slot"
+                  options={slotOptions}
+                  value={form.timeSlot.trim()}
+                  onChange={set('timeSlot')}
+                  placeholder="Not set"
+                  error={errors.timeSlot}
+                  containerStyle={styles.fieldGap}
+                />
+                <View style={[styles.row, styles.fieldGap]}>
+                  <View style={[styles.col, styles.colLeft]}>
+                    <DateField
+                      label="Expected delivery"
+                      value={form.expectedDay}
+                      onChange={set('expectedDay')}
+                      placeholder="Not set"
+                      error={errors.expectedDay}
+                    />
+                  </View>
+                  <View style={styles.col}>
+                    <TimeField
+                      label="Delivery time"
+                      value={form.expectedTime}
+                      onChange={set('expectedTime')}
+                      placeholder="Not set"
+                    />
+                  </View>
+                </View>
+                {/* Cleared, it is sent as none — the booking then has no expected delivery. */}
+                {form.expectedDay || form.expectedTime ? (
+                  <Pressable
+                    onPress={() => update(clearExpected)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear the expected delivery"
+                    style={({ pressed }) => [styles.clear, pressed ? styles.pressed : null]}
+                  >
+                    <Icon name="x" size={11} color={palette.red} />
+                    <Text style={styles.clearText}>Clear expected delivery</Text>
+                  </Pressable>
+                ) : null}
+                <Text style={styles.hint}>Dates and times are India time (IST).</Text>
+              </Card>
+
+              {/* CONTACTS */}
+              <Text style={[styles.section, styles.sectionGap]}>CONTACTS</Text>
+              <Card padding={12}>
+                <View style={styles.row}>
+                  <View style={[styles.col, styles.colLeft]}>
+                    <Input
+                      label="Sender"
+                      value={form.senderName}
+                      onChangeText={set('senderName')}
+                      placeholder="Who hands it over"
+                      maxLength={BOOKING_TEXT_MAX}
+                      error={errors.senderName}
+                    />
+                  </View>
+                  <View style={styles.col}>
+                    <Input
+                      label="Sender phone"
+                      value={form.senderPhone}
+                      onChangeText={set('senderPhone')}
+                      placeholder="Mobile"
+                      keyboardType="phone-pad"
+                      maxLength={BOOKING_TEXT_MAX}
+                      error={errors.senderPhone}
+                    />
+                  </View>
+                </View>
+                <View style={[styles.row, styles.fieldGap]}>
+                  <View style={[styles.col, styles.colLeft]}>
+                    <Input
+                      label="Receiver"
+                      value={form.receiverName}
+                      onChangeText={set('receiverName')}
+                      placeholder="Who takes delivery"
+                      maxLength={BOOKING_TEXT_MAX}
+                      error={errors.receiverName}
+                    />
+                  </View>
+                  <View style={styles.col}>
+                    <Input
+                      label="Receiver phone"
+                      value={form.receiverPhone}
+                      onChangeText={set('receiverPhone')}
+                      placeholder="Mobile"
+                      keyboardType="phone-pad"
+                      maxLength={BOOKING_TEXT_MAX}
+                      error={errors.receiverPhone}
+                    />
+                  </View>
+                </View>
                 <Text style={styles.hint}>
-                  The lorry already assigned stays on the trip — reassign it from the trip if it no
-                  longer fits.
+                  Clear the sender to remove it. The receiver is required — the driver calls them at the drop.
                 </Text>
+              </Card>
+
+              {/* INSTRUCTIONS */}
+              <Text style={[styles.section, styles.sectionGap]}>INSTRUCTIONS</Text>
+              <Card padding={12}>
+                <Input
+                  label="For the driver"
+                  labelNote={`${form.notes.length}/${BOOKING_TEXT_MAX}`}
+                  labelNoteColor={palette.slate400}
+                  value={form.notes}
+                  onChangeText={set('notes')}
+                  placeholder="Gate timings, unloading help, who to ask for…"
+                  maxLength={BOOKING_TEXT_MAX}
+                  multiline
+                  minHeight={64}
+                  error={errors.notes}
+                />
+              </Card>
+
+              {/* What Save will send, in the history's own words. */}
+              {plan && plan.changed.length ? (
+                <View style={styles.summary}>
+                  <Icon name="file-pen" size={12} color={palette.navy} />
+                  <Text style={styles.summaryText}>
+                    {`${plan.changed.length} ${plan.changed.length === 1 ? 'change' : 'changes'}: ${plan.changed.join(' · ')}`}
+                  </Text>
+                </View>
               ) : null}
-            </Card>
 
-            {/* CARGO */}
-            <Text style={[styles.section, styles.sectionGap]}>CARGO</Text>
-            <Card padding={12}>
-              <Input
-                label="Material"
-                required
-                value={form.material}
-                onChangeText={set('material')}
-                placeholder="e.g. Steel pipes"
-                maxLength={BOOKING_TEXT_MAX}
-                error={errors.material}
-                marginBottom={10}
-              />
-              <View style={styles.row}>
-                <View style={[styles.col, styles.colLeft]}>
-                  <Input
-                    label="Weight (tonnes)"
-                    required
-                    value={form.weightTons}
-                    onChangeText={set('weightTons')}
-                    placeholder="e.g. 12.5"
-                    keyboardType="decimal-pad"
-                    maxLength={10}
-                    error={errors.weightTons}
-                  />
-                  {errors.weightTons ? null : (
-                    <Text style={styles.hint}>0.1 to 1000 tonnes</Text>
-                  )}
-                </View>
-                <View style={styles.col}>
-                  <Input
-                    label="Units"
-                    value={form.units}
-                    onChangeText={set('units')}
-                    placeholder="e.g. 25 bundles"
-                    maxLength={BOOKING_TEXT_MAX}
-                    error={errors.units}
-                  />
-                </View>
-              </View>
-              <Select
-                label="Package type"
-                options={packageOptions}
-                value={form.packageType.trim()}
-                onChange={set('packageType')}
-                placeholder="Not set"
-                error={errors.packageType}
-                containerStyle={styles.fieldGap}
-              />
-            </Card>
-
-            {/* SCHEDULE */}
-            <Text style={[styles.section, styles.sectionGap]}>SCHEDULE</Text>
-            <Card padding={12}>
-              <View style={styles.row}>
-                <View style={[styles.col, styles.colLeft]}>
-                  <DateField
-                    label="Pickup date"
-                    required
-                    value={form.pickupDay}
-                    onChange={set('pickupDay')}
-                    placeholder="Select a date"
-                    error={errors.pickupDay}
-                  />
-                </View>
-                <View style={styles.col}>
-                  <TimeField
-                    label="Pickup time"
-                    value={form.pickupTime}
-                    onChange={set('pickupTime')}
-                    placeholder="Select a time"
-                  />
-                </View>
-              </View>
-              <Select
-                label="Time slot"
-                options={slotOptions}
-                value={form.timeSlot.trim()}
-                onChange={set('timeSlot')}
-                placeholder="Not set"
-                error={errors.timeSlot}
-                containerStyle={styles.fieldGap}
-              />
-              <View style={[styles.row, styles.fieldGap]}>
-                <View style={[styles.col, styles.colLeft]}>
-                  <DateField
-                    label="Expected delivery"
-                    value={form.expectedDay}
-                    onChange={set('expectedDay')}
-                    placeholder="Not set"
-                    error={errors.expectedDay}
-                  />
-                </View>
-                <View style={styles.col}>
-                  <TimeField
-                    label="Delivery time"
-                    value={form.expectedTime}
-                    onChange={set('expectedTime')}
-                    placeholder="Not set"
-                  />
-                </View>
-              </View>
-              {/* Cleared, it is sent as none — the booking then has no expected delivery. */}
-              {form.expectedDay || form.expectedTime ? (
-                <Pressable
-                  onPress={() => update(clearExpected)}
-                  hitSlop={6}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear the expected delivery"
-                  style={({ pressed }) => [styles.clear, pressed ? styles.pressed : null]}
-                >
-                  <Icon name="x" size={11} color={palette.red} />
-                  <Text style={styles.clearText}>Clear expected delivery</Text>
-                </Pressable>
+              {tried && hasErrors ? (
+                <Callout
+                  icon="alert-circle"
+                  iconColor={palette.red}
+                  backgroundColor={palette.redTint}
+                  borderColor={palette.redSoft}
+                  textColor={palette.redDark}
+                  text="Fix the fields marked in red, then save."
+                  style={styles.alert}
+                />
               ) : null}
-              <Text style={styles.hint}>Dates and times are India time (IST).</Text>
-            </Card>
 
-            {/* CONTACTS */}
-            <Text style={[styles.section, styles.sectionGap]}>CONTACTS</Text>
-            <Card padding={12}>
-              <View style={styles.row}>
-                <View style={[styles.col, styles.colLeft]}>
-                  <Input
-                    label="Sender"
-                    value={form.senderName}
-                    onChangeText={set('senderName')}
-                    placeholder="Who hands it over"
-                    maxLength={BOOKING_TEXT_MAX}
-                    error={errors.senderName}
-                  />
-                </View>
-                <View style={styles.col}>
-                  <Input
-                    label="Sender phone"
-                    value={form.senderPhone}
-                    onChangeText={set('senderPhone')}
-                    placeholder="Mobile"
-                    keyboardType="phone-pad"
-                    maxLength={BOOKING_TEXT_MAX}
-                    error={errors.senderPhone}
-                  />
-                </View>
-              </View>
-              <View style={[styles.row, styles.fieldGap]}>
-                <View style={[styles.col, styles.colLeft]}>
-                  <Input
-                    label="Receiver"
-                    value={form.receiverName}
-                    onChangeText={set('receiverName')}
-                    placeholder="Who takes delivery"
-                    maxLength={BOOKING_TEXT_MAX}
-                    error={errors.receiverName}
-                  />
-                </View>
-                <View style={styles.col}>
-                  <Input
-                    label="Receiver phone"
-                    value={form.receiverPhone}
-                    onChangeText={set('receiverPhone')}
-                    placeholder="Mobile"
-                    keyboardType="phone-pad"
-                    maxLength={BOOKING_TEXT_MAX}
-                    error={errors.receiverPhone}
-                  />
-                </View>
-              </View>
-              <Text style={styles.hint}>Clear a contact to remove it from the booking.</Text>
-            </Card>
+              {/* The server's own refusal, word for word. */}
+              {failure ? (
+                <Callout
+                  icon="alert-circle"
+                  iconColor={palette.red}
+                  backgroundColor={palette.redTint}
+                  borderColor={palette.redSoft}
+                  textColor={palette.redDark}
+                  title="Not saved"
+                  text={failure}
+                  style={styles.alert}
+                />
+              ) : null}
+            </>
+          )}
+        </Content>
 
-            {/* INSTRUCTIONS */}
-            <Text style={[styles.section, styles.sectionGap]}>INSTRUCTIONS</Text>
-            <Card padding={12}>
-              <Input
-                label="For the driver"
-                labelNote={`${form.notes.length}/${BOOKING_TEXT_MAX}`}
-                labelNoteColor={palette.slate400}
-                value={form.notes}
-                onChangeText={set('notes')}
-                placeholder="Gate timings, unloading help, who to ask for…"
-                maxLength={BOOKING_TEXT_MAX}
-                multiline
-                minHeight={64}
-                error={errors.notes}
-              />
-            </Card>
-
-            {/* What Save will send, in the history's own words. */}
-            {plan && plan.changed.length ? (
-              <View style={styles.summary}>
-                <Icon name="file-pen" size={12} color={palette.navy} />
-                <Text style={styles.summaryText}>
-                  {`${plan.changed.length} ${plan.changed.length === 1 ? 'change' : 'changes'}: ${plan.changed.join(' · ')}`}
-                </Text>
-              </View>
-            ) : null}
-
-            {tried && hasErrors ? (
-              <Callout
-                icon="alert-circle"
-                iconColor={palette.red}
-                backgroundColor={palette.redTint}
-                borderColor={palette.redSoft}
-                textColor={palette.redDark}
-                text="Fix the fields marked in red, then save."
-                style={styles.alert}
-              />
-            ) : null}
-
-            {/* The server's own refusal, word for word. */}
-            {failure ? (
-              <Callout
-                icon="alert-circle"
-                iconColor={palette.red}
-                backgroundColor={palette.redTint}
-                borderColor={palette.redSoft}
-                textColor={palette.redDark}
-                title="Not saved"
-                text={failure}
-                style={styles.alert}
-              />
-            ) : null}
-          </>
-        )}
-      </Content>
-
-      <Footer row>
-        <Button
-          label="Cancel"
-          variant="outline"
-          flex={1}
-          padding={11}
-          fontSize={12}
-          borderColor={palette.border}
-          disabled={busy}
-          onPress={leave}
-        />
-        <Button
-          label={busy ? 'Saving…' : 'Save changes'}
-          variant="gold"
-          icon="check-circle-2"
-          iconSize={14}
-          flex={1.7}
-          padding={11}
-          fontSize={12}
-          gap={6}
-          loading={busy}
-          // Nothing to send until something has changed.
-          disabled={busy || !plan?.dirty}
-          onPress={save}
-        />
-      </Footer>
+        <Footer row>
+          <Button
+            label="Cancel"
+            variant="outline"
+            flex={1}
+            padding={11}
+            fontSize={12}
+            borderColor={palette.border}
+            disabled={busy}
+            onPress={leave}
+          />
+          <Button
+            label={busy ? 'Saving…' : 'Save changes'}
+            variant="gold"
+            icon="check-circle-2"
+            iconSize={14}
+            flex={1.7}
+            padding={11}
+            fontSize={12}
+            gap={6}
+            loading={busy}
+            // Nothing to send until something has changed.
+            disabled={busy || !plan?.dirty}
+            onPress={save}
+          />
+        </Footer>
+      </KeyboardAvoidingView>
 
       <ConfirmDialog
         visible={leaving}
@@ -636,6 +686,7 @@ export const EditBookingScreen: React.FC = () => {
         cancelLabel="Keep editing"
         onConfirm={() => {
           setLeaving(false);
+          allowLeave.current = true;
           navigation.goBack();
         }}
         onCancel={() => setLeaving(false)}
@@ -645,6 +696,7 @@ export const EditBookingScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
     marginBottom: s(8),

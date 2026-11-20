@@ -1,16 +1,18 @@
-import React, { useCallback, useMemo, useState, useEffect } from 'react';
+import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Pressable,
   RefreshControl,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
+import { CommonActions, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -18,22 +20,25 @@ import {
   AppHeader,
   BlinkDot,
   Button,
-  Content,
   DateFilter,
   ALL_TIME,
   bookedForOf,
   dateRangeParams,
   type DateRange,
+  HighlightText,
   Icon,
+  ListSearchBar,
   RouteView,
   Screen,
   Toast,
+  TrackChip,
 } from '@components/index';
 import { RejectBookingSheet } from '@components/bookings/RejectBookingSheet';
 import type { AdminBooking } from '@services/fleet.service';
 import { bookingsOpsService } from '@services/bookings.service';
 import { shareCsv } from '@services/shareTable';
 import { useServerPages } from '@hooks/useServerPages';
+import { useListSearch } from '@hooks/useListSearch';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -45,15 +50,14 @@ import {
   BOOKING_TABS,
   bookingTabCounts,
   bookingTabOf,
+  collectAllPages,
   type BookingTab,
 } from '@utils/listPaging';
 import { bookingsTable, exportFileBase } from '@utils/listExports';
+import { SEARCH_HINT, bookingTrackId, noMatchTitle } from '@utils/searchMatch';
 
 /** How many bookings one read brings — the API allows up to 100. */
 const PAGE_SIZE = 20;
-
-/** How long typing rests before the search goes to the server. */
-const SEARCH_SETTLE_MS = 400;
 
 /**
  * Screen 16 — Bookings List.
@@ -83,6 +87,24 @@ type BookingRow = {
   status: Tab;
   /** Only the newest pending booking carries the inline actions. */
   actions?: boolean;
+  /**
+   * "Trip #SMT181 · AP 31 TE 6165 · Ramesh" once a lorry is on it — so a
+   * search that matched the vehicle or the driver shows where it matched.
+   */
+  tripLine?: string;
+  /** The plate on its trip, to name the lorry for "Track …". */
+  registration: string;
+  /** The trip a Track opens, while it is live. */
+  trackId: string | null;
+};
+
+/** The trip a booking-list item carries, once one has been assigned. */
+type BookingTrip = {
+  id?: unknown;
+  status?: unknown;
+  reference?: string | null;
+  vehicle?: { registration?: string | null } | null;
+  driver?: { user?: { name?: string | null } | null } | null;
 };
 
 /** The tile accent cycles, so a list of rows is scannable. */
@@ -103,10 +125,12 @@ const initialsOf = (name: string) =>
 
 /** `2 min ago` / `18 min ago` / `3 days ago`. */
 function ageOf(iso?: string): string {
-  if (!iso) {
+  const at = iso ? new Date(iso).getTime() : NaN;
+  // An unreadable date says nothing rather than "NaN days ago".
+  if (!Number.isFinite(at)) {
     return '';
   }
-  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  const minutes = Math.round((Date.now() - at) / 60000);
   if (minutes < 1) return 'just now';
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.round(minutes / 60);
@@ -116,10 +140,12 @@ function ageOf(iso?: string): string {
 }
 
 function whenOf(iso?: string): string {
-  if (!iso) {
+  const at = iso ? new Date(iso) : null;
+  // Never "Invalid Date" in the meta line.
+  if (!at || Number.isNaN(at.getTime())) {
     return '';
   }
-  return new Date(iso).toLocaleString('en-IN', {
+  return at.toLocaleString('en-IN', {
     day: '2-digit',
     month: 'short',
     hour: 'numeric',
@@ -150,6 +176,8 @@ function toRow(
    * leaves it out of the line rather than showing a figure it does not have.
    */
   const planned = distanceOf(booking.trip as DistanceSource | null | undefined);
+  const trip = (booking.trip ?? null) as BookingTrip | null;
+  const registration = String(trip?.vehicle?.registration ?? '').trim();
 
   return {
     id: booking.id,
@@ -171,13 +199,178 @@ function toRow(
     status,
     // Inline approve/reject on the newest pending one, as the design has it.
     actions: booking.id === newestPendingId,
+    tripLine: trip
+      ? [
+          trip.reference ? `Trip #${trip.reference}` : 'Trip',
+          registration,
+          trip.driver?.user?.name,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : undefined,
+    registration,
+    trackId: bookingTrackId({ trip }),
   };
 }
+
+/**
+ * One booking card, memoised.
+ *
+ * The list card is heavy — nested gradients, a route diagram, and query
+ * highlighting that runs a regex per field. Rendered inline, it was rebuilt for
+ * every one of the screen's state changes (a reject dialog opening, an export
+ * starting, a notice showing), re-rendering every card on screen each time and
+ * making the list feel slow. As its own `memo`, a card re-renders only when its
+ * own booking or the search term changes; unrelated screen state no longer
+ * touches it. The callbacks it takes are stable (`useCallback` in the screen),
+ * so they do not defeat the memo.
+ */
+type BookingCardProps = {
+  booking: BookingRow;
+  term: string;
+  onReview: (id: string) => void;
+  onTrack: (tripId: string) => void;
+  onReject: (row: BookingRow) => void;
+};
+
+const BookingCard = React.memo<BookingCardProps>(function BookingCard({
+  booking,
+  term,
+  onReview,
+  onTrack,
+  onReject,
+}) {
+  const pill = STATUS_PILL[booking.status];
+  const trackId = booking.trackId;
+  return (
+    <Pressable
+      onPress={() => onReview(booking.id)}
+      accessibilityRole="button"
+      accessibilityLabel={`${booking.reference}, ${booking.customer}${
+        booking.forCompany ? `, for ${booking.forCompany}` : ''
+      }, ${booking.status}`}
+      style={({ pressed }) => [pressed && styles.pressed]}
+    >
+      <LinearGradient
+        colors={['#fffdf7', palette.white]}
+        locations={[0, 0.6]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={styles.card}
+      >
+        <View style={styles.head}>
+          <HighlightText
+            text={booking.reference}
+            query={term}
+            style={styles.reference}
+          />
+          <View style={styles.headRight}>
+            {/* One tap to the lorry on the map, while its trip is live. */}
+            {trackId ? (
+              <TrackChip
+                onPress={() => onTrack(trackId)}
+                accessibilityLabel={`Track ${booking.registration || booking.reference} live`}
+                style={styles.trackChip}
+              />
+            ) : null}
+            <View style={[styles.pill, { backgroundColor: pill.bg }]}>
+              {booking.status === 'pending' ? (
+                <BlinkDot color={palette.gold} size={4} />
+              ) : null}
+              <Text style={[styles.pillText, { color: pill.text }]}>
+                {booking.status.toUpperCase()}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.customerRow}>
+          <View style={[styles.tile, { backgroundColor: booking.tileBg }]}>
+            <Text style={[styles.tileText, { color: booking.tileColor }]}>
+              {booking.initials}
+            </Text>
+          </View>
+          <Text style={styles.customer}>
+            <HighlightText text={booking.customer} query={term} />
+            {booking.forCompany ? (
+              <HighlightText
+                text={` · for ${booking.forCompany}`}
+                query={term}
+                style={styles.forCompany}
+              />
+            ) : null}
+          </Text>
+        </View>
+
+        {booking.tripLine ? (
+          <View style={styles.tripRow}>
+            <Icon name="truck" size={11} color={palette.navy} />
+            <HighlightText
+              text={booking.tripLine}
+              query={term}
+              style={styles.tripLine}
+              numberOfLines={1}
+            />
+          </View>
+        ) : null}
+
+        <RouteView
+          pickup={booking.pickup}
+          drop={booking.drop}
+          pickupLabel="Pickup"
+          dropLabel="Drop"
+          style={styles.route}
+        />
+
+        <View style={styles.metaStrip}>
+          <Text style={[styles.meta, styles.metaLead]}>{booking.meta}</Text>
+          <Text style={styles.meta}>{booking.age}</Text>
+        </View>
+
+        {booking.actions ? (
+          <View style={styles.actions}>
+            {/* Asks first, with the reason the customer is sent. */}
+            <Pressable
+              onPress={() => onReject(booking)}
+              accessibilityRole="button"
+              accessibilityLabel={`Reject ${booking.reference}`}
+              style={({ pressed }) => [styles.reject, pressed && styles.pressed]}
+            >
+              <Icon name="x" size={12} color={palette.red} />
+              <Text style={styles.rejectText}>Reject</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => onReview(booking.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Review and assign ${booking.reference}`}
+              style={({ pressed }) => [
+                styles.reviewWrap,
+                pressed && styles.pressed,
+              ]}
+            >
+              <LinearGradient
+                colors={[palette.gold, palette.goldDark]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.review}
+              >
+                <Icon name="check" size={12} color={palette.navy} />
+                <Text style={styles.reviewText}>Review &amp; Assign</Text>
+              </LinearGradient>
+            </Pressable>
+          </View>
+        ) : null}
+      </LinearGradient>
+    </Pressable>
+  );
+});
 
 export const BookingsScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<TabParamList, 'Bookings'>>();
+  const insets = useSafeAreaInsets();
 
   const [tab, setTab] = useState<BookingTab>('pending');
 
@@ -189,18 +382,46 @@ export const BookingsScreen: React.FC = () => {
    * says where the outcome landed and the list opens there.
    */
   const requestedTab = route.params?.tab;
+  const routeKey = route.key;
   useEffect(() => {
     if (requestedTab) {
       setTab(requestedTab);
+      /*
+       * Taken off the route once applied. A tab screen stays mounted, so the
+       * param outlived the visit: after the operator moved to another bucket,
+       * the next "open on Pending" carried the same value, the effect did not
+       * fire, and the list stayed where it had been left.
+       */
+      navigation.dispatch({
+        ...CommonActions.setParams({ tab: undefined }),
+        source: routeKey,
+      });
     }
-  }, [requestedTab]);
+  }, [requestedTab, navigation, routeKey]);
   const [range, setRange] = useState<DateRange>(ALL_TIME);
-  const [query, setQuery] = useState('');
-  const [search, setSearch] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(query.trim()), SEARCH_SETTLE_MS);
-    return () => clearTimeout(timer);
-  }, [query]);
+  const { query, setQuery, term, settling } = useListSearch();
+
+  /*
+   * A search looks across every status, as on the web panel: the moment a
+   * term goes out the list moves to All, and clearing it puts back the tab
+   * it came from. A tab picked while searching still narrows. Adjusted while
+   * rendering, not in an effect, so the term and the status reach the server
+   * as one request rather than one for each.
+   */
+  const [searchedTerm, setSearchedTerm] = useState(term);
+  const [tabBeforeSearch, setTabBeforeSearch] = useState<BookingTab | null>(null);
+  if (term !== searchedTerm) {
+    setSearchedTerm(term);
+    if (term && !searchedTerm) {
+      setTabBeforeSearch(tab);
+      setTab('all');
+    } else if (!term && searchedTerm) {
+      if (tabBeforeSearch) {
+        setTab(tabBeforeSearch);
+      }
+      setTabBeforeSearch(null);
+    }
+  }
 
   /*
    * A page at a time, filtered by the server.
@@ -212,18 +433,27 @@ export const BookingsScreen: React.FC = () => {
    * for, as on the web panel.
    */
   const status = BOOKING_TABS.find(t => t.key === tab)?.status ?? null;
+  const fetchPage = (page: number, limit: number = PAGE_SIZE) =>
+    bookingsOpsService.page({
+      page,
+      limit,
+      status,
+      search: term,
+      ...dateRangeParams(range),
+    });
   const list = useServerPages<AdminBooking>(
-    page =>
-      bookingsOpsService.page({
-        page,
-        limit: PAGE_SIZE,
-        status,
-        search,
-        ...dateRangeParams(range),
-      }),
-    [status, search, range.from, range.to],
+    page => fetchPage(page),
+    [status, term, range.from, range.to],
+    { cacheKey: 'bookings-list' },
   );
   const counts = bookingTabCounts(list.counts);
+
+  /* A tab or a date window may be all that hides the match — look wider. */
+  const narrowed = tab !== 'all' || range.preset !== 'all';
+  const searchAll = useCallback(() => {
+    setTab('all');
+    setRange(ALL_TIME);
+  }, []);
 
   const rows = useMemo(() => {
     // Inline actions on the newest pending booking, as the design has it.
@@ -260,12 +490,50 @@ export const BookingsScreen: React.FC = () => {
     (id: string) => navigation.navigate('BookingReview', { bookingId: id }),
     [navigation],
   );
+  const track = useCallback(
+    (tripId: string) => navigation.navigate('LiveTripTrack', { tripId }),
+    [navigation],
+  );
+
+  /*
+   * A stable render function for the list, so FlatList re-renders the cards
+   * only when the data or the search term actually changes — not on every
+   * unrelated state change on this screen. It pairs with the memoised
+   * `BookingCard`: unchanged cards are skipped entirely.
+   */
+  const renderBooking = useCallback(
+    ({ item }: { item: BookingRow }) => (
+      <BookingCard
+        booking={item}
+        term={term}
+        onReview={review}
+        onTrack={track}
+        onReject={setRejecting}
+      />
+    ),
+    [term, review, track],
+  );
 
   const [exporting, setExporting] = useState(false);
+  /*
+   * Every booking under the filters on screen — read from the server first,
+   * not just the pages scrolled through (see `collectAllPages`).
+   */
+  const fetchPageRef = useRef(fetchPage);
+  fetchPageRef.current = fetchPage;
   const exportList = useCallback(async () => {
     setExporting(true);
     try {
-      await shareCsv(exportFileBase('bookings'), bookingsTable(list.items));
+      const all = await collectAllPages<AdminBooking>((page, limit) =>
+        fetchPageRef.current(page, limit),
+      );
+      await shareCsv(exportFileBase('bookings'), bookingsTable(all.items));
+      if (all.capped) {
+        Alert.alert(
+          'Export trimmed',
+          `The first ${all.items.length.toLocaleString('en-IN')} of ${all.total.toLocaleString('en-IN')} bookings were exported. Narrow the dates to export the rest.`,
+        );
+      }
     } catch (failure) {
       Alert.alert(
         'Could not export',
@@ -274,7 +542,7 @@ export const BookingsScreen: React.FC = () => {
     } finally {
       setExporting(false);
     }
-  }, [list.items]);
+  }, []);
 
   const tabLabel = BOOKING_TABS.find(t => t.key === tab)?.label ?? 'All';
 
@@ -290,31 +558,13 @@ export const BookingsScreen: React.FC = () => {
         rightAccessibilityLabel="New booking"
       />
 
-      <View style={styles.searchWrap}>
-        <View style={styles.search}>
-          <Icon name="search" size={16} color={palette.slate400} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Booking ID or customer…"
-            placeholderTextColor={palette.slate400}
-            style={styles.searchInput}
-            accessibilityLabel="Search bookings by booking ID or customer"
-            autoCorrect={false}
-            returnKeyType="search"
-          />
-          {query ? (
-            <Pressable
-              onPress={() => setQuery('')}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="Clear the search"
-            >
-              <Icon name="x" size={14} color={palette.slate400} />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      <ListSearchBar
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search booking, trip, vehicle no. (last 4 digits), driver, customer…"
+        busy={settling || (list.loading && !!term)}
+        accessibilityLabel="Search bookings"
+      />
 
       {/* Status tabs */}
       <View style={styles.tabs}>
@@ -349,10 +599,16 @@ export const BookingsScreen: React.FC = () => {
 
       <DateFilter range={range} onChange={setRange} label="Booked" />
 
-      <Content
-        padding={12}
-        contentStyle={styles.contentTop}
-        safeBottom
+      <FlatList
+        data={rows}
+        keyExtractor={booking => booking.id}
+        style={styles.list}
+        contentContainerStyle={[
+          styles.listContent,
+          { paddingBottom: insets.bottom + s(12) },
+        ]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={list.refreshing}
@@ -360,8 +616,45 @@ export const BookingsScreen: React.FC = () => {
             tintColor={palette.navy}
           />
         }
-      >
-        <View style={styles.listHead}>
+        /*
+         * Virtualized: a screenful mounts first and rows recycle as the office
+         * scrolls, instead of every booking card rendering at once — what made a
+         * long list stutter. Windowed, with off-screen rows detached.
+         */
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={9}
+        removeClippedSubviews
+        renderItem={renderBooking}
+        ListFooterComponent={
+          <>
+            {list.hasMore && rows.length ? (
+              <Button
+                label={
+                  list.loadingMore
+                    ? 'Loading…'
+                    : `Load more · ${rows.length} of ${list.total}`
+                }
+                variant="outline"
+                icon="chevron-down"
+                iconSize={13}
+                padding={10}
+                fontSize={11}
+                gap={6}
+                borderColor={palette.border}
+                loading={list.loadingMore}
+                disabled={list.loadingMore}
+                onPress={list.loadMore}
+              />
+            ) : null}
+            {list.error && rows.length ? (
+              <Text style={styles.moreError}>{list.error}</Text>
+            ) : null}
+          </>
+        }
+        ListHeaderComponent={
+          <>
+            <View style={styles.listHead}>
           <Text style={styles.listTitle}>
             {tabLabel} · {list.total} {list.total === 1 ? 'booking' : 'bookings'}
           </Text>
@@ -369,7 +662,7 @@ export const BookingsScreen: React.FC = () => {
             onPress={exportList}
             disabled={exporting || rows.length === 0}
             accessibilityRole="button"
-            accessibilityLabel="Export the bookings shown as a CSV file"
+            accessibilityLabel="Export every booking under these filters as a CSV file"
             hitSlop={6}
             style={({ pressed }) => [
               styles.exportChip,
@@ -396,151 +689,62 @@ export const BookingsScreen: React.FC = () => {
             <Text style={styles.stateBody}>{list.error}</Text>
             <Text style={styles.stateAction}>Tap to try again</Text>
           </Pressable>
-        ) : list.loading && !rows.length ? (
+        ) : (list.loading || list.refreshing || settling) && !rows.length ? (
+          /*
+           * Never "No booking matches" for a term not yet asked about — nor
+           * "Nothing pending" while a retry is out: Try again re-reads
+           * quietly (as a refresh), so without `refreshing` here the failed
+           * list flashed its empty state before the answer came back.
+           */
           <View style={styles.state}>
             <ActivityIndicator color={palette.navy} />
-            <Text style={styles.stateBody}>Loading bookings…</Text>
+            <Text style={styles.stateBody}>
+              {query.trim() ? 'Searching…' : 'Loading bookings…'}
+            </Text>
           </View>
         ) : !rows.length ? (
           <View style={styles.state}>
-            <Icon name="clipboard-list" size={18} color={palette.slate400} />
+            <Icon
+              name={term ? 'package-search' : 'clipboard-list'}
+              size={18}
+              color={palette.slate400}
+            />
             <Text style={styles.stateTitle}>
-              {search ? 'No match' : tab === 'all' ? 'No bookings' : `Nothing ${tab}`}
+              {term
+                ? noMatchTitle('booking', term)
+                : tab === 'all'
+                  ? 'No bookings'
+                  : `Nothing ${tab}`}
             </Text>
             <Text style={styles.stateBody}>
-              {search
-                ? 'No booking ID or customer matches that search.'
+              {term
+                ? SEARCH_HINT
                 : tab === 'pending'
                   ? 'New bookings from customers land here for approval.'
                   : tab === 'all'
                     ? 'Bookings in this date range will be listed here.'
                     : `Bookings you have ${tab} will be listed here.`}
             </Text>
+            {term && narrowed ? (
+              <Button
+                label="Search all bookings"
+                variant="outline"
+                icon="search"
+                iconSize={12}
+                padding={8}
+                paddingHorizontal={14}
+                fontSize={10}
+                borderColor={palette.border}
+                onPress={searchAll}
+                style={styles.searchAll}
+              />
+            ) : null}
           </View>
         ) : null}
 
-        {rows.map(booking => {
-          const pill = STATUS_PILL[booking.status];
-          return (
-            <Pressable
-              key={booking.id}
-              onPress={() => review(booking.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`${booking.reference}, ${booking.customer}${
-                booking.forCompany ? `, for ${booking.forCompany}` : ''
-              }, ${booking.status}`}
-              style={({ pressed }) => [pressed && styles.pressed]}
-            >
-              <LinearGradient
-                colors={['#fffdf7', palette.white]}
-                locations={[0, 0.6]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 0, y: 1 }}
-                style={styles.card}
-              >
-                <View style={styles.head}>
-                  <Text style={styles.reference}>{booking.reference}</Text>
-                  <View style={[styles.pill, { backgroundColor: pill.bg }]}>
-                    {booking.status === 'pending' ? (
-                      <BlinkDot color={palette.gold} size={4} />
-                    ) : null}
-                    <Text style={[styles.pillText, { color: pill.text }]}>
-                      {booking.status.toUpperCase()}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.customerRow}>
-                  <View style={[styles.tile, { backgroundColor: booking.tileBg }]}>
-                    <Text style={[styles.tileText, { color: booking.tileColor }]}>
-                      {booking.initials}
-                    </Text>
-                  </View>
-                  <Text style={styles.customer}>
-                    {booking.customer}
-                    {booking.forCompany ? (
-                      <Text style={styles.forCompany}>
-                        {` · for ${booking.forCompany}`}
-                      </Text>
-                    ) : null}
-                  </Text>
-                </View>
-
-                <RouteView
-                  pickup={booking.pickup}
-                  drop={booking.drop}
-                  pickupLabel="Pickup"
-                  dropLabel="Drop"
-                  style={styles.route}
-                />
-
-                <View style={styles.metaStrip}>
-                  <Text style={[styles.meta, styles.metaLead]}>{booking.meta}</Text>
-                  <Text style={styles.meta}>{booking.age}</Text>
-                </View>
-
-                {booking.actions ? (
-                  <View style={styles.actions}>
-                    {/* Asks first, with the reason the customer is sent. */}
-                    <Pressable
-                      onPress={() => setRejecting(booking)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Reject ${booking.reference}`}
-                      style={({ pressed }) => [styles.reject, pressed && styles.pressed]}
-                    >
-                      <Icon name="x" size={12} color={palette.red} />
-                      <Text style={styles.rejectText}>Reject</Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => review(booking.id)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Review and assign ${booking.reference}`}
-                      style={({ pressed }) => [
-                        styles.reviewWrap,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <LinearGradient
-                        colors={[palette.gold, palette.goldDark]}
-                        start={{ x: 0, y: 0 }}
-                        end={{ x: 1, y: 1 }}
-                        style={styles.review}
-                      >
-                        <Icon name="check" size={12} color={palette.navy} />
-                        <Text style={styles.reviewText}>Review &amp; Assign</Text>
-                      </LinearGradient>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </LinearGradient>
-            </Pressable>
-          );
-        })}
-
-        {list.hasMore && rows.length ? (
-          <Button
-            label={
-              list.loadingMore
-                ? 'Loading…'
-                : `Load more · ${rows.length} of ${list.total}`
-            }
-            variant="outline"
-            icon="chevron-down"
-            iconSize={13}
-            padding={10}
-            fontSize={11}
-            gap={6}
-            borderColor={palette.border}
-            loading={list.loadingMore}
-            disabled={list.loadingMore}
-            onPress={list.loadMore}
-          />
-        ) : null}
-        {list.error && rows.length ? (
-          <Text style={styles.moreError}>{list.error}</Text>
-        ) : null}
-      </Content>
+          </>
+        }
+      />
 
       <Toast message={notice} onHide={hideNotice} />
 
@@ -566,30 +770,6 @@ const STATUS_PILL: Record<Exclude<BookingTab, 'all'>, { bg: string; text: string
 };
 
 const styles = StyleSheet.create({
-  searchWrap: {
-    paddingVertical: s(10),
-    paddingHorizontal: s(12),
-    backgroundColor: palette.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: palette.border,
-  },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: s(9),
-    paddingHorizontal: s(11),
-    backgroundColor: palette.screenBg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-    borderRadius: radius.lg,
-  },
-  searchInput: {
-    flex: 1,
-    padding: 0,
-    marginLeft: s(8),
-    marginRight: s(6),
-    ...font(11, '600', { color: palette.navy }),
-  },
   listHead: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -622,6 +802,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: s(6) },
   stateAction: { ...font(9, '800', { color: palette.navy }), marginTop: s(6) },
+  searchAll: { alignSelf: 'center', width: 'auto', marginTop: s(12) },
   tabs: {
     flexDirection: 'row',
     backgroundColor: palette.navyTint,
@@ -660,7 +841,10 @@ const styles = StyleSheet.create({
   countText: font(8, '700', { color: palette.slate500 }),
   countTextOn: font(8, '800', { color: palette.white }),
 
-  contentTop: { paddingTop: s(10) },
+  // The virtualized list keeps the old Content look: screen background, 12-pt
+  // gutters, a slightly tighter top.
+  list: { flex: 1, backgroundColor: palette.screenBg },
+  listContent: { padding: s(12), paddingTop: s(10) },
 
   card: {
     borderRadius: radius.card,
@@ -676,7 +860,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: s(6),
   },
-  reference: font(10, '800', { color: palette.red }),
+  reference: { ...font(10, '800', { color: palette.red }), flexShrink: 1 },
+  headRight: { flexDirection: 'row', alignItems: 'center', marginLeft: s(8) },
+  trackChip: { marginRight: s(6) },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -704,6 +890,13 @@ const styles = StyleSheet.create({
   customer: { ...font(11, '800', { color: palette.navy }), flex: 1 },
   forCompany: font(10, '700', { color: palette.goldText }),
 
+  tripRow: { flexDirection: 'row', alignItems: 'center', marginBottom: s(6) },
+  tripLine: {
+    ...font(9, '700', { color: palette.navy }),
+    flexShrink: 1,
+    marginLeft: s(4),
+  },
+
   route: { marginBottom: s(6) },
 
   metaStrip: {
@@ -715,8 +908,11 @@ const styles = StyleSheet.create({
     borderStyle: 'dashed',
   },
   meta: font(9, '700', { color: palette.goldText }),
-  /* A long vehicle/distance/date line wraps rather than pushing the age off. */
-  metaLead: { flexShrink: 1 },
+  /*
+   * A long vehicle/distance/date line wraps rather than pushing the age off —
+   * and keeps a space before it, so a wrapped line never runs into the age.
+   */
+  metaLead: { flexShrink: 1, marginRight: s(8) },
 
   actions: { flexDirection: 'row', marginTop: s(8) },
   reject: {

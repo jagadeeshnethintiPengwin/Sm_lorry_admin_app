@@ -131,6 +131,31 @@ describe('what Save sends', () => {
     expect(result.dirty).toBe(true);
   });
 
+  /*
+   * The receiver is required, as on New Booking and New Trip: the driver calls
+   * them at the drop. Edit let both be blanked and saved as "cleared" (web B5,
+   * in the app too). Found end to end on SMB23.
+   */
+  it('refuses to blank the receiver, and holds a changed one to the form checks', () => {
+    const blank = plan(form => ({ ...form, receiverName: '', receiverPhone: '' }));
+    expect(blank.body).toEqual({});
+    expect(blank.errors).toEqual({
+      receiverName: "Enter the receiver's name",
+      receiverPhone: "Enter the receiver's mobile number",
+    });
+    expect(plan(form => ({ ...form, receiverPhone: '12345' })).errors).toEqual({
+      receiverPhone: 'A mobile number is 10 digits',
+    });
+    // A name typed over a booking that never had a number still needs one.
+    const noNumber = planBookingEdit(
+      { ...opened(), receiverName: '', receiverPhone: '' },
+      { ...opened(), receiverName: 'Ravi Teja', receiverPhone: '' },
+    );
+    expect(noNumber.errors).toEqual({ receiverPhone: "Enter the receiver's mobile number" });
+    // The sender may still be cleared.
+    expect(plan(form => ({ ...form, senderName: '' })).errors).toEqual({});
+  });
+
   it('does not count the same weight written another way', () => {
     expect(plan(form => ({ ...form, weightTons: '12.50' })).body).toEqual({});
     expect(plan(form => ({ ...form, weightTons: '4,5' })).body).toEqual({ weightTons: 4.5 });

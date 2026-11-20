@@ -25,6 +25,7 @@
  * Pure: no React, no network.
  */
 import { BOOKING_DOC_SET, tripDocumentsOf, type TripDocumentRow } from './tripDocuments';
+import { receiverProblems } from './receiver';
 
 /* ------------------------------------------------------------- the limits */
 
@@ -405,7 +406,7 @@ export type BookingEditPlan = {
   dirty: boolean;
 };
 
-/** The optional text fields — a blank clears them on the server. */
+/** The optional text fields — a blank clears them on the server (bar the receiver, below). */
 type OptionalTextField =
   | 'units'
   | 'packageType'
@@ -576,6 +577,18 @@ export function planBookingEdit(
     }
   }
 
+  /*
+   * Except the receiver: the driver calls this person at the drop and hands
+   * the load over, so New Booking and New Trip require a name and a mobile.
+   * Edit let either be blanked (and saved, "cleared" in the history) — the
+   * web's bug B5, which the app had too. A receiver that is touched is held
+   * to the same checks as on those forms; one left alone is not re-checked.
+   */
+  const receiver = receiverProblems({
+    name: form.receiverName ?? '',
+    phone: form.receiverPhone ?? '',
+  });
+
   /* Everything optional: a blank is sent as "" and clears it. */
   OPTIONAL_TEXT.forEach(({ field, label, tooLong }) => {
     const now = tidy(form[field]);
@@ -589,6 +602,26 @@ export function planBookingEdit(
       body[field] = now ?? '';
     }
   });
+
+  /*
+   * Touch either half of the receiver and both must stand — a name typed in
+   * over a booking that never had a number still leaves the driver no one to
+   * call.
+   */
+  const receiverTouched = (['receiverName', 'receiverPhone'] as const).some(
+    field => tidy(form[field]) !== tidy(initial[field]),
+  );
+  if (receiverTouched) {
+    ([
+      ['receiverName', receiver.name],
+      ['receiverPhone', receiver.phone],
+    ] as const).forEach(([field, problem]) => {
+      if (problem) {
+        errors[field] = problem;
+        delete body[field];
+      }
+    });
+  }
 
   return {
     body,

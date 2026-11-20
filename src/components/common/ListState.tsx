@@ -29,6 +29,10 @@ export type ListStateProps = {
   what?: string;
   emptyIcon?: IconName;
   emptyHint?: string;
+  /** Replaces "No {what} yet" — a search says what it looked for instead. */
+  emptyTitle?: string;
+  /** Replaces "Loading {what}…" — "Searching…" while a search is out. */
+  loadingLabel?: string;
   onRetry?: () => void;
 };
 
@@ -39,12 +43,14 @@ const ListStateComponent: React.FC<ListStateProps> = ({
   what = 'records',
   emptyIcon = 'package-search',
   emptyHint,
+  emptyTitle,
+  loadingLabel,
   onRetry,
 }) => {
   if (loading) {
     return (
       <View style={styles.wrap}>
-        <Loader size={30} label={`Loading ${what}…`} />
+        <Loader size={30} label={loadingLabel ?? `Loading ${what}…`} />
       </View>
     );
   }
@@ -78,7 +84,7 @@ const ListStateComponent: React.FC<ListStateProps> = ({
         <View style={styles.well}>
           <Icon name={emptyIcon} size={22} color={palette.slate400} />
         </View>
-        <Text style={styles.title}>No {what} yet</Text>
+        <Text style={styles.title}>{emptyTitle ?? `No ${what} yet`}</Text>
         {emptyHint ? <Text style={styles.body}>{emptyHint}</Text> : null}
       </View>
     );

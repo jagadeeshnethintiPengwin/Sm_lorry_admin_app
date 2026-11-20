@@ -1,5 +1,13 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  Alert,
+  Image,
+  KeyboardAvoidingView,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -9,6 +17,7 @@ import {
   Card,
   Content,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   ImageSourceSheet,
   Input,
@@ -102,6 +111,17 @@ export const SendNotificationScreen: React.FC = () => {
   const [picked, setPicked] = useState<PickedImage | null>(null);
   const [imageUrl, setImageUrl] = useState('');
   const [uploading, setUploading] = useState(false);
+  /*
+   * Which pick the upload in flight belongs to.
+   *
+   * The ✕ on the preview stays live while a picture uploads, and removing it
+   * did not stop the upload: when it finished it set the address anyway, so a
+   * picture the operator had just taken off went out with the message —
+   * drawn, meanwhile, as a broken frame (the stored address needs a bearer).
+   * Each pick and each removal moves this on, and an answer for an older one
+   * is dropped.
+   */
+  const pickSeq = useRef(0);
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -134,29 +154,41 @@ export const SendNotificationScreen: React.FC = () => {
         return;
       }
 
+      const seq = ++pickSeq.current;
       setFailure(null);
       setUploading(true);
       setPicked(file);
+      setImageUrl('');
       try {
-        const stored = await uploadService.upload(file);
-        setImageUrl(stored.url);
+        // A picture for show: named so, it may be served from the public
+        // file domain like every notification picture.
+        const stored = await uploadService.upload(file, { kind: 'NOTIFICATION' });
+        if (seq === pickSeq.current) {
+          setImageUrl(stored.url);
+        }
       } catch (error) {
-        setPicked(null);
-        setFailure(
-          error instanceof Error
-            ? error.message
-            : 'That picture could not be uploaded.',
-        );
+        if (seq === pickSeq.current) {
+          setPicked(null);
+          setFailure(
+            error instanceof Error
+              ? error.message
+              : 'That picture could not be uploaded.',
+          );
+        }
       } finally {
-        setUploading(false);
+        if (seq === pickSeq.current) {
+          setUploading(false);
+        }
       }
     },
     [],
   );
 
   const removeImage = useCallback(() => {
+    pickSeq.current += 1;
     setPicked(null);
     setImageUrl('');
+    setUploading(false);
     setFailure(null);
   }, []);
 
@@ -207,139 +239,149 @@ export const SendNotificationScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
-        {/* WHO */}
-        <Text style={styles.section}>
-          SEND TO <Text style={styles.star}>*</Text>
-        </Text>
-        <Card padding={12}>
-          <Select
-            label="Audience"
-            options={AUDIENCES}
-            value={audience}
-            onChange={value => setAudience(value as NotifyAudience)}
-            marginBottom={10}
-          />
-          <Select
-            label="Category"
-            options={CATEGORIES}
-            value={category}
-            onChange={setCategory}
-            marginBottom={0}
-          />
-          <Text style={styles.hint}>
-            Decides the icon and colour the message is drawn with in the app it
-            lands in.
+      {/*
+        Content and footer rise together with the keyboard, as on Change
+        password — the message box sat under the keyboard, and Send with it.
+        Both platforms: see `FORM_KEYBOARD_BEHAVIOR`.
+      */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
+        <Content>
+          {/* WHO */}
+          <Text style={styles.section}>
+            SEND TO <Text style={styles.star}>*</Text>
           </Text>
-        </Card>
+          <Card padding={12}>
+            <Select
+              label="Audience"
+              options={AUDIENCES}
+              value={audience}
+              onChange={value => setAudience(value as NotifyAudience)}
+              marginBottom={10}
+            />
+            <Select
+              label="Category"
+              options={CATEGORIES}
+              value={category}
+              onChange={setCategory}
+              marginBottom={0}
+            />
+            <Text style={styles.hint}>
+              Decides the icon and colour the message is drawn with in the app it
+              lands in.
+            </Text>
+          </Card>
 
-        {/* MESSAGE */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          MESSAGE <Text style={styles.star}>*</Text>
-        </Text>
-        <Card padding={12}>
-          <Input
-            label="Title"
-            required
-            labelNote={`${title.trim().length}/${TITLE_MAX}`}
-            labelNoteColor={palette.slate400}
-            value={title}
-            onChangeText={setTitle}
-            maxLength={TITLE_MAX}
-            placeholder="Depot closed on Sunday"
-            marginBottom={10}
-          />
-          <Input
-            label="Message"
-            required
-            labelNote={`${detail.trim().length}/${DETAIL_MAX}`}
-            labelNoteColor={palette.slate400}
-            value={detail}
-            onChangeText={setDetail}
-            maxLength={DETAIL_MAX}
-            placeholder="The Kompally yard is shut this Sunday for repairs."
-            multiline
-            minHeight={78}
-            marginBottom={0}
-          />
-        </Card>
+          {/* MESSAGE */}
+          <Text style={[styles.section, styles.sectionGap]}>
+            MESSAGE <Text style={styles.star}>*</Text>
+          </Text>
+          <Card padding={12}>
+            <Input
+              label="Title"
+              required
+              labelNote={`${title.trim().length}/${TITLE_MAX}`}
+              labelNoteColor={palette.slate400}
+              value={title}
+              onChangeText={setTitle}
+              maxLength={TITLE_MAX}
+              placeholder="Depot closed on Sunday"
+              marginBottom={10}
+            />
+            <Input
+              label="Message"
+              required
+              labelNote={`${detail.trim().length}/${DETAIL_MAX}`}
+              labelNoteColor={palette.slate400}
+              value={detail}
+              onChangeText={setDetail}
+              maxLength={DETAIL_MAX}
+              placeholder="The Kompally yard is shut this Sunday for repairs."
+              multiline
+              minHeight={78}
+              marginBottom={0}
+            />
+          </Card>
 
-        {/* PICTURE */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          PICTURE <Text style={styles.optional}>(optional)</Text>
-        </Text>
-        <Card padding={12}>
-          {previewUri ? (
-            /*
-             * The picture itself, not a filename — this is what lands on a
-             * driver's lock screen, and the office has no other way to check
-             * they attached the right one.
-             */
-            <View style={styles.previewWrap}>
-              <Image
-                source={{ uri: previewUri }}
-                style={styles.preview}
-                resizeMode="cover"
-              />
-              <Pressable
-                onPress={removeImage}
-                style={styles.removeBtn}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Remove the picture"
-              >
-                <Icon name="x" size={12} color={palette.white} />
-              </Pressable>
-              {uploading ? (
-                <View style={styles.uploadingVeil}>
-                  <Text style={styles.uploadingText}>Uploading…</Text>
-                </View>
-              ) : null}
+          {/* PICTURE */}
+          <Text style={[styles.section, styles.sectionGap]}>
+            PICTURE <Text style={styles.optional}>(optional)</Text>
+          </Text>
+          <Card padding={12}>
+            {previewUri ? (
+              /*
+               * The picture itself, not a filename — this is what lands on a
+               * driver's lock screen, and the office has no other way to check
+               * they attached the right one.
+               */
+              <View style={styles.previewWrap}>
+                <Image
+                  source={{ uri: previewUri }}
+                  style={styles.preview}
+                  resizeMode="cover"
+                />
+                <Pressable
+                  onPress={removeImage}
+                  style={styles.removeBtn}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove the picture"
+                >
+                  <Icon name="x" size={12} color={palette.white} />
+                </Pressable>
+                {uploading ? (
+                  <View style={styles.uploadingVeil}>
+                    <Text style={styles.uploadingText}>Uploading…</Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Pressable
+              onPress={() => setSheetOpen(true)}
+              disabled={uploading}
+              style={({ pressed }) => [
+                styles.pickRow,
+                pressed && styles.pickPressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Attach a picture"
+            >
+              <Icon name="image" size={14} color={palette.navy} />
+              <Text style={styles.pickText}>
+                {previewUri ? 'Change the picture' : 'Attach a picture'}
+              </Text>
+            </Pressable>
+          </Card>
+
+          {failure ? (
+            <View style={styles.errorBox}>
+              <Icon name="alert-circle" size={13} color={palette.red} />
+              <Text style={styles.errorText}>{failure}</Text>
             </View>
           ) : null}
 
-          <Pressable
-            onPress={() => setSheetOpen(true)}
-            disabled={uploading}
-            style={({ pressed }) => [
-              styles.pickRow,
-              pressed && styles.pickPressed,
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel="Attach a picture"
-          >
-            <Icon name="image" size={14} color={palette.navy} />
-            <Text style={styles.pickText}>
-              {previewUri ? 'Change the picture' : 'Attach a picture'}
-            </Text>
-          </Pressable>
-        </Card>
+          <Text style={styles.footNote}>
+            Goes to the app feed of everyone in {audienceLabel.toLowerCase()}, and
+            to any device registered for push. It cannot be recalled once sent.
+          </Text>
+        </Content>
 
-        {failure ? (
-          <View style={styles.errorBox}>
-            <Icon name="alert-circle" size={13} color={palette.red} />
-            <Text style={styles.errorText}>{failure}</Text>
-          </View>
-        ) : null}
-
-        <Text style={styles.footNote}>
-          Goes to the app feed of everyone in {audienceLabel.toLowerCase()}, and
-          to any device registered for push. It cannot be recalled once sent.
-        </Text>
-      </Content>
-
-      <Footer>
-        <Button
-          label={busy ? 'Sending…' : `Send to ${audienceLabel.toLowerCase()}`}
-          variant="gold"
-          icon="send"
-          padding={12}
-          fontSize={13}
-          loading={busy}
-          disabled={!ready || busy}
-          onPress={send}
-        />
-      </Footer>
+        <Footer>
+          <Button
+            label={busy ? 'Sending…' : `Send to ${audienceLabel.toLowerCase()}`}
+            variant="gold"
+            icon="send"
+            padding={12}
+            fontSize={13}
+            loading={busy}
+            disabled={!ready || busy}
+            onPress={send}
+          />
+        </Footer>
+      </KeyboardAvoidingView>
 
       <ImageSourceSheet
         visible={sheetOpen}
@@ -355,6 +397,8 @@ export const SendNotificationScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
+
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
     marginBottom: s(8),

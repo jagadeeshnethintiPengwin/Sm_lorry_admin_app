@@ -126,6 +126,18 @@ export const staffService = {
   },
 
   /**
+   * DELETE /staff/:id — permanently delete an admin account. Unlike
+   * `deactivate` this cannot be undone. The server refuses deleting your own
+   * account or the last admin who can sign in.
+   */
+  async remove(id: string): Promise<{ id: string; deleted: true }> {
+    const { data } = await apiClient.delete<{ id: string; deleted: true }>(
+      `/staff/${id}`,
+    );
+    return data;
+  },
+
+  /**
    * GET /staff/codes — each admin's latest sign-in code from the last 24
    * hours, live ones first, then newest. Full-access (`OWNER`) admins only;
    * the server refuses anyone else.

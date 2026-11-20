@@ -76,3 +76,27 @@ export function suggestedRejectNote(label: string, blocker: string | null | unde
     ? `${label.charAt(0).toUpperCase()}${label.slice(1)} has expired — please upload the renewed one.`
     : '';
 }
+
+/**
+ * Whether a paper's verdict can be overturned — the web viewer's "Reject
+ * instead", offered on an APPROVED paper only.
+ *
+ * The app used to draw an approved paper as a green tick and nothing else, so
+ * a paper approved by mistake (a forged RC, a policy for the wrong lorry) could
+ * not be pulled back from the phone and the lorry or driver stayed assignable.
+ * Rejecting an approved paper is the same `review` call as any rejection; the
+ * server takes it from any state. A rejected paper is approved again with the
+ * ordinary Approve, and a pending one has its own Reject, so neither needs this.
+ */
+export function canRevoke(paper: ReviewedPaper | null | undefined): boolean {
+  return String(paper?.reviewStatus ?? '').toUpperCase() === 'APPROVED';
+}
+
+/**
+ * What overturning an approval does, said on the sheet before it is done:
+ * the paper goes back to the owner, and — because every paper must be
+ * approved before a trip can be assigned — the lorry or driver comes off
+ * dispatch until a replacement is approved.
+ */
+export const REVOKE_NOTE =
+  'This paper is approved. Rejecting it sends it back to the owner, and a trip can’t be assigned until a new one is approved.';

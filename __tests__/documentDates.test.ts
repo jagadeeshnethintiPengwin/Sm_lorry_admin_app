@@ -13,6 +13,7 @@ import {
   EXPIRY_NOT_AFTER_ISSUE,
   ISSUE_DATE_IN_FUTURE,
   approvalBlocker,
+  approveAllQueue,
   approveAllSummary,
   canonicalKind,
   carriesDates,
@@ -28,6 +29,8 @@ import {
   isExpired,
   liveHealth,
   needsExpiry,
+  nothingOnFileLine,
+  storedHealthWithoutDate,
   toDateInput,
   validity,
 } from '../src/utils/documentDates';
@@ -362,11 +365,89 @@ describe('approveAllSummary', () => {
     );
   });
 
+  /*
+   * The server now leaves papers with nothing on file (no scan, no number)
+   * pending, and counts them — approving those placeholders made a lorry with
+   * no papers assignable (web bug B2, fixed in the backend).
+   */
+  it('reports papers with nothing on file left pending as a warning', () => {
+    expect(
+      approveAllSummary({ approved: 0, skippedExpired: 0, skippedEmpty: 4 }),
+    ).toEqual({
+      tone: 'warn',
+      title: 'Nothing approved',
+      message:
+        '4 documents with nothing on file left pending — upload the scan or enter the number, then approve.',
+    });
+    expect(
+      approveAllSummary({ approved: 2, skippedExpired: 1, skippedEmpty: 1 }),
+    ).toEqual({
+      tone: 'warn',
+      title: '2 approved · 2 left pending',
+      message:
+        '1 document has expired and was left pending — ask for the renewed one instead of approving it.\n\n' +
+        '1 document with nothing on file left pending — upload the scan or enter the number, then approve.',
+    });
+  });
+
   it('copes with a reply that carries no counts', () => {
     expect(approveAllSummary(undefined)).toEqual({
       tone: 'ok',
       title: 'Documents approved',
       message: 'Every pending document that is still in date has been approved.',
     });
+  });
+});
+
+describe('approveAllQueue', () => {
+  const row = (
+    reviewStatus: string,
+    hasFile: boolean,
+    number: string | null = null,
+    blocker: string | null = null,
+  ) => ({ reviewStatus, hasFile, number, blocker });
+
+  it('counts only pending papers that are in date and have a scan or a number', () => {
+    expect(
+      approveAllQueue([
+        row('PENDING', true), // a scan — approvable
+        row('PENDING', false, 'AP39TA4521'), // a number only — approvable
+        row('PENDING', false, '  '), // a blank number is nothing on file
+        row('PENDING', false), // the placeholder a new lorry starts with
+        row('PENDING', true, null, 'Expired 2 Oct'), // left for a renewal
+        row('APPROVED', true),
+        row('REJECTED', true), // waits for a new scan, not "approve all"
+      ]),
+    ).toEqual({ approvable: 2, empty: 2 });
+  });
+
+  it('reads a missing status as pending', () => {
+    expect(
+      approveAllQueue([{ hasFile: true }, { hasFile: false, number: null }]),
+    ).toEqual({ approvable: 1, empty: 1 });
+  });
+
+  it('words the queue line for the papers it will leave behind', () => {
+    expect(nothingOnFileLine(0)).toBe('');
+    expect(nothingOnFileLine(1)).toBe(
+      '1 has nothing on file yet — upload the scan or enter the number first.',
+    );
+    expect(nothingOnFileLine(4)).toBe(
+      '4 have nothing on file yet — upload the scan or enter the number first.',
+    );
+  });
+});
+
+describe('storedHealthWithoutDate', () => {
+  it('drops the EXPIRING every unfiled placeholder is stamped with', () => {
+    expect(storedHealthWithoutDate('EXPIRING')).toBeNull();
+    expect(storedHealthWithoutDate('expiring')).toBeNull();
+    expect(storedHealthWithoutDate(null)).toBeNull();
+    expect(storedHealthWithoutDate('')).toBeNull();
+  });
+
+  it('keeps a dateless EXPIRED or VALID from older records', () => {
+    expect(storedHealthWithoutDate('EXPIRED')).toBe('EXPIRED');
+    expect(storedHealthWithoutDate('valid')).toBe('VALID');
   });
 });

@@ -31,7 +31,7 @@ import {
 } from '../src/utils/tripFacts';
 import { bookingsTable, exportFileBase, tripsTable, tripStatusText } from '../src/utils/listExports';
 import { istDayOf, readDayTrail, runDays, trailSummary } from '../src/utils/dayTrail';
-import { assignablePool, poolLabel } from '../src/utils/driverPool';
+import { assignablePool, isOffDutyRefusal, poolLabel } from '../src/utils/driverPool';
 
 describe('trip facts', () => {
   const trip = {
@@ -318,5 +318,17 @@ describe('driver pool', () => {
     ]);
     expect(poolLabel('Ravi', pool[1])).toBe('Ravi — off duty');
     expect(poolLabel('Anil', pool[0])).toBe('Anil — online');
+  });
+
+  it('knows the server’s off-duty refusal, so the office is offered "Assign anyway"', () => {
+    // Word for word what bookings.service sends when assignOffDuty is missing.
+    expect(
+      isOffDutyRefusal('Ravi Kumar has signed off. Assign anyway to call them back on duty.'),
+    ).toBe(true);
+    expect(isOffDutyRefusal('Ravi is off duty')).toBe(true);
+    expect(isOffDutyRefusal('Ravi is off-duty')).toBe(true);
+    expect(isOffDutyRefusal('Ravi Kumar is already on trip SMT12')).toBe(false);
+    expect(isOffDutyRefusal('AP31US7777 is already on trip SMT12')).toBe(false);
+    expect(isOffDutyRefusal(undefined)).toBe(false);
   });
 });

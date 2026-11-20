@@ -3,11 +3,13 @@ import {
   ActivityIndicator,
   Linking,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -48,7 +50,7 @@ import {
   tripCountsOf,
 } from '@utils/fleetRecords';
 import { rupeesShort } from '@utils/money';
-import { rejectionReason, reviewLine } from '@utils/docReview';
+import { canRevoke, rejectionReason, reviewLine } from '@utils/docReview';
 import { alpha, gradients, palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -70,11 +72,14 @@ import { distanceOf, kmProgress } from '@utils/distance';
 import { truckOf } from '@utils/liveFleet';
 import {
   approvalBlocker,
+  approveAllQueue,
   approveAllSummary,
   carriesDates,
   documentLabel,
   liveHealth,
   needsExpiry,
+  nothingOnFileLine,
+  storedHealthWithoutDate,
 } from '@utils/documentDates';
 import {
   missingSlots,
@@ -290,9 +295,10 @@ export const VehicleDetailsScreen: React.FC = () => {
   const route = useRoute<RouteProp<RootStackParamList, 'VehicleDetails'>>();
   const { vehicleId } = route.params;
 
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, refreshing, error, refetch } = useApi(
     () => vehicleService.get(vehicleId),
     [vehicleId],
+    { cacheKey: 'vehicle' },
   );
 
   /*
@@ -358,18 +364,15 @@ export const VehicleDetailsScreen: React.FC = () => {
     ];
     return entries.sort((a, b) => a.order - b.order);
   }, [data, docs]);
-  // Papers that have a scan on file but the office has not yet approved — the
-  // ones the review controls and "Approve all" act on.
-  const pendingDocs = useMemo(
-    () => docs.filter(d => d.hasFile && d.reviewStatus !== 'APPROVED'),
-    [docs],
-  );
-  // What "Approve all" can actually clear: the server leaves an expired paper
-  // pending, and its row already says why and what to ask for instead.
-  const approvableDocs = useMemo(
-    () => pendingDocs.filter(d => !d.blocker),
-    [pendingDocs],
-  );
+  /*
+   * What "Approve all" can actually clear, by the server's own rule: pending
+   * papers that are in date and have a scan or a number on file. An expired
+   * paper's row already says why and what to ask for instead; a placeholder
+   * with nothing on file is counted apart, so the queue can say to upload it
+   * first — the button used to offer it, and the server approved a lorry with
+   * no papers at all into the assignable pool.
+   */
+  const approveQueue = useMemo(() => approveAllQueue(docs), [docs]);
 
   const driver = (data?.driver ?? null) as {
     id?: string;
@@ -393,6 +396,27 @@ export const VehicleDetailsScreen: React.FC = () => {
     () => (driverRecord.data ? driverPapers(driverRecord.data) : []),
     [driverRecord.data],
   );
+
+  /*
+   * Pull to refresh — every read this screen draws from, not just the truck.
+   *
+   * The screen only re-read when it came back into focus, so a paper the
+   * driver app filed while the office sat on this screen stayed "Not uploaded
+   * yet" (and un-approvable) until they left and came back. The trip, the
+   * record strip and the driver's licence are re-read with it, so the pull
+   * never leaves one card newer than the rest.
+   */
+  const refetchLive = live.refetch;
+  const refetchHistory = history.refetch;
+  const refetchLedger = ledger.refetch;
+  const refetchDriver = driverRecord.refetch;
+  const refreshAll = useCallback(() => {
+    refetch();
+    refetchLive();
+    refetchHistory();
+    refetchLedger();
+    refetchDriver();
+  }, [refetch, refetchLive, refetchHistory, refetchLedger, refetchDriver]);
   const registration = String(data?.registration ?? '');
   const driverName = driver?.user?.name ?? '';
   const driverInitials =
@@ -465,8 +489,10 @@ export const VehicleDetailsScreen: React.FC = () => {
     if (!row) {
       return undefined;
     }
-    // Today's reading when an expiry is on file; the stored one otherwise.
-    return liveHealth(row.expiresAt) ?? (String(row.health ?? '') || undefined);
+    // Today's reading when an expiry is on file; the stored one otherwise —
+    // never the EXPIRING stamp an unfiled placeholder carries, which put
+    // "INS EXPIRING · FIT EXPIRING" on a lorry added a minute ago.
+    return liveHealth(row.expiresAt) ?? storedHealthWithoutDate(row.health) ?? undefined;
   };
 
   const callDriver = useCallback(() => {
@@ -525,11 +551,15 @@ export const VehicleDetailsScreen: React.FC = () => {
     ];
   }, [ledger.data, navigation, registration, revenue, tripCounts, vehicleId]);
 
-  /** The paper whose rejection is being written, if any. */
+  /**
+   * The paper whose rejection is being written, if any — `revoking` when it
+   * is an approved paper being overturned ("Reject instead").
+   */
   const [rejectFor, setRejectFor] = useState<{
     id: string;
     name: string;
     blocker: string | null;
+    revoking?: boolean;
   } | null>(null);
 
   const [openingDoc, setOpeningDoc] = useState<string | null>(null);
@@ -856,7 +886,9 @@ export const VehicleDetailsScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
+      <Content
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refreshAll} />}
+      >
         <ListState
           loading={loading}
           error={error}
@@ -1094,6 +1126,19 @@ export const VehicleDetailsScreen: React.FC = () => {
             }
             divider
           />
+          {/* The Trips list narrowed to this lorry — its search, status tabs,
+              sort and Track, live trips first. */}
+          <RecordLink
+            icon="list"
+            title="View trips"
+            subtitle="In the Trips list — live first, with search and Track"
+            onPress={() =>
+              navigation.navigate('Trips', {
+                entity: { kind: 'vehicle', id: vehicleId, label: registration },
+              })
+            }
+            divider
+          />
           <RecordLink
             icon="credit-card"
             title="Revenue"
@@ -1181,7 +1226,7 @@ export const VehicleDetailsScreen: React.FC = () => {
         {/* Documents */}
         <View style={[styles.docsHead, styles.sectionGap]}>
           <Text style={styles.section}>DOCUMENTS</Text>
-          {approvableDocs.length > 0 ? (
+          {approveQueue.approvable > 0 ? (
             <Pressable
               onPress={approveAllDocs}
               disabled={approvingAll}
@@ -1198,13 +1243,18 @@ export const VehicleDetailsScreen: React.FC = () => {
                 <>
                   <Icon name="check-circle-2" size={12} color={palette.green} />
                   <Text style={styles.approveAllText}>
-                    Approve all ({approvableDocs.length})
+                    Approve all ({approveQueue.approvable})
                   </Text>
                 </>
               )}
             </Pressable>
           ) : null}
         </View>
+        {approveQueue.empty > 0 ? (
+          <Text style={styles.queueNote}>
+            {nothingOnFileLine(approveQueue.empty)}
+          </Text>
+        ) : null}
         <Card padding={0} clip marginBottom={0}>
           {docEntries.map((entry, index) => {
             const divided = index < docEntries.length - 1 && styles.docDivider;
@@ -1392,6 +1442,33 @@ export const VehicleDetailsScreen: React.FC = () => {
                       {doc.reason ? ` — “${doc.reason}”` : ''}
                     </Text>
                   ) : null}
+                  {/*
+                    An approved paper can be overturned, as in the web viewer —
+                    "Reject instead". A paper approved by mistake used to be a
+                    green tick with no way back from the phone, and the lorry
+                    stayed assignable on it.
+                  */}
+                  {canRevoke(doc) ? (
+                    <Pressable
+                      onPress={() =>
+                        setRejectFor({
+                          id: doc.id,
+                          name: doc.name,
+                          blocker: doc.blocker,
+                          revoking: true,
+                        })
+                      }
+                      disabled={reviewingId !== null}
+                      hitSlop={s(6)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Reject ${doc.name} instead`}
+                      accessibilityHint="Overturns the approval and sends the paper back to the owner"
+                      style={({ pressed }) => [styles.revokeBtn, pressed && styles.pressed]}
+                    >
+                      <Icon name="x" size={11} color={palette.red} />
+                      <Text style={styles.revokeText}>Reject instead</Text>
+                    </Pressable>
+                  ) : null}
                   {datesShown ? (
                     <DocumentDates
                       kind={doc.kind}
@@ -1526,6 +1603,7 @@ export const VehicleDetailsScreen: React.FC = () => {
         <RejectReasonSheet
           paperName={rejectFor.name}
           blocker={rejectFor.blocker}
+          revoking={rejectFor.revoking}
           onClose={() => setRejectFor(null)}
           onReject={rejectDoc}
         />
@@ -1796,6 +1874,11 @@ const styles = StyleSheet.create({
     ...font(9, '800', { color: palette.green }),
     marginLeft: s(4),
   },
+  // The queue's warning for papers "Approve all" will leave behind.
+  queueNote: {
+    ...font(10, '600', { color: '#8a5a00', lineHeight: 1.4 }),
+    marginBottom: s(8),
+  },
 
   reviewSpinner: { marginLeft: s(10) },
   reviewBtn: {
@@ -1817,6 +1900,21 @@ const styles = StyleSheet.create({
   },
   // An expired paper: the server refuses it, so the tick says so by look.
   reviewDisabled: { opacity: 0.35 },
+  // "Reject instead" under an approved paper's verdict — a quiet red link,
+  // since overturning an approval is the exception, not the row's main action.
+  revokeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: s(5),
+    paddingVertical: s(3),
+    paddingHorizontal: s(8),
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.redSoft,
+    backgroundColor: palette.redTint,
+  },
+  revokeText: { ...font(9, '800', { color: palette.red }), marginLeft: s(4) },
   docApproved: {
     width: s(28),
     height: s(28),

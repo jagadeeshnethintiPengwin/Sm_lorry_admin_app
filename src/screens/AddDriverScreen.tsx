@@ -2,23 +2,28 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  KeyboardAvoidingView,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import type { ScrollViewInstance } from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 
 import {
   AppHeader,
-  DateField,
   Button,
   Card,
   Content,
-  Footer,
+  DateField,
   FieldError,
+  ConfirmDialog,
+  Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   ImageSourceSheet,
   Input,
@@ -43,19 +48,28 @@ import {
   validateLicence,
   validateMobile,
   validateName,
-  validatePastDate,
   type Errors,
 } from '@utils/validation';
 import { checkDocumentDates, toDateInput } from '@utils/documentDates';
+import {
+  newDriverOutcome,
+  newDriverPapers,
+  type PaperFailure,
+} from '@utils/newDriverPapers';
 
 /**
  * Screen 12 — Add New Driver.
  *
- *   photo upload strip · PERSONAL INFO · DRIVING LICENSE (number, dates,
- *   Authorized For chips with HMV preselected) · KYC DOCUMENTS ·
- *   UPLOAD DOCUMENTS dashed gold tiles · gold Add Driver footer
+ *   photo upload strip · PERSONAL INFO · DRIVING LICENSE (number, dates) ·
+ *   KYC DOCUMENTS · UPLOAD DOCUMENTS dashed gold tiles (optional) · gold Add
+ *   Driver footer
+ *
+ * The mock's date of birth, years of experience and "Authorized for" licence
+ * classes are gone. The driver record has no column for any of them and the
+ * API refuses fields it does not know, so they were typed in and dropped —
+ * and the office believed a DOB and a licence class were on record. The web
+ * panel's form does not ask for them either.
  */
-const LICENCE_CLASSES = ['HMV', 'MGV', 'LMV', 'MCWG'];
 
 /**
  * A file that is on the server, plus the local copy used to preview it.
@@ -74,9 +88,6 @@ type StoredFile = {
   type: string;
 };
 
-/** Which paper each document tile files against. */
-const SLOT_KIND: Record<string, string> = { dl: 'DL', kyc: 'AADHAAR' };
-
 /** `904 KB`, `1.2 MB` — the caption under a filled tile. */
 const readableSize = (bytes: number): string => {
   if (!bytes) {
@@ -92,10 +103,20 @@ type DriverForm = {
   name: string;
   mobile: string;
   email: string;
-  dob: string;
   dlNumber: string;
   issueDate: string;
   validTill: string;
+};
+
+/**
+ * What each upload tile files, as the server's upload `kind` — which also
+ * decides where the file is kept. `PHOTO_PROFILE` is a picture for show; every
+ * other kind is a paper and stays private (signed links only).
+ */
+const UPLOAD_KIND: Record<string, string> = {
+  photo: 'PHOTO_PROFILE',
+  dl: 'DL',
+  kyc: 'AADHAAR',
 };
 
 export const AddDriverScreen: React.FC = () => {
@@ -129,13 +150,10 @@ export const AddDriverScreen: React.FC = () => {
     valid: '',
     address: '',
   });
-  const [dob, setDob] = useState('');
-  const [experience, setExperience] = useState('');
   const [address, setAddress] = useState('');
   const [dlNumber, setDlNumber] = useState('');
   const [issueDate, setIssueDate] = useState('');
   const [validTill, setValidTill] = useState('');
-  const [classes, setClasses] = useState<string[]>(['HMV']);
   const [aadhar, setAadhar] = useState('');
   const [pan, setPan] = useState('');
   const [target, setTarget] = useState<string | null>(null);
@@ -163,6 +181,27 @@ export const AddDriverScreen: React.FC = () => {
   const [errors, setErrors] = useState<Errors<DriverForm>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  /*
+   * The "driver added, with these caveats" report — the scans still waiting on
+   * approval, a paper that would not save. Shown in the app's own result dialog
+   * (navy cap, tinted well) rather than the platform `Alert`, which arrives in
+   * the system's chrome and ignores the navy-and-gold everything else obeys.
+   */
+  const [added, setAdded] = useState<string | null>(null);
+
+  /*
+   * The form scrolls; the "Add Driver" button is a fixed footer, and the
+   * submit error sits at the foot of the content above it. Tapping Add while
+   * scrolled up — the licence and KYC are a long way below the name — put the
+   * server's reason ("that email already belongs to …", a duplicate licence)
+   * off-screen, so a refused save looked like a dead button. Reveal it.
+   */
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
+  useEffect(() => {
+    if (submitError) {
+      requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    }
+  }, [submitError]);
 
   /**
    * The KYC numbers as they were prefilled, and the kind the licence is filed
@@ -204,11 +243,22 @@ export const AddDriverScreen: React.FC = () => {
    * started typing never wipes what they wrote; best-effort on failure.
    */
   const seeded = useRef(false);
+  /*
+   * Where the edit form's read stands. A driver that would not load used to
+   * leave the form silently blank — it looked like a driver with no details,
+   * and nothing said the read had failed or offered another go.
+   */
+  const [loadState, setLoadState] = useState<'loading' | 'failed' | null>(
+    editingId ? 'loading' : null,
+  );
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const retryLoad = useCallback(() => setLoadAttempt(n => n + 1), []);
   useEffect(() => {
     if (!editingId || seeded.current) {
       return;
     }
     let cancelled = false;
+    setLoadState('loading');
     driverService
       .get(editingId)
       .then(d => {
@@ -216,6 +266,7 @@ export const AddDriverScreen: React.FC = () => {
           return;
         }
         seeded.current = true;
+        setLoadState(null);
 
         const user = (d.user ?? null) as {
           name?: string;
@@ -278,26 +329,7 @@ export const AddDriverScreen: React.FC = () => {
         setAadhar(prev => prev || String(aadhaarDoc?.number ?? ''));
         setPan(prev => prev || String(panDoc?.number ?? ''));
 
-        /*
-         * DOB, experience and licence classes are collected by this form but
-         * not persisted on the driver yet, so there is nothing to read back —
-         * seeded defensively in case a column is added later, leaving the
-         * defaults otherwise. (The issue date is persisted — on the DL
-         * document, read above.)
-         */
         const extra = d as Record<string, unknown>;
-        if (typeof extra.dob === 'string') {
-          setDob(prev => prev || (extra.dob as string));
-        }
-        if (extra.experience != null) {
-          setExperience(prev => prev || String(extra.experience));
-        }
-        if (Array.isArray(extra.licenceClasses) && extra.licenceClasses.length) {
-          const stored = extra.licenceClasses as string[];
-          setClasses(prev =>
-            prev.length === 1 && prev[0] === 'HMV' ? stored : prev,
-          );
-        }
 
         // The photograph already on file, shown so the operator can see it
         // landed. The stored URL is a signed display link, so it loads without
@@ -324,20 +356,17 @@ export const AddDriverScreen: React.FC = () => {
         seededAadhaar.current = String(aadhaarDoc?.number ?? '');
         seededPan.current = String(panDoc?.number ?? '');
       })
-      // Best-effort: a driver that will not load leaves the form as-is.
-      .catch(() => undefined);
+      // A driver that will not load leaves the form as-is — and says so, with
+      // a retry, rather than passing the blank form off as their details.
+      .catch(() => {
+        if (!cancelled && !seeded.current) {
+          setLoadState('failed');
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [editingId]);
-
-  const toggleClass = useCallback((value: string) => {
-    setClasses(current =>
-      current.includes(value)
-        ? current.filter(item => item !== value)
-        : [...current, value],
-    );
-  }, []);
+  }, [editingId, loadAttempt]);
 
   const closeSheet = useCallback(() => setTarget(null), []);
 
@@ -369,7 +398,16 @@ export const AddDriverScreen: React.FC = () => {
       setUploadError(null);
       setUploading(slot);
       try {
-        const stored = await uploadService.upload(file);
+        /*
+         * Named, so the server keeps the licence and the Aadhaar + PAN scan off
+         * the public file domain. An office upload that names no kind is
+         * stored as public (the office's uploads used to be notification
+         * pictures), which put these KYC scans on an open address. Only the
+         * driver's photo is a picture for show.
+         */
+        const stored = await uploadService.upload(file, {
+          kind: UPLOAD_KIND[slot] ?? 'DL',
+        });
         const held: StoredFile = {
           // The picker's name, not the server's: `filename` comes back as a
           // 32-character hex key, which tells an operator nothing.
@@ -423,7 +461,6 @@ export const AddDriverScreen: React.FC = () => {
       name: validateName(name),
       mobile: validateMobile(mobile),
       email: validateEmail(email),
-      dob: validatePastDate('date of birth')(dob),
       dlNumber: validateLicence(dlNumber),
       issueDate: licenceDates.issuedAt,
       validTill:
@@ -434,36 +471,6 @@ export const AddDriverScreen: React.FC = () => {
     setSubmitError(null);
     if (!isClean(found)) {
       return;
-    }
-
-    /*
-     * A driver is not added without their licence and their identity on file.
-     *
-     * These were optional, so a driver could join the roster with a name, a
-     * number and nothing to prove either — and the gap only surfaced later,
-     * when the office needed to show a checked licence for someone already
-     * carrying loads. Verifying afterwards means chasing a person who is on
-     * the road; refusing here costs one photograph now.
-     *
-     * Reported as its own message rather than through `errors`, which is keyed
-     * by the text fields — the tiles are what has to change colour, and they
-     * are further down the screen than the inputs.
-     */
-    // Create only. Editing hides the upload tiles and never touches the scans,
-    // so a driver already on the roster is not blocked over photos the edit
-    // form does not even show.
-    if (!editingId) {
-      const missing = [
-        !docs.dl ? 'the licence photo' : null,
-        !docs.kyc ? 'the Aadhaar photo' : null,
-      ].filter(Boolean);
-
-      if (missing.length) {
-        setSubmitError(
-          `Attach ${missing.join(' and ')} before adding the driver. Both are required.`,
-        );
-        return;
-      }
     }
 
     setSaving(true);
@@ -591,54 +598,51 @@ export const AddDriverScreen: React.FC = () => {
       });
 
       /*
-       * The scans, filed against the driver who now exists.
+       * The papers, filed against the driver who now exists — the web panel's
+       * rule (`newDriverPapers`): what the office typed with no scan to look
+       * at is approved as entered by the office, so the new driver can be
+       * assigned straight away; a scan goes to the review queue.
        *
-       * Deliberately not fatal: the driver is already on the roster by this
-       * point, and their papers can be filed later from the driver's own
-       * screen. Failing here would leave an operator believing the whole thing
-       * had failed and adding them a second time.
-       *
-       * The KYC tile carries the Aadhaar number typed above it, and the DL
-       * tile the licence number and both its dates — issued and valid till —
-       * so the record is not just a picture with nothing to check it against,
-       * and the office reviews it with the dates already beside the scan. The
-       * issue date used to be collected here and dropped: it had nowhere to go
-       * until documents carried one.
+       * Not fatal: the driver is already on the roster by this point, and a
+       * second Add would clash on the mobile number. What did not file is said
+       * — with the server's reason — and can be added from the profile.
        */
-      const papers: Array<{
-        kind: string;
-        fileUrl?: string;
-        number?: string;
-        issuedAt?: string;
-        expiresAt?: string;
-      }> = [];
-      if (docs.dl) {
-        papers.push({
-          kind: SLOT_KIND.dl,
-          fileUrl: docs.dl.url,
-          number: packLicence(dlNumber),
-          ...(issueDate ? { issuedAt: issueDate } : {}),
-          expiresAt: validTill,
-        });
-      }
-      if (docs.kyc) {
-        papers.push({
-          kind: SLOT_KIND.kyc,
-          fileUrl: docs.kyc.url,
-          ...(aadhar.trim() ? { number: aadhar.trim() } : {}),
-        });
-      }
-      /* A PAN typed with no scan is still worth recording. */
-      if (pan.trim()) {
-        papers.push({ kind: 'PAN', number: pan.trim() });
+      const failed: PaperFailure[] = [];
+      const pendingScans: string[] = [];
+      for (const paper of newDriverPapers({
+        licenceNumber: packLicence(dlNumber),
+        issuedAt: issueDate,
+        validTill,
+        licenceScan: docs.dl?.url,
+        aadhaarNumber: aadhar,
+        aadhaarScan: docs.kyc?.url,
+        panNumber: pan,
+      })) {
+        try {
+          const saved = await driverService.saveDocument(created.id, paper.body);
+          if (!paper.approve) {
+            pendingScans.push(paper.label);
+          } else if (saved?.id) {
+            await driverService.reviewDocument(created.id, saved.id, 'APPROVED', paper.note);
+          }
+        } catch (error) {
+          failed.push({
+            label: paper.label,
+            message:
+              error instanceof Error && error.message
+                ? error.message
+                : 'try again from the driver’s profile.',
+          });
+        }
       }
 
-      await Promise.all(
-        papers.map(paper =>
-          driverService.saveDocument(created.id, paper).catch(() => undefined),
-        ),
-      );
-
+      const outcome = newDriverOutcome(name.trim(), failed, pendingScans);
+      if (outcome) {
+        // Report it in the app's own dialog; leaving the screen waits for the
+        // operator to read it and tap OK.
+        setAdded(outcome);
+        return;
+      }
       navigation.goBack();
     } catch (error) {
       // A number or licence already on the roster arrives here as the sentence
@@ -658,7 +662,6 @@ export const AddDriverScreen: React.FC = () => {
     address,
     dlNumber,
     docs,
-    dob,
     editingId,
     email,
     issueDate,
@@ -680,369 +683,383 @@ export const AddDriverScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
-        {/* Photo upload */}
-        <View style={styles.photoCard}>
-          <View>
-            {photo ? (
-              /* The picture that was actually taken, not a placeholder over
-                 nothing — the office needs to see it landed. */
-              <View>
-                <Image source={{ uri: photo.preview }} style={styles.photo} />
-                {/* The picture says "chosen"; the tick says "and it is on the
-                    server". Only drawn once the upload has returned. */}
-                <View style={styles.photoTick}>
-                  <Icon name="check" size={11} color={palette.white} />
-                </View>
-              </View>
-            ) : (
-              <LinearGradient
-                colors={[palette.navyTint, '#c7d5e5']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={styles.photo}
-              >
-                {uploading === 'photo' ? (
-                  <ActivityIndicator size="small" color={palette.navy} />
-                ) : (
-                  <Icon name="user" size={24} color={palette.slate400} />
-                )}
-              </LinearGradient>
-            )}
-            <Pressable
-              onPress={() => setTarget('photo')}
-              accessibilityRole="button"
-              accessibilityLabel="Take driver photo"
-              style={({ pressed }) => [styles.photoFab, pressed && styles.pressed]}
-            >
-              <Icon name="camera" size={11} color={palette.navy} />
-            </Pressable>
-          </View>
-
-          <View style={styles.photoBody}>
-            <Text style={styles.photoTitle}>Driver Photo</Text>
-            <Text style={styles.photoMeta} numberOfLines={1}>
-              {uploading === 'photo'
-                ? 'Uploading…'
-                : photo
-                  ? ['Uploaded', readableSize(photo.size)]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : 'JPG or PNG · Max 5 MB'}
-            </Text>
-            <Pressable
-              onPress={() => setTarget('photo')}
-              accessibilityRole="button"
-              accessibilityLabel="Upload driver photo"
-              style={({ pressed }) => [
-                styles.uploadBtn,
-                pressed && styles.pressed,
+      {/*
+        Keeps the field being typed in, and the Save button, above the
+        keyboard — a ScrollView does not move for it on its own, so Aadhaar,
+        PAN and the footer were typed into blind. Both platforms: see
+        `FORM_KEYBOARD_BEHAVIOR`.
+      */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
+        <Content ref={scrollRef}>
+          {loadState ? (
+            <Card
+              padding={11}
+              style={[
+                styles.loadCard,
+                loadState === 'failed' ? styles.loadCardFailed : null,
               ]}
             >
-              <Icon name="upload" size={12} color={palette.navy} />
-              <Text style={styles.uploadText}>
-                {photo ? 'REPLACE' : 'UPLOAD'}
+              {loadState === 'loading' ? (
+                <ActivityIndicator size="small" color={palette.navy} />
+              ) : (
+                <Icon name="alert-circle" size={14} color={palette.red} />
+              )}
+              <Text
+                style={[
+                  styles.loadText,
+                  loadState === 'failed' ? styles.loadTextFailed : null,
+                ]}
+              >
+                {loadState === 'loading'
+                  ? 'Loading the driver’s details…'
+                  : 'Could not load this driver’s details, so the form is blank.'}
               </Text>
-            </Pressable>
+              {loadState === 'failed' ? (
+                <Pressable
+                  onPress={retryLoad}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Try loading the driver again"
+                  style={({ pressed }) => [styles.loadRetry, pressed && styles.pressed]}
+                >
+                  <Text style={styles.loadRetryText}>TRY AGAIN</Text>
+                </Pressable>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {/* Photo upload */}
+          <View style={styles.photoCard}>
+            <View>
+              {photo ? (
+                /* The picture that was actually taken, not a placeholder over
+                   nothing — the office needs to see it landed. */
+                <View>
+                  <Image
+                    source={{ uri: photo.preview }}
+                    style={styles.photo}
+                    resizeMethod="resize"
+                  />
+                  {/* The picture says "chosen"; the tick says "and it is on the
+                      server". Only drawn once the upload has returned. */}
+                  <View style={styles.photoTick}>
+                    <Icon name="check" size={11} color={palette.white} />
+                  </View>
+                </View>
+              ) : (
+                <LinearGradient
+                  colors={[palette.navyTint, '#c7d5e5']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.photo}
+                >
+                  {uploading === 'photo' ? (
+                    <ActivityIndicator size="small" color={palette.navy} />
+                  ) : (
+                    <Icon name="user" size={24} color={palette.slate400} />
+                  )}
+                </LinearGradient>
+              )}
+              <Pressable
+                onPress={() => setTarget('photo')}
+                accessibilityRole="button"
+                accessibilityLabel="Take driver photo"
+                style={({ pressed }) => [styles.photoFab, pressed && styles.pressed]}
+              >
+                <Icon name="camera" size={11} color={palette.navy} />
+              </Pressable>
+            </View>
+
+            <View style={styles.photoBody}>
+              <Text style={styles.photoTitle}>Driver Photo</Text>
+              <Text style={styles.photoMeta} numberOfLines={1}>
+                {uploading === 'photo'
+                  ? 'Uploading…'
+                  : photo
+                    ? ['Uploaded', readableSize(photo.size)]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : 'JPG or PNG · Max 5 MB'}
+              </Text>
+              <Pressable
+                onPress={() => setTarget('photo')}
+                accessibilityRole="button"
+                accessibilityLabel="Upload driver photo"
+                style={({ pressed }) => [
+                  styles.uploadBtn,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Icon name="upload" size={12} color={palette.navy} />
+                <Text style={styles.uploadText}>
+                  {photo ? 'REPLACE' : 'UPLOAD'}
+                </Text>
+              </Pressable>
+            </View>
           </View>
-        </View>
 
-        {/* PERSONAL INFO */}
-        <Text style={styles.section}>
-          PERSONAL INFO <Text style={styles.star}>*</Text>
-        </Text>
-        <Card padding={12}>
-          <Input
-            label="Full Name"
-            required
-            value={name}
-            onChangeText={setName}
-            placeholder="e.g. Ramesh Kumar"
-            marginBottom={10}
-            error={errors.name}
-          />
-
-          <Text style={styles.fieldLabel}>
-            MOBILE NUMBER <Text style={styles.star}>*</Text>
+          {/* PERSONAL INFO */}
+          <Text style={styles.section}>
+            PERSONAL INFO <Text style={styles.star}>*</Text>
           </Text>
-          <View
-            style={[styles.prefixWrap, errors.mobile && styles.prefixInvalid]}
-          >
-            <Text style={styles.prefix}>+91</Text>
+          <Card padding={12}>
             <Input
-              value={mobile}
-              onChangeText={setMobile}
-              placeholder="10-digit mobile"
-              keyboardType="phone-pad"
-              maxLength={10}
-              bare
-              marginBottom={0}
-              containerStyle={styles.prefixInputWrap}
-              inputStyle={styles.prefixInput}
-              accessibilityLabel="Mobile number"
+              label="Full Name"
+              required
+              value={name}
+              onChangeText={setName}
+              placeholder="e.g. Ramesh Kumar"
+              marginBottom={10}
+              error={errors.name}
             />
-          </View>
-          {/* The box is a compound row, so its reason sits outside it. */}
-          <FieldError>{errors.mobile}</FieldError>
 
-          <Input
-            label="Email"
-            labelNote="(optional)"
-            value={email}
-            onChangeText={setEmail}
-            placeholder="name@example.com"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            marginBottom={10}
-            containerStyle={styles.emailField}
-            error={errors.email}
-          />
-
-          <View style={styles.row}>
-            <View style={[styles.col, styles.colGap]}>
-              <DateField
-                label="DOB"
-                value={dob}
-                onChange={setDob}
-                marginBottom={10}
-                maximumDate={new Date()}
-                error={errors.dob}
-              />
-            </View>
-            <View style={styles.col}>
+            <Text style={styles.fieldLabel}>
+              MOBILE NUMBER <Text style={styles.star}>*</Text>
+            </Text>
+            <View
+              style={[styles.prefixWrap, errors.mobile && styles.prefixInvalid]}
+            >
+              <Text style={styles.prefix}>+91</Text>
               <Input
-                label="Experience (yrs)"
-                value={experience}
-                onChangeText={setExperience}
-                placeholder="4"
-                keyboardType="number-pad"
-                marginBottom={10}
+                value={mobile}
+                onChangeText={setMobile}
+                placeholder="10-digit mobile"
+                keyboardType="phone-pad"
+                maxLength={10}
+                bare
+                marginBottom={0}
+                containerStyle={styles.prefixInputWrap}
+                inputStyle={styles.prefixInput}
+                accessibilityLabel="Mobile number"
               />
             </View>
-          </View>
+            {/* The box is a compound row, so its reason sits outside it. */}
+            <FieldError>{errors.mobile}</FieldError>
 
-          <Input
-            label="Home Address"
-            value={address}
-            onChangeText={setAddress}
-            placeholder="Village/Street, District, State, PIN"
-            multiline
-            numberOfLines={2}
-            minHeight={44}
-            marginBottom={0}
-          />
-        </Card>
+            <Input
+              label="Email"
+              labelNote="(optional)"
+              value={email}
+              onChangeText={setEmail}
+              placeholder="name@example.com"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              marginBottom={10}
+              containerStyle={styles.emailField}
+              error={errors.email}
+            />
 
-        {/* DRIVING LICENSE */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          DRIVING LICENSE <Text style={styles.star}>*</Text>
-        </Text>
-        <Card padding={12}>
-          <Input
-            label="DL Number"
-            required
-            value={dlNumber}
-            onChangeText={setDlNumber}
-            placeholder="AP04 20100012345"
-            autoCapitalize="characters"
-            marginBottom={10}
-            inputStyle={styles.spaced}
-            error={errors.dlNumber}
-          />
+            <Input
+              label="Home Address"
+              value={address}
+              onChangeText={setAddress}
+              placeholder="Village/Street, District, State, PIN"
+              multiline
+              numberOfLines={2}
+              minHeight={44}
+              marginBottom={0}
+            />
+          </Card>
 
-          <View style={styles.row}>
-            <View style={[styles.col, styles.colGap]}>
-              <DateField
-                label="Issue Date"
-                value={issueDate}
-                onChange={setIssueDate}
-                marginBottom={10}
-                maximumDate={new Date()}
-                error={errors.issueDate}
-              />
+          {/* DRIVING LICENSE */}
+          <Text style={[styles.section, styles.sectionGap]}>
+            DRIVING LICENSE <Text style={styles.star}>*</Text>
+          </Text>
+          <Card padding={12}>
+            <Input
+              label="DL Number"
+              required
+              value={dlNumber}
+              onChangeText={setDlNumber}
+              placeholder="AP04 20100012345"
+              autoCapitalize="characters"
+              marginBottom={10}
+              inputStyle={styles.spaced}
+              error={errors.dlNumber}
+            />
+
+            <View style={styles.row}>
+              <View style={[styles.col, styles.colGap]}>
+                <DateField
+                  label="Issue Date"
+                  value={issueDate}
+                  onChange={setIssueDate}
+                  marginBottom={10}
+                  maximumDate={new Date()}
+                  error={errors.issueDate}
+                />
+              </View>
+              <View style={styles.col}>
+                <DateField
+                  label="Valid Till"
+                  required
+                  value={validTill}
+                  onChange={setValidTill}
+                  marginBottom={10}
+                  minimumDate={new Date()}
+                  error={errors.validTill}
+                />
+              </View>
             </View>
-            <View style={styles.col}>
-              <DateField
-                label="Valid Till"
-                required
-                value={validTill}
-                onChange={setValidTill}
-                marginBottom={10}
-                minimumDate={new Date()}
-                error={errors.validTill}
-              />
-            </View>
-          </View>
 
-          <Text style={styles.fieldLabel}>AUTHORIZED FOR</Text>
-          <View style={styles.chips}>
-            {LICENCE_CLASSES.map(item => {
-              const active = classes.includes(item);
+          </Card>
+
+          {/* KYC DOCUMENTS */}
+          <Text style={[styles.section, styles.sectionGap]}>
+            KYC DOCUMENTS <Text style={styles.star}>*</Text>
+          </Text>
+          <Card padding={12}>
+            <Input
+              label="Aadhar Number"
+              value={aadhar}
+              onChangeText={setAadhar}
+              placeholder="XXXX XXXX XXXX"
+              keyboardType="number-pad"
+              maxLength={14}
+              marginBottom={10}
+              inputStyle={styles.aadharInput}
+            />
+            <Input
+              label="PAN Number"
+              value={pan}
+              onChangeText={setPan}
+              placeholder="ABCDE1234F"
+              autoCapitalize="characters"
+              maxLength={10}
+              marginBottom={0}
+              inputStyle={styles.panInput}
+            />
+          </Card>
+
+          {/*
+            UPLOAD DOCUMENTS — create only.
+
+            Editing an existing driver is purely their details; the licence and
+            KYC scans are filed and reviewed from the Driver Profile screen, so
+            the tiles would be a second, confusing way in that this form's update
+            does not even read.
+          */}
+          {!editingId ? (
+            <>
+          {/*
+            Optional, as on the web panel — a driver is added from the details
+            the office reads off the cards. A scan attached here goes to the
+            review queue (somebody looks at it before the driver is cleared);
+            details typed with no scan are approved as entered by the office.
+            The note says so, because it decides whether the new driver can be
+            given a trip straight away.
+          */}
+          <Text style={[styles.section, styles.sectionGap]}>
+            UPLOAD DOCUMENTS <Text style={styles.optional}>(OPTIONAL)</Text>
+          </Text>
+          <Text style={styles.slotNote}>
+            A scan added here waits for approval on the driver’s profile, and a
+            trip can’t be assigned until it is approved. Details typed without a
+            scan are approved as entered by the office.
+          </Text>
+          <View style={styles.slotGrid}>
+            {[
+              { key: 'dl', label: 'DL Photo' },
+              // The Aadhaar card only — the PAN is filed from its number above.
+              { key: 'kyc', label: 'Aadhaar' },
+            ].map((slot, index) => {
+              const attached = docs[slot.key];
+              const busy = uploading === slot.key;
               return (
                 <Pressable
-                  key={item}
-                  onPress={() => toggleClass(item)}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: active }}
-                  accessibilityLabel={item}
-                  style={[styles.chip, active ? styles.chipOn : styles.chipOff]}
+                  key={slot.key}
+                  onPress={() => setTarget(slot.key)}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: busy, busy }}
+                  accessibilityLabel={
+                    attached
+                      ? `${slot.label} uploaded. Tap to replace.`
+                      : `Upload ${slot.label}`
+                  }
+                  style={({ pressed }) => [
+                    styles.slot,
+                    index > 0 && styles.slotGap,
+                    attached && styles.slotDone,
+                    pressed && styles.pressed,
+                  ]}
                 >
-                  <Text style={active ? styles.chipTextOn : styles.chipText}>
-                    {item}
+                  {busy ? (
+                    <ActivityIndicator size="small" color={palette.gold} />
+                  ) : attached?.type?.startsWith('image/') ? (
+                    /* Drawn from the local file so it appears instantly and
+                       cannot 401; the tick is what reports the upload. */
+                    <View style={styles.slotThumbWrap}>
+                      <Image
+                        source={{ uri: attached.preview }}
+                        style={styles.slotThumb}
+                        resizeMethod="resize"
+                      />
+                      <View style={styles.slotThumbTick}>
+                        <Icon name="check" size={9} color={palette.white} />
+                      </View>
+                    </View>
+                  ) : (
+                    <Icon
+                      name={attached ? 'file-check' : 'camera'}
+                      size={18}
+                      color={palette.gold}
+                    />
+                  )}
+                  <Text style={styles.slotLabel}>{slot.label}</Text>
+                  <Text style={styles.slotFile} numberOfLines={1}>
+                    {busy
+                      ? 'Uploading…'
+                      : attached
+                        ? /* Said outright, rather than left to a colour change. */
+                          ['Uploaded', readableSize(attached.size)]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : 'Tap to upload'}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
-        </Card>
 
-        {/* KYC DOCUMENTS */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          KYC DOCUMENTS <Text style={styles.star}>*</Text>
-        </Text>
-        <Card padding={12}>
-          <Input
-            label="Aadhar Number"
-            value={aadhar}
-            onChangeText={setAadhar}
-            placeholder="XXXX XXXX XXXX"
-            keyboardType="number-pad"
-            maxLength={14}
-            marginBottom={10}
-            inputStyle={styles.aadharInput}
+          {uploadError ? (
+            <Text style={styles.uploadError}>{uploadError}</Text>
+          ) : null}
+            </>
+          ) : null}
+
+          {submitError ? (
+            <Card padding={11} marginBottom={0} style={styles.errorCard}>
+              <Icon name="alert-circle" size={14} color={palette.red} />
+              <Text style={styles.errorText}>{submitError}</Text>
+            </Card>
+          ) : null}
+        </Content>
+
+        <Footer>
+          <Button
+            label={
+              editingId
+                ? saving
+                  ? 'Saving…'
+                  : 'Save Changes'
+                : saving
+                  ? 'Adding…'
+                  : 'Add Driver'
+            }
+            variant="gold"
+            icon="user-check"
+            padding={12}
+            fontSize={13}
+            loading={saving}
+            onPress={addDriver}
           />
-          <Input
-            label="PAN Number"
-            value={pan}
-            onChangeText={setPan}
-            placeholder="ABCDE1234F"
-            autoCapitalize="characters"
-            maxLength={10}
-            marginBottom={0}
-            inputStyle={styles.panInput}
-          />
-        </Card>
-
-        {/*
-          UPLOAD DOCUMENTS — create only.
-
-          Editing an existing driver is purely their details; the licence and
-          KYC scans are filed and reviewed from the Driver Profile screen, so
-          the tiles would be a second, confusing way in that this form's update
-          does not even read.
-        */}
-        {!editingId ? (
-          <>
-        {/*
-          Marked required, like the sections above it.
-
-          The tiles were indistinguishable from optional extras, so an operator
-          filled in the form, pressed Add Driver and was refused by something
-          they had no reason to think was needed. The asterisk is the same one
-          Personal Info and Driving License already carry.
-        */}
-        <Text style={[styles.section, styles.sectionGap]}>
-          UPLOAD DOCUMENTS <Text style={styles.star}>*</Text>
-        </Text>
-        <View style={styles.slotGrid}>
-          {[
-            { key: 'dl', label: 'DL Photo' },
-            { key: 'kyc', label: 'Aadhar + PAN' },
-          ].map((slot, index) => {
-            const attached = docs[slot.key];
-            const busy = uploading === slot.key;
-            return (
-              <Pressable
-                key={slot.key}
-                onPress={() => setTarget(slot.key)}
-                disabled={busy}
-                accessibilityRole="button"
-                accessibilityState={{ disabled: busy, busy }}
-                accessibilityLabel={
-                  attached
-                    ? `${slot.label} uploaded. Tap to replace.`
-                    : `Upload ${slot.label}`
-                }
-                style={({ pressed }) => [
-                  styles.slot,
-                  index > 0 && styles.slotGap,
-                  attached && styles.slotDone,
-                  /* Outlined red once a submit has been refused for it. */
-                  !attached && submitError ? styles.slotMissing : null,
-                  pressed && styles.pressed,
-                ]}
-              >
-                {busy ? (
-                  <ActivityIndicator size="small" color={palette.gold} />
-                ) : attached?.type?.startsWith('image/') ? (
-                  /* Drawn from the local file so it appears instantly and
-                     cannot 401; the tick is what reports the upload. */
-                  <View style={styles.slotThumbWrap}>
-                    <Image
-                      source={{ uri: attached.preview }}
-                      style={styles.slotThumb}
-                    />
-                    <View style={styles.slotThumbTick}>
-                      <Icon name="check" size={9} color={palette.white} />
-                    </View>
-                  </View>
-                ) : (
-                  <Icon
-                    name={attached ? 'file-check' : 'camera'}
-                    size={18}
-                    color={palette.gold}
-                  />
-                )}
-                <Text style={styles.slotLabel}>{slot.label}</Text>
-                <Text style={styles.slotFile} numberOfLines={1}>
-                  {busy
-                    ? 'Uploading…'
-                    : attached
-                      ? /* Said outright, rather than left to a colour change. */
-                        ['Uploaded', readableSize(attached.size)]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : 'Tap to upload'}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {uploadError ? (
-          <Text style={styles.uploadError}>{uploadError}</Text>
-        ) : null}
-          </>
-        ) : null}
-
-        {submitError ? (
-          <Card padding={11} marginBottom={0} style={styles.errorCard}>
-            <Icon name="alert-circle" size={14} color={palette.red} />
-            <Text style={styles.errorText}>{submitError}</Text>
-          </Card>
-        ) : null}
-      </Content>
-
-      <Footer>
-        <Button
-          label={
-            editingId
-              ? saving
-                ? 'Saving…'
-                : 'Save Changes'
-              : saving
-                ? 'Adding…'
-                : 'Add Driver'
-          }
-          variant="gold"
-          icon="user-check"
-          padding={12}
-          fontSize={13}
-          loading={saving}
-          onPress={addDriver}
-        />
-      </Footer>
+        </Footer>
+      </KeyboardAvoidingView>
 
       <ImageSourceSheet
         visible={target !== null}
@@ -1055,11 +1072,41 @@ export const AddDriverScreen: React.FC = () => {
         title={target === 'photo' ? 'Driver Photo' : 'Upload Document'}
         subtitle="JPG · PNG · Max 5 MB"
       />
+
+      <ConfirmDialog
+        visible={added !== null}
+        tone="success"
+        icon="check-circle-2"
+        title="Driver added"
+        message={added ?? undefined}
+        confirmLabel="OK"
+        onConfirm={() => {
+          setAdded(null);
+          navigation.goBack();
+        }}
+        onCancel={() => {
+          setAdded(null);
+          navigation.goBack();
+        }}
+      />
     </Screen>
   );
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  // The edit form's read — loading, or failed with a retry.
+  loadCard: { flexDirection: 'row', alignItems: 'center' },
+  loadCardFailed: { backgroundColor: palette.redTint },
+  loadText: {
+    ...font(10, '700', { color: palette.slate500 }),
+    flex: 1,
+    marginLeft: s(8),
+  },
+  loadTextFailed: { color: palette.red },
+  loadRetry: { marginLeft: s(8) },
+  loadRetryText: font(9, '800', { color: palette.navy, letterSpacing: 1 }),
+
   photoCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1114,6 +1161,12 @@ const styles = StyleSheet.create({
   },
   sectionGap: { marginTop: s(14) },
   star: font(9, '800', { color: palette.red }),
+  optional: font(8, '700', { color: palette.slate400, letterSpacing: 0.5 }),
+  // What attaching a scan does to the new driver's assignability.
+  slotNote: {
+    ...font(9, '500', { color: palette.slate500, lineHeight: 1.4 }),
+    marginBottom: s(8),
+  },
   fieldLabel: {
     ...font(9, '800', { color: palette.slate500 }),
     textTransform: 'uppercase',
@@ -1166,21 +1219,6 @@ const styles = StyleSheet.create({
   prefixInputWrap: { flex: 1, minWidth: 0 },
   prefixInput: { paddingVertical: s(9), paddingHorizontal: s(11) },
 
-  // Negative bottom margin cancels the last chip row's marginBottom.
-  chips: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: -s(5) },
-  chip: {
-    paddingVertical: s(5),
-    paddingHorizontal: s(10),
-    borderRadius: s(14),
-    borderWidth: s(1.5),
-    marginRight: s(5),
-    marginBottom: s(5),
-  },
-  chipOn: { backgroundColor: palette.goldTint, borderColor: palette.gold },
-  chipOff: { backgroundColor: palette.white, borderColor: palette.gray200 },
-  chipText: font(10, '700', { color: palette.navy }),
-  chipTextOn: font(10, '800', { color: palette.goldText }),
-
   slotGrid: { flexDirection: 'row', marginBottom: s(10) },
   slotGap: { marginLeft: s(6) },
   slot: {
@@ -1197,12 +1235,6 @@ const styles = StyleSheet.create({
   slotLabel: { ...font(10, '800', { color: palette.goldText }), marginTop: s(4) },
   /* Solid once something is on file, so a filled tile reads as finished
      rather than as one still waiting to be tapped. */
-  /* The tile the submit is waiting on. */
-  slotMissing: {
-    borderStyle: 'solid',
-    borderColor: palette.red,
-    backgroundColor: palette.redTint,
-  },
   slotDone: {
     borderStyle: 'solid',
     borderColor: palette.gold,

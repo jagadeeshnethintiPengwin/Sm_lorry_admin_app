@@ -6,6 +6,7 @@ import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
+import type { MapSignals } from '@utils/gpsSignals';
 import { PATH_BLUE, STOP_COLOURS } from '@utils/mapGraphics';
 import {
   kmText,
@@ -22,6 +23,7 @@ import {
 } from '@utils/routeHistory';
 
 import { historyFacts, historyLegend, type LegendEntry } from '../tracking/legend';
+import { GpsPointsToggle } from './GpsPointsToggle';
 import { BLUE_TINT, RUNNING, STOPPED, TONE_STYLE } from './tones';
 
 /**
@@ -51,13 +53,26 @@ type Props = {
   onRowLayout?: (number: number, y: number) => void;
   /** The driver's reason for a stop, when they logged a halt there. */
   noteFor?: (stop: RouteHistoryStop) => string | null;
-  /** The trip's planned road is drawn faded under the line — the legend says so. */
+  /**
+   * The planned road still to complete is drawn ahead of the lorry (a trip
+   * still running) — the legend keys it "To complete".
+   */
   hasRoad?: boolean;
   /**
    * The key to the map's lines and pins under the totals. Off where the map
    * carries its own legend (the live map's legend button).
    */
   showLegend?: boolean;
+  /**
+   * The history's GPS points and the optional "Show GPS points" switch over
+   * them (off by default), under the totals. The legend never keys them — the
+   * map's line legend is only "Completed" and "To complete". Without
+   * `onShowPoints` there is no switch here (the live map's sheet header
+   * carries it).
+   */
+  signals?: MapSignals | null;
+  showPoints?: boolean;
+  onShowPoints?: (next: boolean) => void;
 };
 
 export const RouteHistoryPanel: React.FC<Props> = memo(
@@ -71,6 +86,9 @@ export const RouteHistoryPanel: React.FC<Props> = memo(
     noteFor,
     hasRoad = false,
     showLegend = true,
+    signals = null,
+    showPoints = false,
+    onShowPoints,
   }) => {
     const [view, setView] = useState<HistoryView>('timeline');
     const [longestFirst, setLongestFirst] = useState(false);
@@ -79,8 +97,8 @@ export const RouteHistoryPanel: React.FC<Props> = memo(
     const showStops = view === 'stops' && hasStops;
     // The web panel's map legend: each key only when the map has it.
     const legend = useMemo(
-      () => historyLegend(historyFacts(history, hasRoad, stops.length)),
-      [history, hasRoad, stops.length],
+      () => historyLegend(historyFacts(hasRoad, stops.length)),
+      [hasRoad, stops.length],
     );
 
     const listLayout = useCallback(
@@ -130,6 +148,15 @@ export const RouteHistoryPanel: React.FC<Props> = memo(
             borderColor={palette.gray200}
             onPress={onPlay}
             style={styles.play}
+          />
+        ) : null}
+
+        {onShowPoints ? (
+          <GpsPointsToggle
+            signals={signals}
+            shown={showPoints}
+            onChange={onShowPoints}
+            style={styles.points}
           />
         ) : null}
 
@@ -368,19 +395,10 @@ StopsList.displayName = 'StopsList';
 const LegendItem: React.FC<{ entry: LegendEntry }> = ({ entry }) => (
   <View style={styles.legendItem}>
     <View style={styles.swatch}>
-      {entry.shape === 'dashes' || entry.shape === 'dots' ? (
-        [0, 1, 2].map(i => (
-          <View
-            key={i}
-            style={[
-              entry.shape === 'dashes' ? styles.swatchDash : styles.swatchDot,
-              { backgroundColor: entry.color },
-              i > 0 ? styles.swatchSpaced : null,
-            ]}
-          />
-        ))
-      ) : entry.shape === 'pin' ? (
+      {entry.shape === 'pin' ? (
         <View style={[styles.swatchPin, { backgroundColor: entry.color }]} />
+      ) : entry.shape === 'badge' ? (
+        <View style={[styles.swatchBadge, { backgroundColor: entry.color }]} />
       ) : (
         <View style={[styles.swatchLine, { backgroundColor: entry.color }]} />
       )}
@@ -415,13 +433,12 @@ const styles = StyleSheet.create({
   cardLabel: { ...font(8.5, '700', { color: palette.slate500 }), marginTop: s(2) },
 
   play: { marginTop: s(8) },
+  points: { marginTop: s(8) },
 
   legend: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: s(8) },
   legendItem: { flexDirection: 'row', alignItems: 'center', marginRight: s(10), marginTop: s(2) },
   swatch: { flexDirection: 'row', alignItems: 'center', width: s(18), marginRight: s(4) },
-  swatchLine: { width: s(18), height: s(3), borderRadius: s(2) },
-  swatchDash: { width: s(4.5), height: s(2.5), borderRadius: s(1) },
-  swatchDot: { width: s(3), height: s(3), borderRadius: s(1.5) },
+  swatchLine: { width: s(18), height: s(4), borderRadius: s(2) },
   swatchPin: {
     width: s(9),
     height: s(9),
@@ -430,7 +447,14 @@ const styles = StyleSheet.create({
     borderWidth: s(1.5),
     borderColor: palette.white,
   },
-  swatchSpaced: { marginLeft: s(2) },
+  swatchBadge: {
+    width: s(8),
+    height: s(8),
+    marginLeft: s(5),
+    borderRadius: radius.full,
+    borderWidth: s(1.5),
+    borderColor: palette.white,
+  },
   legendText: font(8, '700', { color: palette.slate500 }),
 
   tabs: {

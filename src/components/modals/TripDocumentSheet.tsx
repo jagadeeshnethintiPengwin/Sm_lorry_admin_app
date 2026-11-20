@@ -34,6 +34,7 @@ import {
   documentChanges,
   documentNameError,
   suggestDocumentName,
+  SHIPMENT_DOC_DELETE_ENABLED,
   type DocKindSet,
   type DocumentChanges,
   type PaperTrail,
@@ -409,6 +410,12 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
     setPhase('uploading');
     setProgress(0);
     const saved = await uploadService.upload(picked, {
+      /*
+       * Named, so the trip's paperwork stays off the public file domain — an
+       * office upload with no kind is stored as public. A fixed kind, since
+       * the file can go up before its type is chosen (and the type can change).
+       */
+      kind: 'TRIP_DOCUMENT',
       onProgress: fraction => {
         if (alive.current) {
           setProgress(fraction);
@@ -634,13 +641,18 @@ const TripDocumentSheetComponent: React.FC<TripDocumentSheetProps> = ({
             goTo('kind');
           }}
         />
-        <ActionRow
-          icon="trash-2"
-          label="Delete"
-          hint={`Remove it from this ${owner}`}
-          danger
-          onPress={() => goTo('delete')}
-        />
+        {/* Delete is a web-panel-only action on the handset — the field app
+            manages papers but leaves removal to the desk. See
+            SHIPMENT_DOC_DELETE_ENABLED. */}
+        {SHIPMENT_DOC_DELETE_ENABLED ? (
+          <ActionRow
+            icon="trash-2"
+            label="Delete"
+            hint={`Remove it from this ${owner}`}
+            danger
+            onPress={() => goTo('delete')}
+          />
+        ) : null}
         <TrailNote trail={trail} note={files.saveNote} />
       </>
     );

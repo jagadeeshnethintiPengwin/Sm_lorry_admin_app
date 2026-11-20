@@ -1,10 +1,16 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect } from 'react';
 import { Modal, Pressable, StyleProp, StyleSheet, ViewStyle } from 'react-native';
+import {
+  SafeAreaProvider,
+  initialWindowMetrics,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import Animated, {
-  FadeIn,
-  FadeOut,
-  ZoomIn,
-  ZoomOut,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 
 import { palette } from '@theme/colors';
@@ -72,7 +78,38 @@ const MAX_WIDTH = s(360);
  */
 const MAX_HEIGHT = hp(85);
 
-const CenterModalComponent: React.FC<CenterModalProps> = ({
+/*
+ * A Modal is a window of its own, drawn under the status bar here, so it
+ * measures its own safe area. The card is centred and capped at 85% of the
+ * height, which on a tall phone clears the notch and the gesture bar by
+ * itself — on a short one, with a tall notch, the cap alone need not.
+ * Padding the scrim by the insets and letting the card shrink keeps it, and
+ * the action at its foot, inside the part of the screen that can be seen and
+ * tapped. None of these dialogs takes typing (the picker puts the keyboard
+ * away before it opens), so there is no keyboard to avoid; a dialog that one
+ * day carries a field would need a KeyboardAvoidingView spanning the scrim,
+ * as `BottomSheet` has.
+ */
+const CenterModalComponent: React.FC<CenterModalProps> = props => (
+  <Modal
+    visible={props.visible}
+    transparent
+    animationType="none"
+    onRequestClose={props.onClose}
+    statusBarTranslucent
+  >
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <CenterFrame {...props} />
+    </SafeAreaProvider>
+  </Modal>
+);
+
+/** The scrim's fade; the card's spring runs alongside it. */
+const FADE_MS = 180;
+/** The scale the card springs up from — `ZoomIn`'s pop, without the preset. */
+const POP_FROM = 0.86;
+
+const CenterFrame: React.FC<CenterModalProps> = ({
   visible,
   onClose,
   children,
@@ -80,18 +117,44 @@ const CenterModalComponent: React.FC<CenterModalProps> = ({
   inset,
   padding = 18,
   style,
-}) => (
-  <Modal
-    visible={visible}
-    transparent
-    animationType="none"
-    onRequestClose={onClose}
-    statusBarTranslucent
-  >
+}) => {
+  const insets = useSafeAreaInsets();
+
+  /*
+   * The entrance runs on shared values, not reanimated's `entering` presets.
+   *
+   * This used to be `FadeIn` on the scrim and a sprung `ZoomIn` on the card.
+   * Those are layout animations, and on this New Architecture build they do
+   * not reliably play: the dialog could mount at its first frame — clear
+   * scrim, card at scale 0 — and stay there, open and invisible, with the
+   * operator's next tap landing on a scrim they could not see. Core
+   * reanimated runs here, so the same fade and pop are driven from values
+   * animated in an effect — restarted whenever the dialog is shown, as iOS
+   * can keep a quickly reopened modal mounted. There is no exit: the Modal
+   * drops its whole tree the moment `visible` goes false.
+   */
+  const fade = useSharedValue(0);
+  const pop = useSharedValue(0);
+  useEffect(() => {
+    if (visible) {
+      fade.value = 0;
+      pop.value = 0;
+      fade.value = withTiming(1, { duration: FADE_MS, easing: Easing.out(Easing.quad) });
+      pop.value = withSpring(1, { damping: 18, stiffness: 220, mass: 0.6 });
+    }
+  }, [visible, fade, pop]);
+  const scrimStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
+  const cardStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: POP_FROM + (1 - POP_FROM) * pop.value }],
+  }));
+
+  return (
     <Animated.View
-      entering={FadeIn.duration(180)}
-      exiting={FadeOut.duration(140)}
-      style={styles.scrim}
+      style={[
+        styles.scrim,
+        { paddingTop: insets.top, paddingBottom: insets.bottom },
+        scrimStyle,
+      ]}
     >
       <Pressable
         style={StyleSheet.absoluteFill}
@@ -101,8 +164,6 @@ const CenterModalComponent: React.FC<CenterModalProps> = ({
       />
 
       <Animated.View
-        entering={ZoomIn.springify().damping(18).stiffness(220).mass(0.6)}
-        exiting={ZoomOut.duration(160)}
         style={[
           styles.card,
           {
@@ -112,13 +173,14 @@ const CenterModalComponent: React.FC<CenterModalProps> = ({
             padding: s(padding),
           },
           style,
+          cardStyle,
         ]}
       >
         {children}
       </Animated.View>
     </Animated.View>
-  </Modal>
-);
+  );
+};
 
 const styles = StyleSheet.create({
   scrim: {
@@ -141,6 +203,10 @@ const styles = StyleSheet.create({
      * margin is meant to mean.
      */
     alignSelf: 'stretch',
+    // Gives way, rather than overflowing, when the safe area is shorter than
+    // the 85% cap; the dialogs' own lists shrink inside it.
+    flexShrink: 1,
+    minHeight: 0,
     backgroundColor: palette.white,
     borderRadius: radius.sheet,
     // Lifted well off the scrim so the dialog reads as floating.

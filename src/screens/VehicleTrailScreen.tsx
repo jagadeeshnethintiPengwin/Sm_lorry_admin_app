@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -14,13 +14,14 @@ import {
   ListState,
   Screen,
 } from '@components/index';
-import { PathLines, TrailDot, TruckMarker } from '@components/map';
+import { PathLines, StopPin, TrailDot, TruckMarker } from '@components/map';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
 import { useApi } from '@hooks/useApi';
+import { tripService, type Halt } from '@services/fleet.service';
 import { recordService } from '@services/fleetRecords.service';
 import {
   cleanTrail,
@@ -32,14 +33,22 @@ import {
   type DayTrail,
 } from '@utils/trail';
 import { tripStatusMeta } from '@utils/fleetRecords';
-import { lastBearing, truckColour, type PathPoint } from '@utils/mapGraphics';
+import {
+  lastBearing,
+  stopLabel,
+  stopNumbers,
+  truckColour,
+  type PathPoint,
+} from '@utils/mapGraphics';
+
+import { readHalts } from './tracking/hooks';
 
 /**
  * Where a lorry went on one day — the web profile's Geo Location tab with its
  * date picker.
  *
- *   ‹ day › stepper and date field · the day's path (the blue line every SMT
- *   map draws, dotted across a GPS silence) from its start to the lorry at the
+ *   ‹ day › stepper and date field · the day's path (the clean "Completed"
+ *   blue line every SMT map draws, nothing on it) from its start to the lorry at the
  *   last fix · the day in numbers (fixes, tracked km, first and last fix, top
  *   speed) · the trips that ran that day
  *
@@ -51,6 +60,7 @@ import { lastBearing, truckColour, type PathPoint } from '@utils/mapGraphics';
 type Rt = RouteProp<RootStackParamList, 'VehicleTrail'>;
 
 const MAP_HEIGHT = 260;
+const NO_HALTS: Halt[] = [];
 
 export const VehicleTrailScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -58,10 +68,47 @@ export const VehicleTrailScreen: React.FC = () => {
   const today = useMemo(() => todayInput(), []);
   const [day, setDay] = useState(today);
 
-  const { data, loading, error, refetch } = useApi<DayTrail>(
+  const { data, loading, refreshing, error, refetch } = useApi<DayTrail>(
     () => recordService.vehicleTrail(params.vehicleId, day),
     [params.vehicleId, day],
   );
+  /*
+   * The trail comes straight off the wire, unchecked — a body without
+   * `trips` threw "Cannot read property 'length' of undefined" here and took
+   * the screen down with it.
+   */
+  const trips = useMemo(() => (Array.isArray(data?.trips) ? data.trips : []), [data]);
+
+  /*
+   * Where the lorry sat still too long on the trips that ran that day — every
+   * SMT map pins its halts. The trail carries none, so each of the day's
+   * trips' own tracking read is asked for them (the web profile's Geo tab
+   * reads the same); a trip whose read fails just pins nothing.
+   */
+  const tripKey = trips.map(trip => trip.id).filter(Boolean).join(',');
+  const haltRead = useApi<{ key: string; halts: Halt[] }>(
+    () =>
+      Promise.all(
+        (tripKey ? tripKey.split(',') : []).map(id =>
+          tripService
+            .tracking(id)
+            .then(tracking => readHalts(tracking?.halts))
+            .catch(() => NO_HALTS),
+        ),
+      ).then(lists => ({ key: tripKey, halts: lists.flat() })),
+    [tripKey],
+  );
+  // Only the halts of the trips on show — never the last day's under this one's.
+  const halts = useMemo(
+    () => (haltRead.data?.key === tripKey ? haltRead.data.halts : NO_HALTS),
+    [haltRead.data, tripKey],
+  );
+  const haltNumbers = useMemo(() => stopNumbers(halts, halt => halt.startedAt), [halts]);
+  const refetchHalts = haltRead.refetch;
+  const refresh = () => {
+    refetch();
+    refetchHalts();
+  };
 
   const points = useMemo(() => cleanTrail(data?.positions), [data]);
   const summary = useMemo(() => trailSummary(points), [points]);
@@ -109,7 +156,13 @@ export const VehicleTrailScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content padding={12} safeBottom>
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={palette.navy} />
+        }
+      >
         {/* The day — stepped a day at a time, or picked outright. */}
         <View style={styles.dayRow}>
           <Pressable
@@ -190,6 +243,18 @@ export const VehicleTrailScreen: React.FC = () => {
                     accessibilityLabel={`Last fix, ${clockOf(last.recordedAt)}`}
                   />
                 ) : null}
+                {/* Numbered oldest first, as every halt list numbers them. */}
+                {halts.map((halt, index) => (
+                  <StopPin
+                    key={`halt:${halt.startedAt}:${index}`}
+                    coordinate={{ latitude: halt.lat, longitude: halt.lng }}
+                    text={String(haltNumbers[index])}
+                    ongoing={halt.ongoing}
+                    mapReady={mapReady}
+                    zIndex={6}
+                    accessibilityLabel={`Halt ${haltNumbers[index]}, ${stopLabel(halt)}`}
+                  />
+                ))}
                 {points.length === 0 && parked ? (
                   <TruckMarker
                     coordinate={{ latitude: parked.lat, longitude: parked.lng }}
@@ -245,7 +310,7 @@ export const VehicleTrailScreen: React.FC = () => {
               <View style={[styles.statRow, styles.statRowDivider]}>
                 <Stat label="First fix" value={clockOf(summary.firstAt)} />
                 <Stat label="Last fix" value={clockOf(summary.lastAt)} divider />
-                <Stat label="Trips" value={String(data?.trips.length ?? 0)} divider />
+                <Stat label="Trips" value={String(trips.length)} divider />
               </View>
             </Card>
             <Text style={styles.footnote}>
@@ -253,11 +318,11 @@ export const VehicleTrailScreen: React.FC = () => {
               the road driven.
             </Text>
 
-            {data && data.trips.length > 0 ? (
+            {trips.length > 0 ? (
               <>
                 <Text style={styles.section}>TRIPS THAT DAY</Text>
                 <Card padding={0} clip>
-                  {data.trips.map((trip, index) => (
+                  {trips.map((trip, index) => (
                     <Pressable
                       key={trip.id}
                       onPress={() => navigation.navigate('TripDetails', { tripId: trip.id })}
@@ -271,7 +336,7 @@ export const VehicleTrailScreen: React.FC = () => {
                     >
                       <Icon name="route" size={14} color={palette.gold} />
                       <Text style={styles.tripRef}>#{trip.reference}</Text>
-                      <Text style={styles.tripStatus}>{tripStatusMeta(trip.status).label}</Text>
+                      <Text style={styles.tripStatus}>{tripStatusMeta(trip.status, trip).label}</Text>
                       <Icon name="chevron-right" size={13} color={palette.slate300} />
                     </Pressable>
                   ))}

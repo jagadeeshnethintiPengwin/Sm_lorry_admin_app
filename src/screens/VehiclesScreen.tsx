@@ -1,23 +1,28 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+import { Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
 import {
   AppHeader,
   BlinkDot,
+  Button,
   Card,
   Content,
   DateFilter,
   ALL_TIME,
   dateRangeParams,
   type DateRange,
+  HighlightText,
   Icon,
+  ListSearchBar,
   ListState,
   PaperList,
   Screen,
   Select,
+  TrackChip,
 } from '@components/index';
 import { FilterChips } from '@components/fleet/FilterChips';
 import { LoadMoreFooter } from '@components/fleet/LoadMoreFooter';
@@ -30,19 +35,21 @@ import type { RootStackParamList } from '@navigation/types';
 import { vehicleService } from '@services/fleet.service';
 import type { AdminVehicle } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
-import { useDebounced } from '@hooks/useDebounced';
 import { useListExport } from '@hooks/useListExport';
+import { useListSearch } from '@hooks/useListSearch';
 import { usePagedList } from '@hooks/usePagedList';
 import { vehiclePapers, type KeyPaper } from '@utils/fleetPapers';
 import {
   VEHICLE_DOC_FILTERS,
   VEHICLE_TABS,
   listParams,
+  liveTripLine,
   vehicleSearchTerm,
   type VehicleStatus,
 } from '@utils/fleetLists';
 import { fetchAllPages, nearBottom, showingLine } from '@utils/paging';
 import { vehicleExportTable } from '@utils/fleetExport';
+import { SEARCH_HINT, noMatchTitle, vehicleTrackId } from '@utils/searchMatch';
 
 /**
  * Screen 6 — Vehicles List.
@@ -73,6 +80,13 @@ type VehicleRow = {
   driver?: { initials: string; name: string };
   /** RC, INS, FIT and PUC with their dates, coloured by validity today. */
   papers: KeyPaper[];
+  /**
+   * The trip it is on, if any — "On trip #SMT181", or "Awaiting approval ·
+   * #SMT181" once delivered and held for the office (`liveTripLine`).
+   */
+  liveTrip: { lead: string; reference: string; awaiting: boolean } | null;
+  /** The trip a Track opens, while it is live. */
+  trackId: string | null;
 };
 
 const PAGE = 30;
@@ -128,14 +142,15 @@ function toRow(vehicle: AdminVehicle, now: Date): VehicleRow {
      * expiry today, not the `health` stamped when the paper was saved.
      */
     papers: vehiclePapers(vehicle, now),
+    liveTrip: liveTripLine(vehicle.liveTrip),
+    trackId: vehicleTrackId(vehicle),
   };
 }
 
 export const VehiclesScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
-  const [query, setQuery] = useState('');
-  const search = useDebounced(query.trim());
+  const { query, setQuery, term, settling } = useListSearch();
   const [tab, setTab] = useState<'all' | VehicleStatus>('all');
   const [type, setType] = useState('all');
   const [papers, setPapers] = useState('all');
@@ -146,7 +161,7 @@ export const VehiclesScreen: React.FC = () => {
    * filter reads. The roster filters `type` by exact match, and these are the
    * names the Add Vehicle form stores.
    */
-  const types = useApi(() => vehicleService.types(), []);
+  const types = useApi(() => vehicleService.types(), [], { cacheKey: 'vehicle-types' });
   const typeOptions = useMemo(
     () => [
       { label: 'All types', value: 'all' },
@@ -160,10 +175,10 @@ export const VehiclesScreen: React.FC = () => {
       status: tab,
       type,
       documents: papers,
-      search: vehicleSearchTerm(search),
+      search: vehicleSearchTerm(term),
       ...dateRangeParams(range),
     }),
-    [tab, type, papers, search, range],
+    [tab, type, papers, term, range],
   );
 
   const list = usePagedList<AdminVehicle>(
@@ -203,8 +218,23 @@ export const VehiclesScreen: React.FC = () => {
     [navigation],
   );
   const addVehicle = useCallback(() => navigation.navigate('AddVehicle'), [navigation]);
+  const trackVehicle = useCallback(
+    (tripId: string) => navigation.navigate('LiveTripTrack', { tripId }),
+    [navigation],
+  );
 
-  const narrowed = Boolean(search) || type !== 'all' || papers !== 'all' || range.preset !== 'all';
+  const narrowed = type !== 'all' || papers !== 'all' || range.preset !== 'all';
+  /* A chip or a filter may be all that hides the match — look wider. */
+  const searchAll = useCallback(() => {
+    setTab('all');
+    setType('all');
+    setPapers('all');
+    setRange(ALL_TIME);
+  }, []);
+  /* Never "No vehicle matches" for a term the server has not been asked yet. */
+  const searching = settling && rows.length === 0;
+  const noMatch =
+    Boolean(term) && !list.loading && !searching && !list.error && rows.length === 0;
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -222,31 +252,15 @@ export const VehiclesScreen: React.FC = () => {
         onRightPress={exporter.start}
       />
 
-      {/* Search — plate, make or model, matched by the server. */}
-      <View style={styles.searchWrap}>
-        <View style={styles.search}>
-          <Icon name="search" size={16} color={palette.slate400} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search reg number, make, model..."
-            placeholderTextColor={palette.slate400}
-            style={styles.searchInput}
-            accessibilityLabel="Search vehicles"
-            autoCorrect={false}
-          />
-          {query ? (
-            <Pressable
-              onPress={() => setQuery('')}
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              hitSlop={s(6)}
-            >
-              <Icon name="x" size={14} color={palette.slate400} />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      {/* Search — plate (its last 4 digits will do), make, model or driver,
+          matched by the server. */}
+      <ListSearchBar
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search vehicle no. (last 4 digits), make, model, driver…"
+        busy={settling || (list.loading && !!term)}
+        accessibilityLabel="Search vehicles"
+      />
 
       <FilterChips chips={chips} value={tab} onChange={setTab} label="Vehicle status" />
 
@@ -282,73 +296,128 @@ export const VehiclesScreen: React.FC = () => {
         refreshControl={<RefreshControl refreshing={list.refreshing} onRefresh={list.refetch} />}
       >
         <ListState
-          loading={list.loading}
+          loading={list.loading || searching}
+          loadingLabel={query.trim() ? 'Searching…' : undefined}
           error={list.error}
           empty={rows.length === 0}
           what="vehicles"
+          emptyTitle={term ? noMatchTitle('vehicle', term) : undefined}
           emptyHint={
-            narrowed
-              ? 'No vehicles match these filters.'
-              : 'Add a truck with the + button to get started.'
+            term
+              ? SEARCH_HINT
+              : narrowed
+                ? 'No vehicles match these filters.'
+                : 'Add a truck with the + button to get started.'
           }
           onRetry={list.refetch}
         />
+        {noMatch && (narrowed || tab !== 'all') ? (
+          <Button
+            label="Search all vehicles"
+            variant="outline"
+            icon="search"
+            iconSize={12}
+            padding={8}
+            paddingHorizontal={14}
+            fontSize={10}
+            borderColor={palette.border}
+            onPress={searchAll}
+            style={styles.searchAll}
+          />
+        ) : null}
 
-        {rows.map(vehicle => (
-          <Card
-            key={vehicle.id}
-            padding={11}
-            onPress={() => openVehicle(vehicle.id)}
-            accessibilityLabel={`${vehicle.registration}, ${vehicle.statusLabel}`}
-            accentColor={vehicle.rail}
-            accentWidth={3}
-          >
-            <View style={styles.row}>
-              <View style={[styles.tile, { backgroundColor: vehicle.tileBg }]}>
-                <Icon name="truck" size={20} color={vehicle.tileColor} />
-              </View>
-
-              <View style={styles.body}>
-                <View style={styles.head}>
-                  <Text style={styles.reg} numberOfLines={1}>
-                    {vehicle.registration}
-                  </Text>
-                  <View
-                    style={[styles.pill, { backgroundColor: STATUS_LOOK[vehicle.status].bg }]}
-                  >
-                    {vehicle.status === 'IN_TRIP' ? (
-                      <BlinkDot color={palette.gold} size={4} style={styles.pillDot} />
-                    ) : null}
-                    <Text style={[styles.pillText, { color: STATUS_LOOK[vehicle.status].fg }]}>
-                      {vehicle.statusLabel}
-                    </Text>
-                  </View>
+        {rows.map(vehicle => {
+          const trackId = vehicle.trackId;
+          return (
+            <Card
+              key={vehicle.id}
+              padding={11}
+              onPress={() => openVehicle(vehicle.id)}
+              accessibilityLabel={`${vehicle.registration}, ${vehicle.statusLabel}`}
+              accentColor={vehicle.rail}
+              accentWidth={3}
+            >
+              <View style={styles.row}>
+                <View style={[styles.tile, { backgroundColor: vehicle.tileBg }]}>
+                  <Icon name="truck" size={20} color={vehicle.tileColor} />
                 </View>
 
-                <Text style={styles.model} numberOfLines={1}>
-                  {vehicle.model}
-                </Text>
-
-                {vehicle.driver ? (
-                  <View style={styles.driverRow}>
-                    <View style={styles.driverAvatar}>
-                      <Text style={styles.driverInitials}>{vehicle.driver.initials}</Text>
+                <View style={styles.body}>
+                  <View style={styles.head}>
+                    <HighlightText
+                      text={vehicle.registration}
+                      query={term}
+                      style={styles.reg}
+                      numberOfLines={1}
+                    />
+                    <View
+                      style={[styles.pill, { backgroundColor: STATUS_LOOK[vehicle.status].bg }]}
+                    >
+                      {vehicle.status === 'IN_TRIP' ? (
+                        <BlinkDot color={palette.gold} size={4} style={styles.pillDot} />
+                      ) : null}
+                      <Text style={[styles.pillText, { color: STATUS_LOOK[vehicle.status].fg }]}>
+                        {vehicle.statusLabel}
+                      </Text>
                     </View>
-                    <Text style={styles.driverName} numberOfLines={1}>
-                      {vehicle.driver.name}
-                    </Text>
                   </View>
-                ) : (
-                  <Text style={styles.noteRed}>No driver assigned</Text>
-                )}
 
-                {/* One row per paper; the chip only where one needs
-                    attention, so a truck in order reads as four green tags. */}
-                <PaperList papers={vehicle.papers} chip="issues" style={styles.docs} />
+                  <HighlightText
+                    text={vehicle.model}
+                    query={term}
+                    style={styles.model}
+                    numberOfLines={1}
+                  />
+
+                  {/* The trip it is on — or, delivered, waiting on the office —
+                      and one tap to it on the map while live. */}
+                  {vehicle.liveTrip ? (
+                    <View style={styles.liveRow}>
+                      <Text
+                        style={[styles.liveText, vehicle.liveTrip.awaiting && styles.liveAwaiting]}
+                        numberOfLines={1}
+                      >
+                        {vehicle.liveTrip.lead}
+                        {vehicle.liveTrip.reference ? (
+                          <HighlightText text={vehicle.liveTrip.reference} query={term} />
+                        ) : null}
+                      </Text>
+                      {trackId ? (
+                        <TrackChip
+                          onPress={() => trackVehicle(trackId)}
+                          accessibilityLabel={`Track ${
+                            vehicle.registration || vehicle.liveTrip.reference
+                          } live`}
+                          style={styles.trackChip}
+                        />
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {vehicle.driver ? (
+                    <View style={styles.driverRow}>
+                      <View style={styles.driverAvatar}>
+                        <Text style={styles.driverInitials}>{vehicle.driver.initials}</Text>
+                      </View>
+                      <HighlightText
+                        text={vehicle.driver.name}
+                        query={term}
+                        style={styles.driverName}
+                        numberOfLines={1}
+                      />
+                    </View>
+                  ) : (
+                    <Text style={styles.noteRed}>No driver assigned</Text>
+                  )}
+
+                  {/* One row per paper; the chip only where one needs
+                      attention, so a truck in order reads as four green tags. */}
+                  <PaperList papers={vehicle.papers} chip="issues" style={styles.docs} />
+                </View>
               </View>
-            </View>
-          </Card>
-        ))}
+            </Card>
+          );
+        })}
 
         {!list.loading ? (
           <LoadMoreFooter
@@ -395,30 +464,7 @@ const styles = StyleSheet.create({
     ...shadows.vehicleSelected,
   },
   pressed: { opacity: 0.8 },
-
-  searchWrap: {
-    paddingVertical: s(10),
-    paddingHorizontal: s(12),
-    backgroundColor: palette.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: palette.border,
-  },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: s(9),
-    paddingHorizontal: s(11),
-    backgroundColor: palette.screenBg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: palette.border,
-    borderRadius: radius.lg,
-  },
-  searchInput: {
-    flex: 1,
-    padding: 0,
-    marginHorizontal: s(8),
-    ...font(11, '600', { color: palette.navy }),
-  },
+  searchAll: { alignSelf: 'center', width: 'auto', marginBottom: s(12) },
 
   filters: { flexDirection: 'row', paddingHorizontal: s(12), paddingTop: s(8) },
   filter: { flex: 1 },
@@ -466,6 +512,20 @@ const styles = StyleSheet.create({
     ...font(9, '600', { color: palette.slate500 }),
     marginTop: s(2),
   },
+  liveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: s(4),
+  },
+  liveText: {
+    ...font(9, '800', { color: palette.navy }),
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  // Delivered, held until the office approves — the gold of a thing to act on.
+  liveAwaiting: { color: palette.goldText },
+  trackChip: { marginLeft: s(8), flexShrink: 0 },
   driverRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -30,7 +30,7 @@ import { s } from '@theme/metrics';
 export type ToastProps = {
   /** What to say; nothing is drawn while null. */
   message: string | null;
-  /** Called when it times out or is dismissed — clear `message` here. Keep it stable. */
+  /** Called when it times out or is dismissed — clear `message` here. */
   onHide: () => void;
   tone?: 'success' | 'error';
   /** Pads for the home indicator — for a screen with no footer beneath it. */
@@ -48,6 +48,18 @@ const ToastComponent: React.FC<ToastProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const fade = useRef(new Animated.Value(0)).current;
+  /*
+   * `onHide` read through a ref, not as an effect dependency.
+   *
+   * Several screens pass `() => setToast(null)` inline, a new function on
+   * every render. As a dependency it restarted the effect on each re-render of
+   * the screen — a poll landing, a keystroke — so the toast faded in again,
+   * was re-announced to the screen reader, and its timer started over; on a
+   * screen that re-renders more often than `duration` it never went away.
+   * Only a new message (or a new duration) starts a new toast now.
+   */
+  const onHideRef = useRef(onHide);
+  onHideRef.current = onHide;
 
   useEffect(() => {
     if (!message) {
@@ -60,9 +72,9 @@ const ToastComponent: React.FC<ToastProps> = ({
       useNativeDriver: true,
     }).start();
     AccessibilityInfo.announceForAccessibility(message);
-    const timer = setTimeout(onHide, duration);
+    const timer = setTimeout(() => onHideRef.current(), duration);
     return () => clearTimeout(timer);
-  }, [duration, fade, message, onHide]);
+  }, [duration, fade, message]);
 
   if (!message) {
     return null;

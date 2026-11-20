@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Pressable,
   StyleSheet,
   Text,
@@ -16,6 +17,7 @@ import {
   Callout,
   Card,
   Content,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   ListState,
   Screen,
@@ -28,6 +30,7 @@ import {
   type IntegrationStatus,
   type TestableIntegration,
 } from '@services/settings.service';
+import { smsWarning } from '@utils/integrationNotes';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
@@ -138,6 +141,16 @@ export const IntegrationsScreen: React.FC = () => {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const status = useApi<IntegrationStatus>(() => settingsService.status(), []);
+  /*
+   * The stored SMS mode — `log` is not a secret, so `GET /settings` sends it
+   * as it is. Only read for the SMS card's warning; no key is held here.
+   */
+  const stored = useApi(() => settingsService.all(), [], { cacheKey: 'settings' });
+  const smsProvider = stored.data?.integrations?.smsProvider;
+  const refresh = useCallback(() => {
+    status.refetch();
+    stored.refetch();
+  }, [status, stored]);
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -147,38 +160,53 @@ export const IntegrationsScreen: React.FC = () => {
         showBack
         onBackPress={navigation.goBack}
         rightIcon="refresh-cw"
-        onRightPress={status.refetch}
+        onRightPress={refresh}
         rightAccessibilityLabel="Check the status again"
       />
 
-      <Content safeBottom>
-        <Callout
-          icon="shield-check"
-          text="Keys are entered in the web panel's Settings → Integrations. The phone shows whether each one works and runs the tests — it never holds a key."
-          marginBottom={12}
-        />
+      {/*
+        The e-mail test's address and the code it sends are typed into the
+        fourth card down, and the keyboard covered both. The scroll view
+        shrinks above it instead, on both platforms (`FORM_KEYBOARD_BEHAVIOR`).
+      */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+      >
+        <Content safeBottom>
+          <Callout
+            icon="shield-check"
+            text="Keys are entered in the web panel's Settings → Integrations. The phone shows whether each one works and runs the tests — it never holds a key."
+            marginBottom={12}
+          />
 
-        <ListState
-          loading={status.loading && !status.data}
-          error={status.data ? null : status.error}
-          empty={false}
-          what="integration status"
-          onRetry={status.refetch}
-        />
+          <ListState
+            loading={status.loading && !status.data}
+            error={status.data ? null : status.error}
+            empty={false}
+            what="integration status"
+            onRetry={status.refetch}
+          />
 
-        {status.data
-          ? ROWS.map(row => (
-              <IntegrationCard
-                key={row.key}
-                row={row}
-                configured={Boolean(status.data?.[row.key])}
-                emailVerified={Boolean(status.data?.emailVerified)}
-                onChanged={status.refetch}
-                onOpenSmsLog={() => navigation.navigate('SmsLog')}
-              />
-            ))
-          : null}
-      </Content>
+          {status.data
+            ? ROWS.map(row => (
+                <IntegrationCard
+                  key={row.key}
+                  row={row}
+                  configured={Boolean(status.data?.[row.key])}
+                  emailVerified={Boolean(status.data?.emailVerified)}
+                  warning={
+                    row.key === 'sms'
+                      ? smsWarning(smsProvider, Boolean(status.data?.sms))
+                      : null
+                  }
+                  onChanged={refresh}
+                  onOpenSmsLog={() => navigation.navigate('SmsLog')}
+                />
+              ))
+            : null}
+        </Content>
+      </KeyboardAvoidingView>
     </Screen>
   );
 };
@@ -187,9 +215,11 @@ const IntegrationCard: React.FC<{
   row: Row;
   configured: boolean;
   emailVerified: boolean;
+  /** Said under the card's head — the SMS card's log-mode warning. */
+  warning?: { tone: 'danger' | 'warn'; text: string } | null;
   onChanged: () => void;
   onOpenSmsLog: () => void;
-}> = ({ row, configured, emailVerified, onChanged, onOpenSmsLog }) => {
+}> = ({ row, configured, emailVerified, warning, onChanged, onOpenSmsLog }) => {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<IntegrationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -258,15 +288,18 @@ const IntegrationCard: React.FC<{
     }
   }, [code, onChanged]);
 
-  const statusLabel =
-    row.key === 'email' && configured
+  // Log mode is "configured" to the server, but it is no provider at all.
+  const logMode = warning?.tone === 'danger';
+  const statusLabel = logMode
+    ? 'Log mode'
+    : row.key === 'email' && configured
       ? emailVerified
         ? 'Confirmed'
         : 'Not confirmed'
       : configured
-      ? 'Configured'
-      : 'Not set up';
-  const good = configured && (row.key !== 'email' || emailVerified);
+        ? 'Configured'
+        : 'Not set up';
+  const good = configured && !logMode && (row.key !== 'email' || emailVerified);
 
   return (
     <Card padding={12}>
@@ -302,6 +335,27 @@ const IntegrationCard: React.FC<{
           </Text>
         </View>
       </View>
+
+      {warning ? (
+        <View
+          style={[styles.warning, warning.tone === 'danger' ? styles.warningDanger : null]}
+          accessibilityRole="alert"
+        >
+          <Icon
+            name="alert-triangle"
+            size={12}
+            color={warning.tone === 'danger' ? palette.redDark : palette.goldText}
+          />
+          <Text
+            style={[
+              styles.warningText,
+              warning.tone === 'danger' ? styles.warningTextDanger : null,
+            ]}
+          >
+            {warning.text}
+          </Text>
+        </View>
+      ) : null}
 
       {test ? (
         <View style={styles.testBlock}>
@@ -387,7 +441,7 @@ const IntegrationCard: React.FC<{
                 accessibilityLabel="Code from the test e-mail"
               />
               <Button
-                label={confirming ? 'Confirming…' : 'Confirm'}
+                label={confirming ? 'Confirming…' : 'Confirm code'}
                 variant="primary"
                 padding={9}
                 paddingHorizontal={12}
@@ -425,6 +479,7 @@ const IntegrationCard: React.FC<{
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   head: { flexDirection: 'row', alignItems: 'center' },
   iconWell: {
     width: s(32),
@@ -454,6 +509,21 @@ const styles = StyleSheet.create({
   pillTextWarn: { color: palette.goldText },
   pillTextOff: { color: palette.slate500 },
 
+  warning: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginTop: s(10),
+    padding: s(9),
+    borderRadius: radius.md,
+    backgroundColor: palette.goldTint,
+  },
+  warningDanger: { backgroundColor: palette.redTint },
+  warningText: {
+    ...font(9, '700', { color: palette.goldText, lineHeight: 1.4 }),
+    flex: 1,
+    marginLeft: s(6),
+  },
+  warningTextDanger: { color: palette.redDark },
   testBlock: {
     marginTop: s(10),
     paddingTop: s(10),

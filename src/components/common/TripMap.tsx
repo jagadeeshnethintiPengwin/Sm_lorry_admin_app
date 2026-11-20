@@ -4,7 +4,6 @@ import type { StyleProp, ViewStyle } from 'react-native';
 import MapView, {
   type MapType,
   Marker,
-  Polyline,
   PROVIDER_GOOGLE,
   PROVIDER_DEFAULT,
   Region,
@@ -13,6 +12,7 @@ import MapView, {
 import { Icon } from './Icon';
 import {
   EndPin,
+  LineSticker,
   MapTypeToggle,
   StopPin,
   TruckMarker,
@@ -44,8 +44,8 @@ import { RouteLegend, TwoToneRoute } from './TwoToneRoute';
  * with the SMT map spec's furniture (`components/map`) — the green pickup pin,
  * red drop flag, numbered halt pins and the top-down truck, coloured by what
  * the lorry is doing and turned to its heading. With `route` the planned road
- * is drawn in two colours (dark blue driven, yellow still to go) under a
- * covered / remaining / total legend.
+ * is drawn in two colours (blue completed, slate still to complete) under a
+ * completed / to complete / total legend.
  *
  * Android uses PROVIDER_GOOGLE (key injected via AndroidManifest). iOS falls
  * back to the default provider (Apple Maps) so no extra SDK/pod is required.
@@ -148,8 +148,13 @@ const TripMapComponent: React.FC<TripMapProps> = ({
     };
   }, [pickup, drop]);
 
+  // An empty or one-point road is no line at all — fall back to the straight
+  // pickup → drop, as DriverGeoMap does, rather than drawing nothing.
   const path = useMemo(
-    () => routeCoordinates ?? [pickup, drop],
+    () =>
+      routeCoordinates && routeCoordinates.length > 1
+        ? routeCoordinates
+        : [pickup, drop],
     [routeCoordinates, pickup, drop],
   );
 
@@ -186,25 +191,12 @@ const TripMapComponent: React.FC<TripMapProps> = ({
         // North-up: the truck is turned against the screen (see `TruckMarker`).
         rotateEnabled={false}
       >
-        {/* Route — the planned road in two colours when it is known; else
-            navy casing under a gold line, as in the mock's two paths. */}
+        {/* Route — the planned road in two colours (completed / to complete)
+            when it is known; else the pickup → drop road as still to complete. */}
         {twoTone ? (
-          <TwoToneRoute route={twoTone} mapReady={mapReady} />
+          <TwoToneRoute route={twoTone} />
         ) : (
-          <>
-            <Polyline
-              coordinates={path}
-              strokeColor="rgba(13,38,71,0.35)"
-              strokeWidth={s(6)}
-              lineCap="round"
-            />
-            <Polyline
-              coordinates={path}
-              strokeColor={palette.gold}
-              strokeWidth={s(3)}
-              lineCap="round"
-            />
-          </>
+          <LineSticker coordinates={path} tone="toComplete" />
         )}
 
         {/* Pickup — green pin; drop — red flag. */}
@@ -216,6 +208,11 @@ const TripMapComponent: React.FC<TripMapProps> = ({
             A tap names the place. Drawn under the truck and driver so those
             stay on top. */}
         {halts?.map((halt, index) => {
+          // A halt with no usable fix is skipped (a marker without a
+          // coordinate crashes the native map); the rest keep their numbers.
+          if (!Number.isFinite(halt.lat) || !Number.isFinite(halt.lng)) {
+            return null;
+          }
           const key = `${halt.lat},${halt.lng},${halt.startedAt}`;
           return (
             <StopPin

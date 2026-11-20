@@ -19,6 +19,7 @@ export * from './common/StatTile';
 export * from './common/TabBar';
 export * from './common/Loader';
 export * from './common/ListState';
+export * from './common/ListSearch';
 export * from './common/DateFilter';
 export * from './common/DocumentDates';
 export * from './common/FleetPapers';

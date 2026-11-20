@@ -39,7 +39,11 @@ import { RejectReasonSheet } from '../src/components/fleet/RejectReasonSheet';
 const BLOCKER =
   'This insurance expired on 01 Sep 2026 — ask for the renewed one instead of approving it.';
 
-function render(onReject: (note: string | undefined) => Promise<void>, blocker: string | null) {
+function render(
+  onReject: (note: string | undefined) => Promise<void>,
+  blocker: string | null,
+  revoking = false,
+) {
   const onClose = jest.fn();
   let tree!: TestRenderer.ReactTestRenderer;
   act(() => {
@@ -47,6 +51,7 @@ function render(onReject: (note: string | undefined) => Promise<void>, blocker: 
       <RejectReasonSheet
         paperName="Insurance"
         blocker={blocker}
+        revoking={revoking}
         onClose={onClose}
         onReject={onReject}
       />,
@@ -114,5 +119,27 @@ describe('RejectReasonSheet', () => {
     expect(sheet.texts()).toContain('That document was already reviewed.');
     // The sheet is still usable afterwards.
     expect(sheet.tree.root.findAllByType(View).length).toBeGreaterThan(0);
+  });
+
+  it('overturns an approval as "Reject instead", saying what it does first', async () => {
+    const onReject = jest.fn(async () => undefined);
+    const sheet = render(onReject, null, true);
+
+    expect(sheet.texts()).toContain('Reject Insurance instead');
+    expect(
+      sheet.texts().some(t => t.startsWith('This paper is approved. Rejecting it sends it back')),
+    ).toBe(true);
+    // An approved paper in date needs no reason — the web viewer asks none.
+    act(() => sheet.input().props.onChangeText('Policy is for another lorry'));
+    await act(async () => sheet.button('Reject instead').props.onPress());
+    expect(onReject).toHaveBeenCalledWith('Policy is for another lorry');
+    expect(sheet.onClose).toHaveBeenCalled();
+  });
+
+  it('an ordinary rejection says nothing about an approval', () => {
+    const sheet = render(jest.fn(async () => undefined), null);
+    expect(sheet.texts()).toContain('Reject Insurance');
+    expect(sheet.texts().some(t => t.includes('This paper is approved'))).toBe(false);
+    expect(sheet.button('Reject instead')).toBeUndefined();
   });
 });

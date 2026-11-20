@@ -12,6 +12,7 @@ import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import {
   REVIEW_NOTE_MAX,
+  REVOKE_NOTE,
   rejectNoteRequired,
   suggestedRejectNote,
   validateRejectNote,
@@ -31,6 +32,14 @@ export type RejectReasonSheetProps = {
   paperName: string;
   /** The server's reason it cannot be approved (it has expired), or null. */
   blocker: string | null;
+  /**
+   * The paper is approved already, and this overturns it — the web viewer's
+   * "Reject instead". The sheet says what that does (the paper goes back to
+   * the owner, and the lorry or driver stops being assignable until a new one
+   * is approved) and the button says "Reject instead", so a mistaken approval
+   * is pulled back knowingly rather than by a cross that looks like any other.
+   */
+  revoking?: boolean;
   onClose: () => void;
   /** Sends the rejection; throws on refusal. */
   onReject: (note: string | undefined) => Promise<void>;
@@ -39,6 +48,7 @@ export type RejectReasonSheetProps = {
 const RejectReasonSheetComponent: React.FC<RejectReasonSheetProps> = ({
   paperName,
   blocker,
+  revoking = false,
   onClose,
   onReject,
 }) => {
@@ -79,6 +89,12 @@ const RejectReasonSheetComponent: React.FC<RejectReasonSheetProps> = ({
     }
   }, [note, onClose, onReject, required, saving]);
 
+  /*
+   * `scrollable`, as the other sheets with a form are: with the expiry notice
+   * above it and a reason that grows as it is typed, the sheet can outgrow the
+   * space above the keyboard — the body scrolls rather than the top being cut
+   * off.
+   */
   return (
     <BottomSheet
       visible
@@ -86,6 +102,7 @@ const RejectReasonSheetComponent: React.FC<RejectReasonSheetProps> = ({
       dismissOnBackdropPress={!saving}
       paddingTop={12}
       paddingBottom={12}
+      scrollable
     >
       <View style={styles.head}>
         <IconWell
@@ -98,13 +115,20 @@ const RejectReasonSheetComponent: React.FC<RejectReasonSheetProps> = ({
         />
         <View style={styles.headBody}>
           <Text style={styles.title} numberOfLines={1}>
-            Reject {paperName}
+            {revoking ? `Reject ${paperName} instead` : `Reject ${paperName}`}
           </Text>
           <Text style={styles.sub}>
             The owner sees this reason and what to send instead.
           </Text>
         </View>
       </View>
+
+      {revoking ? (
+        <View style={styles.notice}>
+          <Icon name="alert-triangle" size={12} color={palette.goldText} />
+          <Text style={styles.noticeText}>{REVOKE_NOTE}</Text>
+        </View>
+      ) : null}
 
       {blocker ? (
         <View style={styles.notice}>
@@ -151,7 +175,7 @@ const RejectReasonSheetComponent: React.FC<RejectReasonSheetProps> = ({
           style={styles.cancel}
         />
         <Button
-          label={saving ? 'Rejecting…' : 'Reject'}
+          label={saving ? 'Rejecting…' : revoking ? 'Reject instead' : 'Reject'}
           variant="red"
           icon="x"
           iconSize={14}

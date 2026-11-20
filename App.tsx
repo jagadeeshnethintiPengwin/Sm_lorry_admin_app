@@ -11,6 +11,7 @@ import { StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { ErrorBoundary } from '@components/common/ErrorBoundary';
 import { NotificationBanner } from '@components/common/NotificationBanner';
 import { SeparationAlarm } from '@components/common/SeparationAlarm';
 import { alertsService } from '@services/alerts.service';
@@ -34,6 +35,7 @@ const queryClient = new QueryClient({
 
 const App = () => (
   <GestureHandlerRootView style={styles.root}>
+    <ErrorBoundary>
     <ReduxProvider store={store}>
       <QueryClientProvider client={queryClient}>
         <SafeAreaProvider>
@@ -62,6 +64,7 @@ const App = () => (
         </SafeAreaProvider>
       </QueryClientProvider>
     </ReduxProvider>
+    </ErrorBoundary>
   </GestureHandlerRootView>
 );
 

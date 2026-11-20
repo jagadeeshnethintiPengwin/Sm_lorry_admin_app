@@ -5,7 +5,6 @@ import { Card, Icon, ListState } from '@components/index';
 import type { FleetVehicle, MapLine, MapPath } from '@components/common/FleetMap';
 import type { LatLng } from '@components/common/TripMap';
 import { palette } from '@theme/colors';
-import { GAP_GREY } from '@utils/mapGraphics';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
@@ -41,7 +40,29 @@ import {
 import { Scrubber } from './Scrubber';
 import { trackingApi } from './trackingApi';
 import type { TrailPoint, TrailsResponse, VehicleTrail } from './types';
-import { ChipRow, RoundButton, SearchField, StatusPill, floating, type ChipSpec } from './ui';
+import {
+  ChipRow,
+  RoundButton,
+  SearchField,
+  SearchHighlight,
+  StatusPill,
+  floating,
+  type ChipSpec,
+} from './ui';
+import {
+  parseUnitId,
+  subtitleQuery,
+  unitFileTag,
+  unitIdOf,
+  unitKind,
+  unitOptionName,
+  unitOptionOf,
+  unitOptions,
+  unitSubtitle,
+  unitTitle,
+  unitTrailsParams,
+  type UnitOption,
+} from './units';
 import type { TrackingContext, TrackingViewModel } from './viewModel';
 
 /**
@@ -74,8 +95,20 @@ type SheetState =
   | { kind: 'lorry' }
   | null;
 
-/** Where the replay opens — one lorry's day, from its route history's "Play route". */
-export type ReplayStart = { plate?: string | null; day?: string | null };
+/**
+ * Where the replay opens — one unit's day, from its route history's "Play
+ * route": a lorry's WheelsEye box by `plate`, or any unit (a driver's phone,
+ * `phone:<driverId>`) by `unit`.
+ */
+export type ReplayStart = { plate?: string | null; unit?: string | null; day?: string | null };
+
+/** The unit a replay opens on: `unit` when it is a unit id, else the plate's box. */
+export function openingUnit(opening?: ReplayStart): string | null {
+  if (opening?.unit && parseUnitId(opening.unit)) {
+    return opening.unit;
+  }
+  return opening?.plate ? `tracker:${opening.plate}` : null;
+}
 
 export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): TrackingViewModel {
   const { active, mapRef } = ctx;
@@ -83,8 +116,11 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
   const [win, setWin] = useState<ReplayWindow>(() =>
     opening?.day ? dayWindow(opening.day, Date.now()) : DEFAULT_WINDOW,
   );
-  /** One lorry to replay alone; null for the whole fleet. */
-  const [plate, setPlate] = useState<string | null>(opening?.plate ?? null);
+  /**
+   * One unit to replay alone, by its unit id (`tracker:<PLATE>` /
+   * `phone:<driverId>`); null for the whole fleet.
+   */
+  const [plate, setPlate] = useState<string | null>(() => openingUnit(opening));
   /** The list's own search — a plate or a place. */
   const [listQuery, setListQuery] = useState('');
   const key = windowKey(win, plate);
@@ -101,7 +137,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
   const [following, setFollowing] = useState(false);
   const [exporting, setExporting] = useState<'csv' | 'excel' | null>(null);
   const [sheet, setSheet] = useState<SheetState>(null);
-  const [fleetPlates, setFleetPlates] = useState<string[]>([]);
+  const [fleetUnits, setFleetUnits] = useState<UnitOption[]>([]);
 
   /*
    * The window last asked for. A slow answer for a window the office has
@@ -112,10 +148,14 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
   /** The window whose trails are on show — a fixed range is read only once. */
   const loadedKey = useRef<string | null>(null);
 
-  const load = useCallback(async (window: ReplayWindow, registration: string | null) => {
-    const asked = windowKey(window, registration);
+  const load = useCallback(async (window: ReplayWindow, unit: string | null) => {
+    const asked = windowKey(window, unit);
     try {
-      const data = await trackingApi.trails(trailsParams(window, Date.now(), registration));
+      // The window, and whose trails: every unit (phones too), or the one picked.
+      const data = await trackingApi.trails({
+        ...trailsParams(window, Date.now()),
+        ...unitTrailsParams(unit),
+      });
       if (wanted.current !== asked) {
         return;
       }
@@ -170,7 +210,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
     return () => clearInterval(timer);
   }, [active, playing, atNow, win, plate, load]);
 
-  /* Every unit on the account, for the lorry picker — read once. */
+  /* Every unit on the account — boxes and drivers' phones — for the picker, read once. */
   const platesAsked = useRef(false);
   useEffect(() => {
     if (!active || platesAsked.current) {
@@ -178,8 +218,8 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
     }
     platesAsked.current = true;
     trackingApi
-      .trackers()
-      .then(res => setFleetPlates(res.devices.map(d => d.registration)))
+      .trackers({ phones: true })
+      .then(res => setFleetUnits((res?.devices ?? []).map(unitOptionOf)))
       .catch(() => {
         platesAsked.current = false;
       });
@@ -218,20 +258,36 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
     }
   }, [active, playing]);
 
-  const vehicles = useMemo(() => data?.vehicles ?? [], [data]);
+  /*
+   * Every trail is walked on each tick (`v.points.length`, `.map`), so a unit
+   * the server sent without its readings would throw on the first frame and
+   * take the whole screen down; it is read as a unit with none instead.
+   */
+  const vehicles = useMemo<VehicleTrail[]>(
+    () =>
+      (data?.vehicles ?? []).map(v => (Array.isArray(v.points) ? v : { ...v, points: [] })),
+    [data],
+  );
   const colours = useMemo(() => replayColours(vehicles), [vehicles]);
-  /* Each reading's instant, parsed once per read — not on every tick. */
+  /*
+   * Each reading's instant, parsed once per read — not on every tick. Keyed
+   * by unit: a lorry's box and its driver's phone are two trails.
+   */
   const times = useMemo(
-    () => new Map(vehicles.map(v => [v.registration, pointTimes(v.points)])),
+    () => new Map(vehicles.map(v => [unitIdOf(v), pointTimes(v.points)])),
     [vehicles],
   );
   const at = useMemo(
     () =>
-      vehicles.map(v => ({
-        v,
-        pos: positionAtTimes(v.points, times.get(v.registration) ?? [], now) as Position,
-        heading: headingAtTimes(v.points, times.get(v.registration) ?? [], now),
-      })),
+      vehicles.map(v => {
+        const id = unitIdOf(v);
+        return {
+          v,
+          id,
+          pos: positionAtTimes(v.points, times.get(id) ?? [], now) as Position,
+          heading: headingAtTimes(v.points, times.get(id) ?? [], now),
+        };
+      }),
     [vehicles, times, now],
   );
 
@@ -239,37 +295,36 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
     () =>
       at
         .filter(x => x.pos)
-        .map(({ v, pos, heading }) => ({
-          id: v.registration,
-          registration: v.registration,
+        .map(({ v, id, pos, heading }) => ({
+          id,
+          registration: unitTitle(v),
           position: { latitude: pos!.lat, longitude: pos!.lng },
           tone: motionTone(pos!.point.motion),
           // Turned down the leg it is on, as the web replay turns its trucks.
           heading,
-          source: 'tracker' as const,
-          plateColor: colours.get(v.registration),
+          // A phone's trail rides the handset badge, a box's the broadcast one.
+          source: unitKind(v) === 'phone' ? ('app' as const) : ('tracker' as const),
+          plateColor: colours.get(id),
         })),
     [at, colours],
   );
 
   /*
-   * Each lorry's trail on the sticker, in its own colour so the plates key
-   * them — grey dots across a silence, as every recorded path is drawn.
+   * Each lorry's trail as one clean line on the white casing, in its own
+   * colour so the plates key them — nothing on the line, silences included.
    */
   const paths = useMemo<MapPath[]>(
     () =>
       vehicles
         .filter(v => v.points.length > 1)
         .map(v => ({
-          id: `${v.registration}:${key}`,
+          id: `${unitIdOf(v)}:${key}`,
           points: v.points.map((p, i) => ({
             latitude: p.lat,
             longitude: p.lng,
-            t: times.get(v.registration)?.[i],
+            t: times.get(unitIdOf(v))?.[i],
           })),
-          color: colours.get(v.registration) ?? palette.navy,
-          // A silence is slate dots whatever the lorry's colour, as on the web map.
-          gapColor: GAP_GREY,
+          color: colours.get(unitIdOf(v)) ?? palette.navy,
         })),
     [vehicles, key, colours, times],
   );
@@ -284,7 +339,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
    * already here, so it is a filter, not a reload — "Show all" puts the rest
    * back, and a new window starts with all of them again.
    */
-  const soloPlate = soloPlateOf(plate, focusPlate, vehicles);
+  const soloPlate = soloPlateOf(plate, focusPlate, vehicles, unitIdOf);
   const shownMarkers = useMemo(
     () => (soloPlate ? markers.filter(m => m.id === soloPlate) : markers),
     [markers, soloPlate],
@@ -299,7 +354,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
   );
   /** What the downloads hold — what the map shows. */
   const shownVehicles = useMemo(
-    () => (soloPlate ? vehicles.filter(v => v.registration === soloPlate) : vehicles),
+    () => (soloPlate ? vehicles.filter(v => unitIdOf(v) === soloPlate) : vehicles),
     [vehicles, soloPlate],
   );
 
@@ -314,11 +369,11 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
     if (soloPlate) {
       return `replay:${key}:solo:${soloPlate}`;
     }
-    return focusPlate ? null : `replay:${key}:${vehicles.map(v => v.registration).join(',')}`;
+    return focusPlate ? null : `replay:${key}:${vehicles.map(v => unitIdOf(v)).join(',')}`;
   }, [focusPlate, soloPlate, vehicles, key]);
 
   /* The focused lorry, kept in view as the replay moves it. */
-  const focused = at.find(x => x.v.registration === focusPlate)?.pos ?? null;
+  const focused = at.find(x => x.id === focusPlate)?.pos ?? null;
   const lastFollow = useRef(0);
   const focusLat = focused?.lat;
   const focusLng = focused?.lng;
@@ -340,9 +395,10 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
    * a lorry already loaded on its own is centred straight away.
    */
   const focusOn = useCallback(
-    (registration: string) => {
+    (unitId: string) => {
       lastFollow.current = plate ? 0 : Date.now();
-      setFocusPlate(registration);
+      // A bare plate (an older caller) is that lorry's box.
+      setFocusPlate(parseUnitId(unitId) ? unitId : `tracker:${unitId}`);
       setFollowing(true);
     },
     [plate],
@@ -381,15 +437,27 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
     },
     [choose],
   );
-  const pickLorry = useCallback((registration: string | null) => {
+  const pickLorry = useCallback((unitId: string | null) => {
     setSheet(null);
     setPlaying(false);
     setCursor(null);
     setFocusPlate(null);
     setFollowing(false);
     setListQuery('');
-    setPlate(registration);
+    setPlate(unitId && !parseUnitId(unitId) ? `tracker:${unitId}` : unitId);
   }, []);
+
+  /** The units to pick from: every one on the account (phones too), and any in the trails. */
+  const plateOptions = useMemo(
+    () => unitOptions([fleetUnits, vehicles.map(unitOptionOf)], plate),
+    [fleetUnits, vehicles, plate],
+  );
+  const optionFor = useCallback(
+    (id: string | null) => (id ? (plateOptions.find(o => o.id === id) ?? null) : null),
+    [plateOptions],
+  );
+  /** A unit's name in a sentence — `AP31TE6165`, `SMT181 · Driver mobile`, `Edwin Xaviour`. */
+  const nameOf = (id: string | null) => unitOptionName(optionFor(id), id ?? '');
 
   /*
    * CSV or Excel — the web panel offers both. The same table either way; the
@@ -400,7 +468,11 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
       setExporting(format);
       try {
         // What the map shows: the one lorry when it is shown alone.
-        const tag = replayFileTag(win, end || Date.now(), plate ?? soloPlate);
+        const tag = replayFileTag(
+          win,
+          end || Date.now(),
+          unitFileTag(optionFor(plate ?? soloPlate), plate ?? soloPlate),
+        );
         await (format === 'excel'
           ? shareReplayExcel(shownVehicles, tag)
           : shareReplayCsv(shownVehicles, tag));
@@ -410,7 +482,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
         setExporting(null);
       }
     },
-    [shownVehicles, win, end, plate, soloPlate],
+    [shownVehicles, win, end, plate, soloPlate, optionFor],
   );
 
   const title = windowTitle(win);
@@ -429,29 +501,22 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
   const lorryChips = useMemo<ChipSpec<string>[]>(
     () =>
       vehicles.map(v => ({
-        key: v.registration,
-        label: v.registration,
-        dot: colours.get(v.registration),
+        key: unitIdOf(v),
+        label: unitTitle(v),
+        dot: colours.get(unitIdOf(v)),
+        // A phone's chip carries the handset — beside its lorry's box, same plate.
+        icon: unitKind(v) === 'phone' ? ('smartphone' as const) : undefined,
       })),
     [vehicles, colours],
   );
-  /** The lorries to pick from: every unit on the account, and any in the trails. */
-  const plateOptions = useMemo(() => {
-    const all = new Set([...fleetPlates, ...vehicles.map(v => v.registration)]);
-    if (plate) {
-      all.add(plate);
-    }
-    return [...all].sort((a, b) => a.localeCompare(b));
-  }, [fleetPlates, vehicles, plate]);
-
-  /** Each lorry's distance in this window, beside its plate in the picker. */
+  /** Each unit's distance in this window, beside it in the picker. */
   const kmOf = useMemo(
-    () => new Map(vehicles.map(v => [v.registration, v.distanceKm])),
+    () => new Map(vehicles.map(v => [unitIdOf(v), v.distanceKm])),
     [vehicles],
   );
   const noteFor = useCallback(
-    (registration: string) => {
-      const km = kmOf.get(registration);
+    (unitId: string) => {
+      const km = kmOf.get(unitId);
       return km === undefined ? null : formatKm(km);
     },
     [kmOf],
@@ -463,7 +528,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
   const count = `${vehicles.length} ${vehicles.length === 1 ? 'lorry' : 'lorries'}`;
 
   return {
-    subtitle: loading ? 'Loading trails…' : `${plate ?? count} · ${title}`,
+    subtitle: loading ? 'Loading trails…' : `${plate ? nameOf(plate) : count} · ${title}`,
     live: 'replay',
     markers: shownMarkers,
     lines: NO_LINES,
@@ -491,7 +556,8 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
         />
         {/* One lorry alone, or the whole fleet — searched, not scrolled for. */}
         <PlatePickerField
-          plate={plate}
+          plate={plate ? nameOf(plate) : null}
+          phone={optionFor(plate)?.kind === 'phone'}
           onOpen={() => setSheet({ kind: 'lorry' })}
           onClear={() => pickLorry(null)}
           style={styles.lorryRow}
@@ -501,7 +567,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
           per lorry in its trail colour, tap to show it alone.
         */}
         {soloPlate ? (
-          <SoloChip label={soloPlate} onShowAll={showAll} style={styles.lorryRow} />
+          <SoloChip label={nameOf(soloPlate)} onShowAll={showAll} style={styles.lorryRow} />
         ) : lorryChips.length ? (
           <ChipRow
             chips={lorryChips}
@@ -522,7 +588,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
         ) : null}
         {sheet?.kind === 'lorry' ? (
           <ReplayLorrySheet
-            plates={plateOptions}
+            units={plateOptions}
             selected={plate}
             noteFor={noteFor}
             onClose={closeSheet}
@@ -537,10 +603,19 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
         <View style={styles.headerText}>
           <Text style={styles.eyebrow} numberOfLines={1}>
             {`FLEET REPLAY · ${title.toUpperCase()}${
-              plate ? ` · ${plate}` : soloPlate ? ` · ${soloPlate} ONLY` : ''
+              plate
+                ? ` · ${nameOf(plate).toUpperCase()}`
+                : soloPlate
+                  ? ` · ${nameOf(soloPlate).toUpperCase()} ONLY`
+                  : ''
             }`}
           </Text>
-          <Text style={styles.headerTitle} numberOfLines={1}>
+          {/*
+            Two lines: beside the Excel / CSV buttons (and a custom range's
+            calendar button) a picked range — "29 Sep, 2:00 pm → 30 Sep,
+            10:30 am" — lost its end to the ellipsis on one.
+          */}
+          <Text style={styles.headerTitle} numberOfLines={2}>
             {loading ? 'Loading trails…' : (range ?? 'No trails to replay')}
           </Text>
           {data?.thinned && vehicles.length ? (
@@ -565,7 +640,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
           disabled={!vehicles.length || exporting !== null}
           accessibilityRole="button"
           accessibilityLabel={`Download ${
-            soloPlate ? `${soloPlate}'s readings` : 'every reading'
+            soloPlate ? `${nameOf(soloPlate)}'s readings` : 'every reading'
           } in this window as an Excel workbook`}
           style={({ pressed }) => [
             styles.download,
@@ -584,7 +659,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
           disabled={!vehicles.length || exporting !== null}
           accessibilityRole="button"
           accessibilityLabel={`Download ${
-            soloPlate ? `${soloPlate}'s readings` : 'every reading'
+            soloPlate ? `${nameOf(soloPlate)}'s readings` : 'every reading'
           } in this window as CSV`}
           style={({ pressed }) => [
             styles.download,
@@ -605,7 +680,11 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
           loading={loading}
           error={!loading && !data ? failure ?? 'Could not load the trails' : null}
           what="trails"
-          onRetry={() => load(win, plate)}
+          onRetry={() => {
+            // Back to "loading" while it asks, rather than the old error sitting there.
+            setState(null);
+            load(win, plate);
+          }}
         />
         {!loading && data && vehicles.length === 0 ? (
           <View style={styles.empty}>
@@ -615,7 +694,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
             <Text style={styles.emptyTitle}>No GPS readings in this range</Text>
             <Text style={styles.emptyHint}>
               {plate
-                ? `${plate} sent no readings in this range. Try a wider range, or all lorries.`
+                ? `${nameOf(plate)} sent no readings in this range. Try a wider range, or all lorries.`
                 : live
                   ? 'The server records every unit once a minute — try a longer window.'
                   : 'Try a wider range.'}
@@ -637,7 +716,7 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
             <SearchField
               value={listQuery}
               onChange={setListQuery}
-              placeholder={`Find among ${at.length} lorries — plate or place`}
+              placeholder={`Find among ${at.length} units — plate, driver or place`}
               accessibilityLabel="Find a lorry in the list"
             />
           </View>
@@ -645,22 +724,23 @@ export function useReplayView(ctx: TrackingContext, opening?: ReplayStart): Trac
         {at.length && listed.length === 0 ? (
           <Text style={styles.noMatch}>{`No lorry here matches “${listQuery.trim()}”.`}</Text>
         ) : null}
-        {listed.map(({ v, pos }) => (
+        {listed.map(({ v, id, pos }) => (
           <ReplayRow
-            key={v.registration}
+            key={id}
             vehicle={v}
             pos={pos}
-            colour={colours.get(v.registration) ?? palette.navy}
-            focused={focusPlate === v.registration}
+            colour={colours.get(id) ?? palette.navy}
+            focused={focusPlate === id}
             // Off the map while another lorry is shown alone.
-            dimmed={soloPlate !== null && soloPlate !== v.registration}
-            onPress={() => focusOn(v.registration)}
+            dimmed={soloPlate !== null && soloPlate !== id}
+            query={listQuery}
+            onPress={() => focusOn(id)}
           />
         ))}
         {vehicles.length ? (
           <Text style={styles.footnote}>
             {soloPlate
-              ? `The download holds ${soloPlate}'s readings only — Show all for every lorry.`
+              ? `The download holds ${nameOf(soloPlate)}'s readings only — Show all for every lorry.`
               : data?.thinned
                 ? 'The CSV holds the readings on the simplified line — one row per vehicle per reading, with the place.'
                 : 'The CSV holds every reading in this window — one row per vehicle per minute, with the place.'}
@@ -843,10 +923,14 @@ const ReplayRow: React.FC<{
   focused: boolean;
   /** Another lorry is shown alone — this one is off the map. */
   dimmed?: boolean;
+  /** The list's search — its match is lit up in the plate. */
+  query?: string;
   onPress: () => void;
-}> = memo(({ vehicle, pos, colour, focused, dimmed = false, onPress }) => {
+}> = memo(({ vehicle, pos, colour, focused, dimmed = false, query = '', onPress }) => {
   const motion = (pos?.point.motion ?? 'parked') as Motion;
   const text = MOTION_TEXT[motion] ?? MOTION_TEXT.parked;
+  const phone = unitKind(vehicle) === 'phone';
+  const whose = phone ? unitSubtitle(vehicle) : null;
   return (
     <Card
       padding={12}
@@ -854,15 +938,23 @@ const ReplayRow: React.FC<{
       accentColor={colour}
       accentWidth={4}
       style={focused ? styles.rowFocused : dimmed ? styles.rowDimmed : undefined}
-      accessibilityLabel={`${vehicle.registration}, ${text.short}. ${
+      accessibilityLabel={`${unitTitle(vehicle)}${phone ? ' driver mobile' : ''}, ${text.short}. ${
         focused ? 'Shown alone on the map' : 'Show this lorry alone on the map'
       }`}
     >
       <View style={styles.rowHead}>
         <View style={[styles.rowDot, { backgroundColor: colour }]} />
-        <Text style={styles.rowPlate} numberOfLines={1}>
-          {vehicle.registration}
-        </Text>
+        <SearchHighlight
+          text={unitTitle(vehicle)}
+          query={query}
+          style={styles.rowPlate}
+          numberOfLines={1}
+        />
+        {phone ? (
+          <View style={styles.rowPhone}>
+            <Icon name="smartphone" size={11} color={palette.goldText} />
+          </View>
+        ) : null}
         <StatusPill
           label={`${text.short.toUpperCase()}${
             motion === 'moving' ? speedSuffix(pos?.point.speedKmph) : ''
@@ -871,6 +963,15 @@ const ReplayRow: React.FC<{
         />
         <Text style={styles.rowKm}>{formatKm(vehicle.distanceKm)}</Text>
       </View>
+      {phone ? (
+        <Text style={styles.rowWhose} numberOfLines={1}>
+          {'Driver mobile'}
+          {whose ? ' · ' : null}
+          {whose ? (
+            <SearchHighlight text={whose} query={subtitleQuery(vehicle, query)} />
+          ) : null}
+        </Text>
+      ) : null}
       {pos?.point.place ? (
         <Text style={styles.rowPlace} numberOfLines={1}>
           {pos.point.place}
@@ -1005,6 +1106,12 @@ const styles = StyleSheet.create({
     ...font(11.5, '800', { color: palette.navy, letterSpacing: 0.4 }),
     flexShrink: 1,
     marginRight: s(8),
+  },
+  rowPhone: { marginRight: s(6) },
+  rowWhose: {
+    ...font(9.5, '700', { color: palette.goldText }),
+    marginTop: s(5),
+    marginLeft: s(16),
   },
   rowKm: {
     ...font(9.5, '700', { color: palette.slate500 }),

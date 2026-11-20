@@ -34,6 +34,11 @@ export function listQuery(o: {
   search?: string | null;
   from?: string | null;
   to?: string | null;
+  /** The Trips list narrowed to one customer, driver or lorry, and its order. */
+  customerId?: string | null;
+  driverId?: string | null;
+  vehicleId?: string | null;
+  sort?: string | null;
 }): Record<string, string | number> {
   const query: Record<string, string | number> = {
     page: Math.max(1, Math.floor(o.page)),
@@ -52,6 +57,12 @@ export function listQuery(o: {
   }
   if (o.to) {
     query.to = o.to;
+  }
+  for (const key of ['customerId', 'driverId', 'vehicleId', 'sort'] as const) {
+    const value = o[key]?.trim();
+    if (value) {
+      query[key] = value;
+    }
   }
   return query;
 }
@@ -100,7 +111,12 @@ export const TRIP_TABS: ReadonlyArray<{
   { key: 'all', label: 'All', status: null, countKey: 'all' },
   { key: 'transit', label: 'Transit', status: 'IN_TRANSIT', countKey: 'inTransit' },
   { key: 'scheduled', label: 'Scheduled', status: 'SCHEDULED', countKey: 'scheduled' },
-  { key: 'delivered', label: 'Delivered', status: 'DELIVERED', countKey: 'delivered' },
+  /*
+   * "Completed", the web's word for the same tab (`TripsTable.tsx:138`): a
+   * DELIVERED trip is one the office has signed off, and a load merely handed
+   * over is still IN_TRANSIT — so "Delivered" told the office the wrong half.
+   */
+  { key: 'delivered', label: 'Completed', status: 'DELIVERED', countKey: 'delivered' },
   { key: 'cancelled', label: 'Cancelled', status: 'CANCELLED', countKey: 'cancelled' },
 ];
 
@@ -170,4 +186,43 @@ export function bookingTabOf(status: unknown): BookingTab | null {
     tab => tab.status !== null && tab.status === String(status ?? '').toUpperCase(),
   );
   return hit ? hit.key : null;
+}
+
+// ---------------------------------------------------------------- exports
+
+/** How many rows an export reads before it stops and says so. */
+export const EXPORT_ROW_CAP = 5000;
+
+/**
+ * Every row under the filters on screen, read a full page (100) at a time —
+ * for an export.
+ *
+ * The Trips and Bookings exports wrote whatever pages had been scrolled
+ * through, so a month's sheet silently stopped at the first twenty rows
+ * unless someone had kept tapping "Load more" (the web stops at its one page
+ * of ten). This reads the rest from the server first. `capped` says the
+ * fleet's history ran past `cap` and the sheet is not all of it, so the
+ * caller can say so rather than hand out a partial file as a whole one.
+ */
+export async function collectAllPages<T extends { id: unknown }>(
+  fetchPage: (page: number, limit: number) => Promise<Page<T>>,
+  cap: number = EXPORT_ROW_CAP,
+): Promise<{ items: T[]; total: number; capped: boolean }> {
+  let items: T[] = [];
+  let total = 0;
+  for (let page = 1; ; page += 1) {
+    const result = await fetchPage(page, MAX_PAGE_SIZE);
+    total = result.total;
+    const before = items.length;
+    items = mergePage(items, result.items);
+    const done =
+      result.items.length < MAX_PAGE_SIZE ||
+      items.length === before ||
+      !hasMore(items.length, total);
+    if (done || items.length >= cap) {
+      break;
+    }
+  }
+  const capped = items.length >= cap && hasMore(items.length, total);
+  return { items: items.slice(0, cap), total, capped };
 }

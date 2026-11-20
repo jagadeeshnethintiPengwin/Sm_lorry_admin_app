@@ -1,5 +1,11 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -44,13 +50,23 @@ const EXPENSE_CATEGORIES = [
   'OTHER',
 ];
 const today = () => new Date().toISOString().slice(0, 10);
-const nice = (v: string) => v.charAt(0) + v.slice(1).toLowerCase();
-const dateOf = (iso: string) =>
-  new Date(iso).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+// Server rows are read defensively: a row with no mode or category, or no
+// date, must not take the whole money screen down with it.
+const nice = (v: string | null | undefined) => {
+  const text = String(v ?? '');
+  return text.charAt(0) + text.slice(1).toLowerCase();
+};
+/** `26 Sep 2026`, or blank when the date is missing or unreadable. */
+const dateOf = (iso: string | null | undefined) => {
+  const at = iso ? new Date(iso) : null;
+  return at && !Number.isNaN(at.getTime())
+    ? at.toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })
+    : '';
+};
 
 /**
  * A compact "＋ Add" control for a section header.
@@ -87,12 +103,41 @@ export const TripFinanceScreen: React.FC = () => {
   const { params } = useRoute<RouteProp<RootStackParamList, 'TripFinance'>>();
   const { tripId, reference } = params;
 
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, refreshing, error, refetch } = useApi(
     () => tripService.finance(tripId),
     [tripId],
+    { cacheKey: 'trip-finance' },
   );
   const [override, setOverride] = useState<TripFinance | null>(null);
   const fin = override ?? data;
+  /*
+   * What a save answered stands in until the next read lands. It used to
+   * stand for good, so a payment recorded on the web (or by another phone)
+   * never showed here after the first one added on this screen — not on
+   * returning to it, not on a pull.
+   */
+  useEffect(() => {
+    setOverride(null);
+  }, [data]);
+  // The lists as the server sent them — absent on an older server's answer.
+  const payments = fin?.payments?.items ?? [];
+  const costs = fin?.costs?.items ?? [];
+  const breakdown = expenseBreakdown(fin?.costs?.byCategory);
+
+  /*
+   * Pull to refresh — the spinner is the pull's own, so a quiet re-read on
+   * returning to the screen does not spin it.
+   */
+  const [pulled, setPulled] = useState(false);
+  const pullToRefresh = useCallback(() => {
+    setPulled(true);
+    refetch();
+  }, [refetch]);
+  useEffect(() => {
+    if (!refreshing) {
+      setPulled(false);
+    }
+  }, [refreshing]);
 
   const [sheet, setSheet] = useState<'payment' | 'expense' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -188,7 +233,7 @@ export const TripFinanceScreen: React.FC = () => {
     return [
       { label: 'REVENUE', value: rupee(fin?.revenue ?? 0), color: palette.navy },
       { label: 'RECEIVED', value: rupee(fin?.received ?? 0), color: '#16a34a' },
-      { label: 'BALANCE', value: rupee(bal), color: bal > 0 ? palette.red : '#16a34a' },
+      { label: 'BALANCE DUE', value: rupee(bal), color: bal > 0 ? palette.red : '#16a34a' },
       { label: 'EXPENSES', value: rupee(fin?.expenses ?? 0), color: palette.gold },
       { label: 'NET', value: rupee(net), color: net >= 0 ? '#16a34a' : palette.red },
     ];
@@ -211,10 +256,21 @@ export const TripFinanceScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content padding={12} safeBottom>
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={
+          <RefreshControl
+            refreshing={pulled}
+            onRefresh={pullToRefresh}
+            tintColor={palette.navy}
+          />
+        }
+      >
+        {/* A failed re-read keeps the figures on screen. */}
         <ListState
           loading={loading && !fin}
-          error={error}
+          error={fin ? null : error}
           empty={false}
           what="finance"
           onRetry={refetch}
@@ -276,7 +332,7 @@ export const TripFinanceScreen: React.FC = () => {
             {/* Payments */}
             <View style={styles.sectionHead}>
               <Text style={styles.sectionLabel} numberOfLines={1}>
-                PAYMENTS RECEIVED · {fin.payments.count}
+                PAYMENTS RECEIVED · {fin.payments?.count ?? payments.length}
               </Text>
               <AddChip
                 label="Add payment"
@@ -286,8 +342,8 @@ export const TripFinanceScreen: React.FC = () => {
                 }}
               />
             </View>
-            {fin.payments.items.length ? (
-              fin.payments.items.map((p: TripPaymentRow) => (
+            {payments.length ? (
+              payments.map((p: TripPaymentRow) => (
                 <Card key={p.id} padding={10}>
                   <View style={styles.row}>
                     <View style={styles.chip}>
@@ -309,7 +365,7 @@ export const TripFinanceScreen: React.FC = () => {
             {/* Expenses */}
             <View style={styles.sectionHead}>
               <Text style={styles.sectionLabel} numberOfLines={1}>
-                TRIP EXPENSES · {fin.costs.count}
+                TRIP EXPENSES · {fin.costs?.count ?? costs.length}
               </Text>
               <AddChip
                 label="Add expense"
@@ -320,9 +376,9 @@ export const TripFinanceScreen: React.FC = () => {
               />
             </View>
             {/* The running costs by category, largest first. */}
-            {expenseBreakdown(fin.costs.byCategory).length ? (
+            {breakdown.length ? (
               <View style={styles.breakdown}>
-                {expenseBreakdown(fin.costs.byCategory).map(row => (
+                {breakdown.map(row => (
                   <View key={row.category} style={[styles.chip, styles.chipGold, styles.breakdownChip]}>
                     <Text style={[styles.chipText, styles.chipTextGold]}>
                       {row.label} {rupee(row.amount)}
@@ -331,8 +387,8 @@ export const TripFinanceScreen: React.FC = () => {
                 ))}
               </View>
             ) : null}
-            {fin.costs.items.length ? (
-              fin.costs.items.map((e: TripExpenseRow) => (
+            {costs.length ? (
+              costs.map((e: TripExpenseRow) => (
                 <Card key={e.id} padding={10}>
                   <View style={styles.row}>
                     <View style={[styles.chip, styles.chipGold]}>
@@ -351,15 +407,17 @@ export const TripFinanceScreen: React.FC = () => {
               ))
             ) : (
               <Text style={styles.empty}>
-                No expenses yet — add diesel, oil, toll and the rest.
+                No expenses recorded yet — add diesel, oil, toll and the rest.
               </Text>
             )}
           </>
         ) : null}
       </Content>
 
-      {/* Add payment */}
-      <BottomSheet visible={sheet === 'payment'} onClose={closeSheet}>
+      {/* Add payment. `scrollable` — the sheet's opt-in for a form: five
+          fields and a button ran off the top of a small phone, and the
+          keyboard covered the field being typed into. */}
+      <BottomSheet visible={sheet === 'payment'} onClose={closeSheet} scrollable>
         <Text style={styles.sheetTitle}>Record a payment</Text>
         {formError ? <Text style={styles.formError}>{formError}</Text> : null}
         <Select
@@ -402,8 +460,8 @@ export const TripFinanceScreen: React.FC = () => {
         />
       </BottomSheet>
 
-      {/* Add expense */}
-      <BottomSheet visible={sheet === 'expense'} onClose={closeSheet}>
+      {/* Add expense — scrollable for the same reason. */}
+      <BottomSheet visible={sheet === 'expense'} onClose={closeSheet} scrollable>
         <Text style={styles.sheetTitle}>Add trip expense</Text>
         {formError ? <Text style={styles.formError}>{formError}</Text> : null}
         <Select

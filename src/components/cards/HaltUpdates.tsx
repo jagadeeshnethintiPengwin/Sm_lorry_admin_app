@@ -1,6 +1,10 @@
 import React, { memo, useState } from 'react';
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  initialWindowMetrics,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 
 import { BlinkDot } from '../common/Animations';
 import { Card } from '../common/Card';
@@ -32,19 +36,43 @@ export type HaltUpdatesProps = {
   halts: Halt[];
 };
 
+/*
+ * A halt's start, read defensively: a row the tracking read sent without a
+ * usable `startedAt` would print "Invalid Date" in both chips. A dash says
+ * the time is unknown without pretending to be one.
+ */
+const startOf = (iso: string | null | undefined): Date | null => {
+  const at = iso ? new Date(iso) : null;
+  return at && !Number.isNaN(at.getTime()) ? at : null;
+};
+
 /** `08 Sep` — the halt's date. */
 const haltDate = (iso: string): string =>
-  new Date(iso).toLocaleDateString('en-IN', {
+  startOf(iso)?.toLocaleDateString('en-IN', {
     day: '2-digit',
     month: 'short',
-  });
+  }) ?? '—';
 
 /** `4:35 PM` — the halt's time. */
 const haltTime = (iso: string): string =>
-  new Date(iso).toLocaleTimeString('en-IN', {
+  startOf(iso)?.toLocaleTimeString('en-IN', {
     hour: 'numeric',
     minute: '2-digit',
-  });
+  }) ?? '—';
+
+/**
+ * Where the halt was when no place was logged: its coordinates — or a dash,
+ * since `toFixed` on a missing coordinate throws, and would take the whole
+ * trip screen down with it.
+ */
+const haltPlace = (h: Halt): string => {
+  if (h.place) {
+    return h.place;
+  }
+  return Number.isFinite(h.lat) && Number.isFinite(h.lng)
+    ? `${h.lat.toFixed(4)}, ${h.lng.toFixed(4)}`
+    : '—';
+};
 
 /** `45 min` / `1h 12m` — a span of minutes as hours and minutes. */
 const durationLabel = (mins: number): string => {
@@ -58,7 +86,6 @@ const durationLabel = (mins: number): string => {
 };
 
 const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
-  const insets = useSafeAreaInsets();
   // A halt photo opened full-size in the lightbox, or null when it is closed.
   const [photo, setPhoto] = useState<string | null>(null);
 
@@ -135,7 +162,7 @@ const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
                   <View style={styles.haltMetaRow}>
                     <Icon name="map-pin" size={11} color={palette.slate400} />
                     <Text style={styles.haltPlace} numberOfLines={1}>
-                      {h.place || `${h.lat.toFixed(4)}, ${h.lng.toFixed(4)}`}
+                      {haltPlace(h)}
                     </Text>
                   </View>
                 </View>
@@ -234,35 +261,55 @@ const HaltUpdatesComponent: React.FC<HaltUpdatesProps> = ({ halts }) => {
       </Card>
 
       {/* Halt photo, full-size — tap anywhere to dismiss. */}
-      <Modal
-        visible={photo !== null}
-        animationType="fade"
-        transparent
-        onRequestClose={() => setPhoto(null)}
-        statusBarTranslucent
-      >
-        <Pressable
-          style={styles.lightbox}
-          onPress={() => setPhoto(null)}
-          accessibilityRole="button"
-          accessibilityLabel="Close photo"
-        >
-          {(() => {
-            const src = authedImageSource(photo);
-            return src ? (
-              <Image
-                source={src}
-                style={styles.lightboxImage}
-                resizeMode="contain"
-              />
-            ) : null;
-          })()}
-          <View style={[styles.close, { top: insets.top + s(12) }]}>
-            <Icon name="x" size={20} color={palette.navy} />
-          </View>
-        </Pressable>
-      </Modal>
+      <HaltPhotoLightbox photo={photo} onClose={() => setPhoto(null)} />
     </>
+  );
+};
+
+/*
+ * The lightbox is a Modal — a native window of its own, drawn under the status
+ * bar — so it measures its own safe area: a provider inside it, seeded with
+ * the window's metrics so the first frame is not blank. The close button used
+ * to take its offset from the screen's insets, read outside the Modal, which
+ * is not the window it is drawn in.
+ */
+const HaltPhotoLightbox: React.FC<{
+  photo: string | null;
+  onClose: () => void;
+}> = ({ photo, onClose }) => (
+  <Modal
+    visible={photo !== null}
+    animationType="fade"
+    transparent
+    onRequestClose={onClose}
+    statusBarTranslucent
+  >
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <HaltPhotoBody photo={photo} onClose={onClose} />
+    </SafeAreaProvider>
+  </Modal>
+);
+
+const HaltPhotoBody: React.FC<{
+  photo: string | null;
+  onClose: () => void;
+}> = ({ photo, onClose }) => {
+  const insets = useSafeAreaInsets();
+  const src = authedImageSource(photo);
+  return (
+    <Pressable
+      style={styles.lightbox}
+      onPress={onClose}
+      accessibilityRole="button"
+      accessibilityLabel="Close photo"
+    >
+      {src ? (
+        <Image source={src} style={styles.lightboxImage} resizeMode="contain" />
+      ) : null}
+      <View style={[styles.close, { top: insets.top + s(12) }]}>
+        <Icon name="x" size={20} color={palette.navy} />
+      </View>
+    </Pressable>
   );
 };
 

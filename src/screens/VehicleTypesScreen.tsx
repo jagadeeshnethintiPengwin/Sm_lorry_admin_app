@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Image,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import {
   vehicleService,
@@ -10,6 +18,7 @@ import { useImagePicker } from '@hooks/useImagePicker';
 import type { PickedImage } from '@hooks/useImagePicker';
 import { uploadService } from '@services/upload.service';
 import { VEHICLE_ILLUSTRATIONS, vehicleImage } from '@assets/vehicleImages';
+import { authedImageSource } from '@utils/mediaUrl';
 
 import {
   AppHeader,
@@ -44,8 +53,26 @@ import { s } from '@theme/metrics';
 
 const BODY_OPTIONS = ['Closed body', 'Open body', 'Container', 'Trailer'];
 
+/*
+ * A type's picture: a bundled slug, or a photograph the office uploaded.
+ *
+ * An upload is stored as its `/uploads/…` URL, which `vehicleImage` hands back
+ * as a bare `{ uri }` — but that route is behind the bearer guard, and in
+ * production the URL is stamped with the server's internal host, so every
+ * uploaded photo drew as an empty stage. Our own uploads go with the session
+ * token on the public host instead; a bundled slug or a CDN link is unchanged.
+ */
+const typePicture = (illustration?: string | null) =>
+  illustration && /\/uploads\//.test(illustration)
+    ? authedImageSource(illustration) ?? null
+    : vehicleImage(illustration);
+
 export const VehicleTypesScreen: React.FC = () => {
-  const { data, loading, error, refetch } = useApi(() => vehicleService.allTypes(), []);
+  const { data, loading, refreshing, error, refetch } = useApi(
+    () => vehicleService.allTypes(),
+    [],
+    { cacheKey: 'vehicle-type-list' },
+  );
   const types: AdminVehicleType[] = data ?? [];
 
   const [editing, setEditing] = useState<string | null>(null);
@@ -136,7 +163,10 @@ export const VehicleTypesScreen: React.FC = () => {
        * actually picked something new. Uploading here rather than on pick means
        * a change of mind costs nothing and leaves nothing behind.
        */
-      const picture = photo ? (await uploadService.upload(photo)).url : illustration;
+      // The catalogue picture is for show — named so, it stays public.
+      const picture = photo
+        ? (await uploadService.upload(photo, { kind: 'ILLUSTRATION' })).url
+        : illustration;
 
       if (adding) {
         /*
@@ -176,7 +206,14 @@ export const VehicleTypesScreen: React.FC = () => {
     }
   };
 
+  /*
+   * The type whose switch is mid-save. The switch reads `t.active` from the
+   * last list read, so a second tap before the refetch landed sent the same
+   * value again — or, after it, flipped it straight back.
+   */
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const toggle = async (t: AdminVehicleType) => {
+    setTogglingId(t.id);
     try {
       await vehicleService.updateType(t.id, { active: !t.active });
       refetch();
@@ -185,6 +222,8 @@ export const VehicleTypesScreen: React.FC = () => {
         'Could not change it',
         e instanceof Error ? e.message : 'Try again in a moment.',
       );
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -200,7 +239,9 @@ export const VehicleTypesScreen: React.FC = () => {
         onRightPress={openAdd}
         rightAccessibilityLabel="Add a vehicle type"
       />
-      <Content>
+      <Content
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refetch} />}
+      >
         {/*
           * The form is a sheet, not a card wedged above the list.
           *
@@ -252,7 +293,7 @@ export const VehicleTypesScreen: React.FC = () => {
                 placeholder="14"
               />
               <Select
-                label="Body type"
+                label="Body"
                 options={BODY_OPTIONS.map(b => ({ label: b, value: b }))}
                 value={body}
                 onChange={setBody}
@@ -265,7 +306,7 @@ export const VehicleTypesScreen: React.FC = () => {
                 placeholder="6 Ton"
               />
               <Input
-                label="Vehicle class"
+                label="Class (optional)"
                 value={vehicleClass}
                 onChangeText={setVehicleClass}
                 placeholder="Pickup"
@@ -277,13 +318,13 @@ export const VehicleTypesScreen: React.FC = () => {
                   can be corrected without rebuilding it from parts and losing
                   whatever was already there. */}
               <Input
-                label="Capacity label"
+                label="Class · max weight"
                 value={capacityLabel}
                 onChangeText={setCapacityLabel}
                 placeholder="Pickup · 1.5 Ton"
               />
               <Input
-                label="Body label"
+                label="Length · body"
                 value={bodyLabel}
                 onChangeText={setBodyLabel}
                 placeholder="14 ft · Closed body"
@@ -295,6 +336,8 @@ export const VehicleTypesScreen: React.FC = () => {
           <Pressable
             style={styles.pickPhoto}
             disabled={busy || isPicking}
+            accessibilityRole="button"
+            accessibilityLabel={photo ? 'Choose a different photo' : 'Choose a photo from the gallery'}
             onPress={async () => {
               const [picked] = await fromGallery(1);
               if (picked) {
@@ -307,6 +350,7 @@ export const VehicleTypesScreen: React.FC = () => {
                 source={{ uri: photo.uri }}
                 style={styles.pickPhotoImg}
                 resizeMode="cover"
+                resizeMethod="resize"
               />
             ) : (
               <>
@@ -322,7 +366,11 @@ export const VehicleTypesScreen: React.FC = () => {
           </Pressable>
 
           {photo ? (
-            <Pressable onPress={() => setPhoto(null)} style={styles.clearPhoto}>
+            <Pressable
+              onPress={() => setPhoto(null)}
+              accessibilityRole="button"
+              style={styles.clearPhoto}
+            >
               <Text style={styles.clearPhotoText}>
                 Use one of the pictures below instead
               </Text>
@@ -336,6 +384,9 @@ export const VehicleTypesScreen: React.FC = () => {
                   <Pressable
                     key={slug}
                     onPress={() => setIllustration(slug)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Picture: ${slug.replace(/[-_]+/g, ' ')}`}
+                    accessibilityState={{ selected: on }}
                     style={[styles.picture, on && styles.pictureOn]}
                   >
                     {src ? (
@@ -343,6 +394,7 @@ export const VehicleTypesScreen: React.FC = () => {
                         source={src}
                         style={styles.pictureImg}
                         resizeMode="contain"
+                        resizeMethod="resize"
                       />
                     ) : null}
                   </Pressable>
@@ -354,12 +406,30 @@ export const VehicleTypesScreen: React.FC = () => {
           {formError ? <Text style={styles.formError}>{formError}</Text> : null}
 
           <View style={styles.formActions}>
-            <Pressable onPress={close} style={styles.cancel} disabled={busy}>
+            <Pressable
+              onPress={close}
+              style={styles.cancel}
+              disabled={busy}
+              accessibilityRole="button"
+            >
               <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
-            <Pressable onPress={save} style={styles.save} disabled={busy}>
+            <Pressable
+              onPress={save}
+              style={styles.save}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: busy, busy }}
+            >
+              {/* The web panel's words for the same two actions. */}
               <Text style={styles.saveText}>
-                {busy ? 'Saving…' : adding ? 'Add type' : 'Save changes'}
+                {adding
+                  ? busy
+                    ? 'Adding…'
+                    : 'Add to catalogue'
+                  : busy
+                    ? 'Saving…'
+                    : 'Save changes'}
               </Text>
             </Pressable>
           </View>
@@ -385,7 +455,7 @@ export const VehicleTypesScreen: React.FC = () => {
           * strings that happened to have pictures.
           */}
         {types.map(t => {
-          const picture = vehicleImage(t.illustration);
+          const picture = typePicture(t.illustration);
           const chips = [t.capacityLabel, t.bodyLabel].filter(Boolean);
           return (
             <Card key={t.id} padding={0} clip style={styles.card}>
@@ -396,6 +466,7 @@ export const VehicleTypesScreen: React.FC = () => {
                       source={picture}
                       style={[styles.photo, !t.active && styles.photoOff]}
                       resizeMode="contain"
+                      resizeMethod="resize"
                     />
                   ) : (
                     <View style={styles.photoEmpty}>
@@ -462,7 +533,12 @@ export const VehicleTypesScreen: React.FC = () => {
                   {/* Outside the pressable above, so the switch is only ever a
                       switch. */}
                   <View style={styles.actions}>
-                    <Toggle value={t.active} onValueChange={() => toggle(t)} />
+                    <Toggle
+                      value={t.active}
+                      onValueChange={() => toggle(t)}
+                      disabled={togglingId === t.id}
+                      accessibilityLabel={`Offer ${t.name} to customers`}
+                    />
                   </View>
                 </View>
               </View>
@@ -584,7 +660,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: s(12),
     paddingVertical: s(10),
   },
-  cardBodyText: { flex: 1 },
+  cardBodyText: { flex: 1, minWidth: 0 },
   name: font(14, '800', { color: palette.navy }),
   chips: { flexDirection: 'row', flexWrap: 'wrap', marginTop: s(4) },
   chip: {

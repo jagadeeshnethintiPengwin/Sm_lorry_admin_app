@@ -97,10 +97,34 @@ jest.mock('@components/index', () => {
     Card: Pass,
     Content: Pass,
     Screen: Pass,
+    // The un-verify confirmation: its words and both answers, when open.
+    ConfirmDialog: ({
+      visible,
+      title,
+      confirmLabel,
+      onConfirm,
+      onCancel,
+    }: {
+      visible: boolean;
+      title: string;
+      confirmLabel?: string;
+      onConfirm: () => void;
+      onCancel: () => void;
+    }) =>
+      visible
+        ? h(
+            RN.View,
+            null,
+            h(RN.Text, null, `DIALOG ${title}`),
+            h(RN.Pressable, { onPress: onConfirm, accessibilityRole: 'button' }, h(RN.Text, null, `CONFIRM ${confirmLabel}`)),
+            h(RN.Pressable, { onPress: onCancel, accessibilityRole: 'button' }, h(RN.Text, null, 'CANCEL')),
+          )
+        : null,
     Icon: () => null,
     IconWell: () => null,
     RadialGlow: () => null,
-    ListState: () => null,
+    ListState: ({ loading, error }: { loading?: boolean; error?: string | null }) =>
+      loading ? h(RN.Text, null, 'LOADING') : error ? h(RN.Text, null, `Could not load: ${error}`) : null,
     Toast: ({ message, tone }: { message: string | null; tone?: string }) =>
       message ? h(RN.Text, null, `TOAST ${tone ?? 'success'}: ${message}`) : null,
     Toggle: ({
@@ -289,5 +313,93 @@ describe('the Invoice switch', () => {
     expect(toggle(root).props.accessibilityState.checked).toBe(false);
     expect(screenText(root)).toContain('INVOICES OFF');
     expect(screenText(root)).toContain('TOAST error: You do not have permission to change this.');
+  });
+});
+
+describe('loading, verifying and the shipments read', () => {
+  it('a failed read shows only the error — no empty profile with live buttons', async () => {
+    mockGet.mockRejectedValue(new Error('Network Error'));
+    mockStats.mockResolvedValue({});
+    mockShipments.mockResolvedValue({ items: [], totalBilled: 0 });
+    mockWallet.mockResolvedValue({ totals: { bills: 0, photos: 0 }, shipments: [] });
+    let renderer: TestRenderer.ReactTestRenderer | null = null;
+    await act(async () => {
+      renderer = TestRenderer.create(<CustomerDetailsScreen />);
+    });
+    const root = (renderer as unknown as TestRenderer.ReactTestRenderer).root;
+    const text = screenText(root);
+    expect(text).toContain('Could not load: Network Error');
+    expect(text).not.toContain('NOT VERIFIED');
+    expect(buttons(root, 'Edit')).toHaveLength(0);
+    expect(buttons(root, 'New Booking')).toHaveLength(0);
+  });
+
+  it('a refused verification is said in a toast, not swallowed', async () => {
+    mockVerify.mockRejectedValue(new Error('GSTIN does not match the company name.'));
+    const root = await renderScreen({ ...CUSTOMER, verified: false }, 0);
+    await act(async () => {
+      buttons(root, 'Verify account')[0].props.onPress();
+    });
+    expect(mockVerify).toHaveBeenCalledWith('c1', true);
+    expect(screenText(root)).toContain('TOAST error: GSTIN does not match the company name.');
+    expect(buttons(root, 'Verify account')).toHaveLength(1);
+  });
+
+  /* Un-verify stops trips being assigned — it asks first (web B17, in the app too). */
+  it('asks before un-verifying, and only the confirmation un-verifies', async () => {
+    mockVerify.mockResolvedValue(undefined);
+    const root = await renderScreen({ ...CUSTOMER, verified: true }, 0);
+    await act(async () => {
+      buttons(root, 'Un-verify')[0].props.onPress();
+    });
+    expect(mockVerify).not.toHaveBeenCalled();
+    expect(screenText(root)).toContain('DIALOG Un-verify this account?');
+    await act(async () => {
+      buttons(root, 'CANCEL')[0].props.onPress();
+    });
+    expect(mockVerify).not.toHaveBeenCalled();
+    await act(async () => {
+      buttons(root, 'Un-verify')[0].props.onPress();
+    });
+    await act(async () => {
+      buttons(root, 'CONFIRM Un-verify')[0].props.onPress();
+    });
+    expect(mockVerify).toHaveBeenCalledWith('c1', false);
+  });
+
+  it('a failed shipments read is not "has not booked a shipment yet"', async () => {
+    const root = await (async () => {
+      mockGet.mockResolvedValue(CUSTOMER);
+      mockStats.mockResolvedValue({ totalShipments: 4 });
+      mockShipments.mockRejectedValue(new Error('Timed out'));
+      mockWallet.mockResolvedValue({ totals: { bills: 0, photos: 0 }, shipments: [] });
+      let renderer: TestRenderer.ReactTestRenderer | null = null;
+      await act(async () => {
+        renderer = TestRenderer.create(<CustomerDetailsScreen />);
+      });
+      return (renderer as unknown as TestRenderer.ReactTestRenderer).root;
+    })();
+    const text = screenText(root);
+    expect(text).toContain('Could not load shipments. Timed out');
+    expect(text).not.toContain('has not booked a shipment yet');
+  });
+
+  /*
+   * A verified account with no GSTIN read "GST VERIFIED" and "GST YES" beside
+   * "GSTIN Not provided" (found end to end on MOB Logistics Pvt Ltd).
+   */
+  it('claims GST only when a GSTIN is on file', async () => {
+    const without = await renderScreen({ ...CUSTOMER, verified: true, gstin: null }, 0);
+    expect(screenText(without)).toContain('VERIFIED');
+    expect(screenText(without)).not.toContain('GST VERIFIED');
+    expect(screenText(without)).toContain('NO | GST');
+    const withGst = await renderScreen({ ...CUSTOMER, verified: true, gstin: '36AABCS1234H1Z5' }, 0);
+    expect(screenText(withGst)).toContain('GST VERIFIED');
+    expect(screenText(withGst)).toContain('YES | GST');
+  });
+
+  it('an unreadable "since" date draws a dash, not NaN', async () => {
+    const root = await renderScreen({ ...CUSTOMER, since: 'not a date' }, 0);
+    expect(screenText(root)).not.toContain('NaN');
   });
 });

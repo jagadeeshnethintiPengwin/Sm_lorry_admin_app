@@ -6,6 +6,7 @@ import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
+import type { MapSignals } from '@utils/gpsSignals';
 import { PATH_BLUE } from '@utils/mapGraphics';
 import {
   emptyHistoryText,
@@ -15,14 +16,16 @@ import {
   type RouteHistoryStop,
 } from '@utils/routeHistory';
 
+import { GpsPointsToggle } from './GpsPointsToggle';
 import { RouteHistoryPanel } from './RouteHistoryPanel';
 
 /**
  * The route history in the live map's sheet — the web panel's Route History
  * column, which opens beside the map when a trip or a unit is picked: a
- * header that says what it is with its Close (the sheet's peek), and below
- * it the totals, Play route and the Timeline | Stops lists, or why there is
- * nothing to list.
+ * header that says what it is with its Close (the sheet's peek) and the
+ * "Show GPS points" switch when the history carries points, and below it the
+ * totals, Play route and the Timeline | Stops lists, or why there is nothing
+ * to list.
  */
 
 /** The sheet's peek while a history is open: what, the totals, and Close. */
@@ -32,7 +35,11 @@ export const HistorySheetHeader: React.FC<{
   history: RouteHistory | null;
   loading: boolean;
   onClose: () => void;
-}> = memo(({ subject, history, loading, onClose }) => {
+  /** "Show GPS points" over the map's dots — shown only when the history has some. */
+  showPoints?: boolean;
+  onShowPoints?: (next: boolean) => void;
+}> = memo(({ subject, history, loading, onClose, showPoints = true, onShowPoints }) => {
+  const signals: MapSignals | null = history?.signals ?? null;
   const totals = history
     ? `${kmText(history.summary.km)} km · ${history.summary.stops} ${
         history.summary.stops === 1 ? 'stop' : 'stops'
@@ -41,30 +48,40 @@ export const HistorySheetHeader: React.FC<{
       ? 'Reading the route…'
       : null;
   return (
-    <View style={styles.head}>
-      <View style={styles.headIcon}>
-        <Icon name="history" size={14} color={PATH_BLUE} />
-      </View>
-      <View style={styles.headBody}>
-        <Text style={styles.headTitle} numberOfLines={1}>
-          {`Route history · ${subject}`}
-        </Text>
-        {totals ? (
-          <Text style={styles.headTotals} numberOfLines={1}>
-            {totals}
+    <View style={styles.headWrap}>
+      <View style={styles.head}>
+        <View style={styles.headIcon}>
+          <Icon name="history" size={14} color={PATH_BLUE} />
+        </View>
+        <View style={styles.headBody}>
+          <Text style={styles.headTitle} numberOfLines={1}>
+            {`Route history · ${subject}`}
           </Text>
-        ) : null}
+          {totals ? (
+            <Text style={styles.headTotals} numberOfLines={1}>
+              {totals}
+            </Text>
+          ) : null}
+        </View>
+        <Pressable
+          onPress={onClose}
+          hitSlop={s(10)}
+          accessibilityRole="button"
+          accessibilityLabel="Close route history"
+          style={({ pressed }) => [styles.close, pressed ? styles.pressed : null]}
+        >
+          <Text style={styles.closeText}>Close</Text>
+          <Icon name="x" size={12} color={palette.navy} />
+        </Pressable>
       </View>
-      <Pressable
-        onPress={onClose}
-        hitSlop={s(10)}
-        accessibilityRole="button"
-        accessibilityLabel="Close route history"
-        style={({ pressed }) => [styles.close, pressed ? styles.pressed : null]}
-      >
-        <Text style={styles.closeText}>Close</Text>
-        <Icon name="x" size={12} color={palette.navy} />
-      </Pressable>
+      {onShowPoints ? (
+        <GpsPointsToggle
+          signals={signals}
+          shown={showPoints}
+          onChange={onShowPoints}
+          style={styles.points}
+        />
+      ) : null}
     </View>
   );
 });
@@ -151,13 +168,14 @@ HistorySheetBody.displayName = 'HistorySheetBody';
 const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
 
+  headWrap: { paddingBottom: s(12) },
   head: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingTop: s(2),
-    paddingBottom: s(12),
     paddingHorizontal: s(14),
   },
+  points: { marginTop: s(10), marginHorizontal: s(14) },
   headIcon: {
     width: s(28),
     height: s(28),

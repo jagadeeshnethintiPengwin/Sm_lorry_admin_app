@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -13,6 +14,7 @@ import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import { shadows } from '@theme/shadows';
 import type { RootStackParamList } from '@navigation/types';
+import { authService } from '@services/auth.service';
 import { reportService } from '@services/report.service';
 import { useApi } from '@hooks/useApi';
 
@@ -31,8 +33,17 @@ export const LogoutConfirmScreen: React.FC = () => {
   const rootNavigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const dispatch = useAppDispatch();
-  /* Whoever is about to be signed out. */
-  const profile = useAppSelector(state => state.auth.profile);
+  /*
+   * Whoever is about to be signed out.
+   *
+   * Asked of the server as well as redux, as Admins & access does: nothing
+   * restores `auth.profile` on a later launch, so on most launches it is null
+   * and the sheet named nobody — "This account · Signed in", with no line on
+   * how to sign back in.
+   */
+  const cached = useAppSelector(state => state.auth.profile);
+  const account = useApi(() => authService.getProfile(), []);
+  const profile = account.data ?? cached;
 
   /*
    * What is still open, for the warning below.
@@ -141,13 +152,13 @@ export const LogoutConfirmScreen: React.FC = () => {
             style={styles.avatar}
           >
             <Text style={styles.avatarText}>
-              {initialsOf(profile?.name ?? profile?.initials ?? '')}
+              {initialsOf(profile?.name ?? '')}
             </Text>
           </LinearGradient>
           <View style={styles.accountBody}>
             <View style={styles.accountTop}>
               <Text style={styles.accountName} numberOfLines={1}>
-                {profile?.name ?? 'This account'}
+                {profile?.name || 'This account'}
               </Text>
               {/*
                 "Admin" for everyone: there are no roles, every admin has full

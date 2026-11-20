@@ -1,5 +1,6 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 
@@ -20,6 +21,7 @@ export const GeoMapScreen: React.FC = () => {
   const navigation = useNavigation();
   const route = useRoute<RouteProp<RootStackParamList, 'GeoMap'>>();
   const { title, driver, vehicle } = route.params;
+  const insets = useSafeAreaInsets();
 
   return (
     <Screen backgroundColor={palette.white}>
@@ -28,7 +30,13 @@ export const GeoMapScreen: React.FC = () => {
         showBack
         onBackPress={navigation.goBack}
       />
-      <View style={styles.body}>
+      {/*
+        Kept above the home indicator / gesture bar: the map's Map | Satellite
+        switch and its legend sit a few points off its bottom edge, which on a
+        notched iPhone put them under the home indicator, where a tap is a
+        swipe home.
+      */}
+      <View style={[styles.body, { paddingBottom: insets.bottom }]}>
         <DriverGeoMap
           interactive
           driver={driver ?? null}

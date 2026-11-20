@@ -97,12 +97,16 @@ export const reportService = {
     return Array.isArray(data) ? data : [];
   },
 
-  /** The financial-year dashboard; `fy` is a start year, else the current one. */
+  /**
+   * The financial-year dashboard; `fy` is a start year, else the current one.
+   * Read through `financialYearOf`, so a missing figure is a zero and a
+   * missing list is empty rather than a crash on the Reports screen.
+   */
   async financialYear(fy?: number): Promise<FinancialYear> {
-    const { data } = await apiClient.get<FinancialYear>(
+    const { data } = await apiClient.get<unknown>(
       `/reports/financial-year${fy ? `?fy=${fy}` : ''}`,
     );
-    return data;
+    return financialYearOf(data);
   },
 
   /** Rows for one report — trips, invoice, vehicles, drivers, customers. */
@@ -115,3 +119,77 @@ export const reportService = {
     return Array.isArray(items) ? (items as ReportRow[]) : [];
   },
 };
+
+/** A finite number, or 0 — SQL sums can arrive as strings or nulls. */
+const num = (value: unknown): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const objectOf = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+const rowsOf = (value: unknown): Array<Record<string, unknown>> =>
+  Array.isArray(value)
+    ? value.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+    : [];
+
+/**
+ * The financial-year answer, checked.
+ *
+ * It was returned as it came, and the Reports screen read `kpis.totalRevenue`,
+ * `fy.label` and `months.map` straight off it — an error body or an older
+ * build's shape threw on the first of them. Every figure is a number (0 when
+ * missing or unreadable), every list a list, every label a string.
+ */
+export function financialYearOf(data: unknown): FinancialYear {
+  const row = objectOf(data);
+  const fy = objectOf(row.fy);
+  const kpis = objectOf(row.kpis);
+  return {
+    fy: {
+      startYear: num(fy.startYear),
+      label: String(fy.label ?? ''),
+      from: String(fy.from ?? ''),
+      to: String(fy.to ?? ''),
+    },
+    availableFYs: rowsOf(row.availableFYs).map(item => ({
+      startYear: num(item.startYear),
+      label: String(item.label ?? ''),
+    })),
+    kpis: {
+      totalRevenue: num(kpis.totalRevenue),
+      totalExpenses: num(kpis.totalExpenses),
+      netProfit: num(kpis.netProfit),
+      marginPct: num(kpis.marginPct),
+      tripsCompleted: num(kpis.tripsCompleted),
+      tripsCancelled: num(kpis.tripsCancelled),
+      totalTrips: num(kpis.totalTrips),
+      bookings: num(kpis.bookings),
+      activeCustomers: num(kpis.activeCustomers),
+      avgFare: num(kpis.avgFare),
+      totalDistanceKm: num(kpis.totalDistanceKm),
+    },
+    months: rowsOf(row.months).map(m => ({
+      key: String(m.key ?? ''),
+      label: String(m.label ?? ''),
+      revenue: num(m.revenue),
+      expenses: num(m.expenses),
+      profit: num(m.profit),
+      completed: num(m.completed),
+      cancelled: num(m.cancelled),
+    })),
+    topCustomers: rowsOf(row.topCustomers).map(c => ({
+      id: String(c.id ?? ''),
+      company: String(c.company ?? ''),
+      revenue: num(c.revenue),
+      trips: num(c.trips),
+    })),
+    expenseByCategory: rowsOf(row.expenseByCategory).map(e => ({
+      category: String(e.category ?? ''),
+      amount: num(e.amount),
+    })),
+  };
+}

@@ -83,6 +83,12 @@ const AnswerRequestSheetComponent: React.FC<AnswerRequestSheetProps> = ({
     }
   }, [answer, note, onClose, onSubmit, saving]);
 
+  /*
+   * `scrollable`: four answers, a hint and a three-line note make this one of
+   * the taller sheets. Lifted whole above the keyboard, its head and the
+   * answers ran off the top of a small phone with nothing to scroll them back
+   * — the scrolling body shrinks above the keyboard instead, the note in view.
+   */
   return (
     <BottomSheet
       visible
@@ -90,6 +96,7 @@ const AnswerRequestSheetComponent: React.FC<AnswerRequestSheetProps> = ({
       dismissOnBackdropPress={!saving}
       paddingTop={12}
       paddingBottom={12}
+      scrollable
     >
       <View style={styles.head}>
         <IconWell

@@ -1,4 +1,5 @@
 import { ApiError, API_ORIGIN, apiClient } from './api.client';
+import { prepareForUpload } from './image';
 
 /**
  * Sending a picked file to the server.
@@ -36,6 +37,18 @@ export type UploadOptions = {
    * rather than a spinner that might have stalled.
    */
   onProgress?: (fraction: number) => void;
+  /**
+   * What the file is — `POST /uploads?kind=`. The server decides from this
+   * whether the file is a paper, kept off the public file domain and handed
+   * out only as a signed link: any kind except a picture-for-show (`AVATAR`,
+   * `PHOTO_PROFILE`, `PROFILE`, `NOTIFICATION`, `ILLUSTRATION`) is private.
+   *
+   * Without it an office upload keeps the server's old default — public — so
+   * a licence, Aadhaar, RC or POD scan filed from this app should name its
+   * kind (`DL`, `AADHAAR`, `RC`, `POD`…). Left out, nothing is sent and the
+   * request is exactly what it always was.
+   */
+  kind?: string;
 };
 
 export const uploadService = {
@@ -54,8 +67,18 @@ export const uploadService = {
    * would arrive as a body the server cannot parse and a "no file received"
    * that names nothing.
    */
-  async upload(file: Uploadable, options?: UploadOptions): Promise<UploadedFile> {
+  async upload(original: Uploadable, options?: UploadOptions): Promise<UploadedFile> {
     const onProgress = options?.onProgress;
+    const kind = options?.kind?.trim();
+    /*
+     * Shrink and re-encode before sending. A raw camera frame or a large scan
+     * chosen through the document picker is both slow to upload and — decoded
+     * at full resolution — enough to OOM-crash a memory-tight phone the instant
+     * a document is attached. `prepareForUpload` caps it to a screen-sized JPEG
+     * and never throws, falling back to the original if it cannot. A PDF passes
+     * through untouched.
+     */
+    const file = await prepareForUpload(original);
     /*
      * Built fresh for every send. A `FormData`'s file parts are consumed once
      * it has been posted, so a retry needs its own — and a retry is exactly
@@ -79,6 +102,7 @@ export const uploadService = {
       } as unknown as Blob);
 
       return apiClient.post<UploadedFile>(`${API_ORIGIN}/uploads`, form, {
+        ...(kind ? { params: { kind } } : {}),
         // Undefined, not omitted: this deletes the client's JSON default so
         // the runtime can write the boundary in.
         headers: { 'Content-Type': undefined },

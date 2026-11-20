@@ -129,8 +129,8 @@ describe('the delivery photo gallery', () => {
     // Not the customer's booking photo, and not the invoice.
     expect(byLabel(root, 'Replace Customer snap.jpg with a new photo')).toHaveLength(0);
     expect(byLabel(root, 'Replace Invoice 2231.pdf with a new photo')).toHaveLength(0);
-    // Delete stays at the tile's foot.
-    expect(byLabel(root, 'Delete Drop photo.jpg')).toHaveLength(1);
+    // Delete is a web-panel-only action now — the field app shows none.
+    expect(byLabel(root, 'Delete Drop photo.jpg')).toHaveLength(0);
 
     await act(async () => {
       replace[0].props.onPress();
@@ -138,12 +138,9 @@ describe('the delivery photo gallery', () => {
     expect(mockSheet.props?.target).toEqual({ mode: 'edit', doc: DOCS[0], step: 'source' });
   });
 
-  it('Delete opens straight on the confirmation', async () => {
+  it('offers no Delete — removing a shipment document is web-panel-only', () => {
     const { root } = renderSection();
-    await act(async () => {
-      byLabel(root, 'Delete Drop photo.jpg')[0].props.onPress();
-    });
-    expect(mockSheet.props?.target).toEqual({ mode: 'edit', doc: DOCS[0], step: 'delete' });
+    expect(byLabel(root, 'Delete Drop photo.jpg')).toHaveLength(0);
   });
 
   it('ends the grid with Add photo, filing a POD', async () => {

@@ -53,7 +53,7 @@ type TabItemProps = {
   focused: boolean;
   onPress: () => void;
   onLongPress: () => void;
-  /** Unread count rendered as a red dot on the Notify tab. */
+  /** Bookings awaiting approval, drawn as a red dot on the Bookings tab. */
   badge?: number;
 };
 
@@ -80,7 +80,16 @@ const TabItem = memo<TabItemProps>(
         onLongPress={onLongPress}
         accessibilityRole="tab"
         accessibilityState={{ selected: focused }}
-        accessibilityLabel={label}
+        /*
+         * The red dot is only a picture, so a screen reader heard plain
+         * "Bookings" with bookings waiting. The count goes into the label, as
+         * the dashboard's pending card words it.
+         */
+        accessibilityLabel={
+          badge && badge > 0
+            ? `${label}, ${badge} awaiting approval`
+            : label
+        }
         style={styles.tab}
       >
         <Animated.View style={[styles.dot, dotStyle]} />
@@ -108,7 +117,7 @@ const TabItem = memo<TabItemProps>(
 TabItem.displayName = 'TabItem';
 
 export type TabBarProps = BottomTabBarProps & {
-  /** Unread notification count, surfaced on the Notify tab. */
+  /** Bookings awaiting approval, surfaced as a dot on the Bookings tab. */
   unreadCount?: number;
 };
 
@@ -142,7 +151,10 @@ const TabBarComponent: React.FC<TabBarProps> = ({
   );
 
   return (
-    <View style={[styles.tabs, { paddingBottom: s(12) + insets.bottom }]}>
+    <View
+      accessibilityRole="tablist"
+      style={[styles.tabs, { paddingBottom: s(12) + insets.bottom }]}
+    >
       {state.routes.map((route, index) => {
         const { options } = descriptors[route.key];
         const label =

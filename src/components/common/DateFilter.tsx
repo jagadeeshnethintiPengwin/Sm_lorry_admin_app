@@ -36,7 +36,12 @@ const startOfMonth = (): Date => {
 };
 
 const PRESETS: Array<{ key: DatePreset; label: string; make: () => DateRange }> = [
-  { key: 'all', label: 'All', make: () => ALL_TIME },
+  /*
+   * Labelled as the web panel's `DateRangeFilter` labels them ("All time",
+   * "Last 7 days"…) so the office reads the same filter on both. The chips
+   * scroll sideways, so the longer words cost no room.
+   */
+  { key: 'all', label: 'All time', make: () => ALL_TIME },
   {
     key: 'today',
     label: 'Today',
@@ -44,12 +49,12 @@ const PRESETS: Array<{ key: DatePreset; label: string; make: () => DateRange }> 
   },
   {
     key: '7d',
-    label: '7 days',
+    label: 'Last 7 days',
     make: () => ({ from: iso(shift(6)), to: iso(new Date()), preset: '7d' }),
   },
   {
     key: '30d',
-    label: '30 days',
+    label: 'Last 30 days',
     make: () => ({ from: iso(shift(29)), to: iso(new Date()), preset: '30d' }),
   },
   {

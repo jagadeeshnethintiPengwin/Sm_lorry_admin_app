@@ -4,13 +4,19 @@ import {
   Linking,
   Modal,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import type { LayoutChangeEvent, ScrollViewInstance } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
+import {
+  SafeAreaProvider,
+  initialWindowMetrics,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import {
   CommonActions,
   useIsFocused,
@@ -79,11 +85,23 @@ import {
   exportTripInvoice,
   exportTripPdf,
   exportTripPod,
+  exportTripScan,
 } from '@services/tripReport.service';
 import { directionsService, type RoadRoute } from '@services/directions.service';
 import { openExternalUrl } from '@utils/openExternalUrl';
-import { truckOf } from '@utils/liveFleet';
+import {
+  lastSeenOf,
+  noSignalNote,
+  quietFeedLine,
+  signalOf,
+  trackingFixOf,
+  truckOf,
+} from '@utils/liveFleet';
+import { QuietNotice } from './tracking/ui';
+import { DriverAppCard } from '@components/fleet/DriverAppStatus';
+import { TripGpsSignals } from '@components/fleet/GpsSignalsPanel';
 import { arrivalLabel, distanceOf, kmProgress } from '@utils/distance';
+import { tripStatusLabel } from '@utils/tripPhase';
 import { deliveryReportOf } from '@utils/deliveryReport';
 import { scrollTargetY } from '@utils/scrollTarget';
 import {
@@ -304,9 +322,10 @@ export const TripDetailsScreen: React.FC = () => {
    * One request carries all of it: the trip, its booking, the vehicle, the
    * driver and the customer.
    */
-  const { data, loading, error, refetch } = useApi(
+  const { data, loading, refreshing, error, refetch } = useApi(
     () => tripService.get(tripId),
     [tripId],
+    { cacheKey: 'trip' },
   );
 
   const trip = (data ?? null) as Record<string, any> | null;
@@ -360,7 +379,23 @@ export const TripDetailsScreen: React.FC = () => {
     () => (live.data ?? []).find(t => t.tripId === tripId) ?? null,
     [live.data, tripId],
   );
-  const liveLoc = liveRow?.location ?? null;
+  /*
+   * The trip's own tracking read: its halts and route split below, and the
+   * last known spot when the board has none for it (a server before the
+   * contract dropped a stale point from the board but kept it here).
+   */
+  const trackingApi = useApi(() => tripService.tracking(tripId), [tripId]);
+  const feed = trackingFixOf(trackingApi.data);
+  const liveLoc =
+    liveRow?.location ?? (liveRow && feed.fix ? { lat: feed.fix.lat, lng: feed.fix.lng } : null);
+  /*
+   * Gone quiet: the lorry stays on the map at its last known spot, greyed
+   * and labelled with when it was last heard from, and the section says whose
+   * feed to chase — never an empty map or a "live" truck that is not.
+   */
+  const liveSignal = liveRow ? signalOf(liveRow) : 'none';
+  const lastSeenAt = (liveRow ? lastSeenOf(liveRow) : null) ?? feed.at;
+  const quietSource = liveRow?.source ?? feed.source;
   // The truck coloured, turned and badged by the board row, as on Live Tracking.
   const geoVehicle =
     liveLoc && registration && registration !== '—'
@@ -368,6 +403,7 @@ export const TripDetailsScreen: React.FC = () => {
           position: { latitude: liveLoc.lat, longitude: liveLoc.lng },
           reg: registration,
           ...truckOf(liveRow),
+          note: liveSignal === 'stale' ? noSignalNote(lastSeenAt) : null,
         }
       : null;
   const geoDriver =
@@ -417,7 +453,6 @@ export const TripDetailsScreen: React.FC = () => {
    * tracking endpoint rolls consecutive still fixes into halts; absent or empty
    * means the section self-hides.
    */
-  const trackingApi = useApi(() => tripService.tracking(tripId), [tripId]);
   const halts: Halt[] = useMemo(
     () =>
       Array.isArray(trackingApi.data?.halts) ? trackingApi.data.halts : [],
@@ -561,8 +596,7 @@ export const TripDetailsScreen: React.FC = () => {
   const [exporting, setExporting] = useState<ExportKind | null>(null);
   const [fullMap, setFullMap] = useState(false);
   const closeDialog = useCallback(() => setDialog(null), []);
-
-  const insets = useSafeAreaInsets();
+  const closeFullMap = useCallback(() => setFullMap(false), []);
 
   /**
    * Builds the trip report and hands it to the OS share sheet — an `.xlsx` the
@@ -649,6 +683,40 @@ export const TripDetailsScreen: React.FC = () => {
     [viewDocument],
   );
 
+  /**
+   * Downloads one filed paper as a PDF — the per-document Download the web
+   * panel offers. The server returns a stored PDF as-is or wraps an image scan
+   * onto a page, and the file lands in Downloads (Android) / Files (iOS). A
+   * failure is shown through the same dialog the rest of the screen uses.
+   */
+  const [downloadingDoc, setDownloadingDoc] = useState<string | null>(null);
+  const downloadTripDocument = useCallback(
+    async (doc: TripDocumentRow) => {
+      if (!trip) {
+        return;
+      }
+      setDownloadingDoc(doc.id);
+      try {
+        await exportTripScan(trip, doc.id, doc.name);
+      } catch (failure) {
+        setDialog({
+          tone: 'danger',
+          icon: 'alert-circle',
+          title: 'Could not download it',
+          message:
+            failure instanceof Error && failure.message
+              ? failure.message
+              : 'That document could not be downloaded. Try again.',
+          confirmLabel: 'Close',
+          onConfirm: () => setDialog(null),
+        });
+      } finally {
+        setDownloadingDoc(null);
+      }
+    },
+    [trip],
+  );
+
   /*
    * The trip's paperwork can be managed on every trip — completed and
    * cancelled ones included, the same as the web panel. Once delivered, the server records every change
@@ -715,6 +783,38 @@ export const TripDetailsScreen: React.FC = () => {
     }, IN_TRANSIT_REFRESH_MS);
     return () => clearInterval(timer);
   }, [isFocused, inTransit, refetch, refetchTracking, refetchLive]);
+
+  /*
+   * Pull to refresh. Only a trip on the road re-reads itself on a timer, so
+   * an office waiting on a scheduled run — or on a customer's confirmation
+   * or a paper being answered — had to leave the screen and come back to see
+   * it land. The spinner is the pull's own, cleared when the trip's re-read
+   * lands: tied to `refreshing` alone it would also spin on every
+   * half-minute tick and every return to the screen.
+   */
+  const [pulled, setPulled] = useState(false);
+  const refetchFinance = finance.refetch;
+  const pullToRefresh = useCallback(() => {
+    setPulled(true);
+    refetch();
+    refetchDocuments();
+    refetchRequests();
+    refetchTracking();
+    refetchLive();
+    refetchFinance();
+  }, [
+    refetch,
+    refetchDocuments,
+    refetchRequests,
+    refetchTracking,
+    refetchLive,
+    refetchFinance,
+  ]);
+  useEffect(() => {
+    if (!refreshing) {
+      setPulled(false);
+    }
+  }, [refreshing]);
 
   /** `RK` from `Ramesh Kumar`, for the avatar. */
   const initialsOf = (name: string) =>
@@ -844,7 +944,7 @@ export const TripDetailsScreen: React.FC = () => {
         title: 'Withdraw this request?',
         message: `${knownCustomer ?? 'The customer'} will stop being asked for the ${request.documentType}. You can request it again later.`,
         confirmLabel: 'Withdraw',
-        cancelLabel: 'Keep it',
+        cancelLabel: 'Keep request',
         onConfirm: () => runWithdraw(request),
       });
     },
@@ -907,9 +1007,11 @@ export const TripDetailsScreen: React.FC = () => {
   const customerDone = Boolean(customerConfirmedAt);
   // The driver's half is in by definition here; the customer's is the gate.
   const readyToComplete = awaitingCompletion && (customerDone || legacyDelivered);
-  const statusText: string = handedOver
-    ? 'Delivered · awaiting completion'
-    : String(trip?.status ?? '').replace('_', ' ');
+  /*
+   * From the timeline, not the status alone: the server sets IN_TRANSIT at
+   * Start, so a trip still driving out to load read "in transit" here.
+   */
+  const statusText: string = tripStatusLabel(trip);
 
   /*
    * The receiver at the drop — whom the booking named, and once the load is
@@ -1037,6 +1139,10 @@ export const TripDetailsScreen: React.FC = () => {
    * a handed-over or closed run has nobody left to rescue.
    */
   const onRoad = isLiveTrip(trip);
+  /* Scheduled or running, and not yet signed off by the office. */
+  const driverAppNeeded =
+    (trip?.status === 'SCHEDULED' || trip?.status === 'IN_TRANSIT') &&
+    !trip?.completionApprovedAt;
   const emergency = useMemo(
     () => (onRoad ? activeEmergency(trip?.events) : null),
     [onRoad, trip?.events],
@@ -1264,6 +1370,15 @@ export const TripDetailsScreen: React.FC = () => {
       }),
     [navigation, tripId, trip?.id, trip?.reference],
   );
+  /* The GPS signals panel's "View on route history". */
+  const openRouteHistory = useCallback(
+    () =>
+      navigation.navigate('RouteHistory', {
+        tripId: String(trip?.id ?? tripId),
+        reference: trip?.reference,
+      }),
+    [navigation, tripId, trip?.id, trip?.reference],
+  );
 
   const openFinance = useCallback(
     () =>
@@ -1322,6 +1437,13 @@ export const TripDetailsScreen: React.FC = () => {
         ref={scrollRef}
         onContentSizeChange={onContentSize}
         onLayout={onViewport}
+        refreshControl={
+          <RefreshControl
+            refreshing={pulled}
+            onRefresh={pullToRefresh}
+            tintColor={palette.navy}
+          />
+        }
       >
         {/*
           A screen that fetches has to say when it cannot.
@@ -1361,7 +1483,9 @@ export const TripDetailsScreen: React.FC = () => {
 
           <View style={styles.heroBody}>
             <View style={styles.heroHead}>
-              <Text style={styles.heroRef}>#{trip?.reference ?? '—'}</Text>
+              <Text style={styles.heroRef} numberOfLines={1}>
+                #{trip?.reference ?? '—'}
+              </Text>
               <View style={styles.heroChip}>
                 {/* Nothing is moving once it is handed over — no live dot. */}
                 {handedOver ? (
@@ -1369,7 +1493,7 @@ export const TripDetailsScreen: React.FC = () => {
                 ) : (
                   <BlinkDot color={palette.gold} size={5} />
                 )}
-                <Text style={styles.heroChipText}>
+                <Text style={styles.heroChipText} numberOfLines={1}>
                   {statusText.toUpperCase() || '—'}
                 </Text>
               </View>
@@ -1569,6 +1693,7 @@ export const TripDetailsScreen: React.FC = () => {
 
             <Pressable
               onPress={callDriver}
+              disabled={!driverMobile}
               accessibilityRole="button"
               accessibilityLabel={
                 driverMobile ? `Call ${driverName}` : 'No number on file'
@@ -1639,6 +1764,15 @@ export const TripDetailsScreen: React.FC = () => {
               <Icon name="check-circle-2" size={12} color={palette.green} />
               <Text style={styles.trackingNoteText}>{trackingNote}</Text>
             </View>
+          ) : null}
+          {/*
+            * The driver app, live — while the trip still needs it: until the
+            * office approves completion, not only until the hand-over. The
+            * lorry and driver stay on the trip while it awaits approval, and
+            * the web keeps the card that long (`TripProfile.tsx:3273-3276`).
+            */}
+          {driverAppNeeded ? (
+            <DriverAppCard driverId={tripDriverId} style={styles.driverApp} />
           ) : null}
 
           {/* The route watch and the halt alerts — what the office is being
@@ -1804,6 +1938,14 @@ export const TripDetailsScreen: React.FC = () => {
             coordinate (one typed in over the phone) the driver/vehicle map
             stands in, reading "not reported" when nothing is live. */}
         <Text style={[styles.section, styles.sectionGap]}>GEO LOCATION</Text>
+        {/* On the road with the feed gone quiet: when it last reported, and
+            what to do — the web trip page's words. */}
+        {canTrackLive(trip) && liveRow && liveSignal !== 'live' ? (
+          <QuietNotice
+            text={quietFeedLine(quietSource, lastSeenAt)}
+            style={styles.quietNotice}
+          />
+        ) : null}
         <DriverGeoMap
           driver={geoDriver}
           vehicle={geoVehicle}
@@ -1867,6 +2009,19 @@ export const TripDetailsScreen: React.FC = () => {
           />
         ) : null}
 
+        {/* GPS signals — what the driver's phone actually sent across the
+            trip: the newest signal, five-minute coverage hour by hour, every
+            gap and the log — once the trip has started. */}
+        {started ? (
+          <View style={styles.sectionGap}>
+            <TripGpsSignals
+              tripId={String(trip?.id ?? tripId)}
+              live={onRoad}
+              onOpenHistory={openRouteHistory}
+            />
+          </View>
+        ) : null}
+
         {/* Halts — where the lorry stopped along the way, with the driver's
             reason, place, time and photos. Self-hides when there are none. */}
         {halts.length > 0 ? (
@@ -1909,17 +2064,28 @@ export const TripDetailsScreen: React.FC = () => {
                       color={palette.green}
                       borderRadius={radius.lg}
                     />
+                    {/* The web panel's words. The approval time sat in the
+                        line under the heading only when no note was left, so
+                        a run closed with a note never said when. */}
                     <View style={styles.driverBody}>
-                      <Text style={styles.driverName}>Trip completed</Text>
+                      <Text style={styles.driverName}>
+                        Trip completed · approved {formatWhen(approvedAt)}
+                      </Text>
                       <Text style={styles.driverPhone}>
-                        {approvalNote ??
-                          `Approved by the office · ${formatWhen(approvedAt)}`}
+                        {approvalNote ||
+                          'The delivery paperwork was checked and this run closed by the office.'}
                       </Text>
                     </View>
                   </View>
                   {customerConfirmedAt ? (
                     <Text style={styles.custLine}>
                       Customer confirmed ✓ · {formatWhen(customerConfirmedAt)}
+                      {/* With a report the comment is part of it, below. */}
+                      {customerConfirmNote && !report ? (
+                        <Text style={styles.custNote}>
+                          {` — ${customerConfirmNote}`}
+                        </Text>
+                      ) : null}
                     </Text>
                   ) : null}
                   {/* The customer's remarks stay on the closed trip too; the
@@ -1954,7 +2120,7 @@ export const TripDetailsScreen: React.FC = () => {
                   ) : null}
                   <Text style={styles.checkIntro}>
                     {legacyDelivered
-                      ? 'Delivered before customer confirmation was needed — your approval alone closes it.'
+                      ? 'Delivered before customer confirmation was needed — the office approval alone closes it.'
                       : `Completes when the driver, the customer and the office have all signed off. Until then ${registration} and ${driverName} stay on this trip.`}
                   </Text>
 
@@ -2084,7 +2250,7 @@ export const TripDetailsScreen: React.FC = () => {
                           ? 'The customer reported a problem — read their report below before you complete the trip.'
                           : problem
                             ? 'The customer\u2019s problem is resolved — check the photos and papers below, then complete the trip.'
-                            : 'Check the photos and papers below, then complete the trip — the lorry and the driver are freed.'
+                            : 'Check the photos and papers below, then complete the trip — the lorry and the driver are freed and the booking closes.'
                         : 'Unlocks once the customer confirms.'
                     }
                   >
@@ -2128,6 +2294,8 @@ export const TripDetailsScreen: React.FC = () => {
           onRetry={refetchDocuments}
           openingId={openingDoc}
           onView={viewTripDocument}
+          onDownload={downloadTripDocument}
+          downloadingId={downloadingDoc}
           onChanged={onDocumentsChanged}
         />
 
@@ -2346,22 +2514,30 @@ export const TripDetailsScreen: React.FC = () => {
             loading={exporting === 'invoice'}
             disabled={exporting !== null}
             onPress={() => runExport('invoice')}
-            style={styles.btnGap}
+            style={delivered ? styles.btnGap : undefined}
           />
-          <Button
-            label="Delivery Proof"
-            variant="outline"
-            icon="clipboard-check"
-            iconSize={14}
-            flex={1}
-            padding={10}
-            fontSize={11}
-            gap={6}
-            borderColor={palette.border}
-            loading={exporting === 'pod'}
-            disabled={exporting !== null}
-            onPress={() => runExport('pod')}
-          />
+          {/*
+            * Only once the load has been handed over — the web shows its POD
+            * on `hasDelivery` (`TripProfile.tsx:3024-3039`). Before that there
+            * is nothing to prove, and the server refuses the file, so the
+            * button only ever led to an error.
+            */}
+          {delivered ? (
+            <Button
+              label="Delivery Proof"
+              variant="outline"
+              icon="clipboard-check"
+              iconSize={14}
+              flex={1}
+              padding={10}
+              fontSize={11}
+              gap={6}
+              borderColor={palette.border}
+              loading={exporting === 'pod'}
+              disabled={exporting !== null}
+              onPress={() => runExport('pod')}
+            />
+          ) : null}
         </View>
         </>
         ) : null}
@@ -2542,39 +2718,69 @@ export const TripDetailsScreen: React.FC = () => {
       <Modal
         visible={fullMap}
         animationType="slide"
-        onRequestClose={() => setFullMap(false)}
+        onRequestClose={closeFullMap}
         statusBarTranslucent
+        navigationBarTranslucent
       >
-        <View style={styles.fullWrap}>
-          <DriverGeoMap
-            interactive
-            topInset={insets.top}
-            driver={geoDriver}
-            vehicle={geoVehicle}
-            pickup={pickupCoord}
-            drop={dropCoord}
-            routeCoordinates={road?.path}
-            route={routeSplit}
-            distance={dist}
-            halts={halts}
-            style={styles.fullMap}
-          />
-          <Pressable
-            style={[styles.mapClose, { top: insets.top + s(12) }]}
-            onPress={() => setFullMap(false)}
-            accessibilityRole="button"
-            accessibilityLabel="Close full-screen map"
-          >
-            <Icon name="x" size={20} color={palette.navy} />
-          </Pressable>
-        </View>
+        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+          <FullMapFrame onClose={closeFullMap}>
+            {topInset => (
+              <DriverGeoMap
+                interactive
+                topInset={topInset}
+                driver={geoDriver}
+                vehicle={geoVehicle}
+                pickup={pickupCoord}
+                drop={dropCoord}
+                routeCoordinates={road?.path}
+                route={routeSplit}
+                distance={dist}
+                halts={halts}
+                style={styles.fullMap}
+              />
+            )}
+          </FullMapFrame>
+        </SafeAreaProvider>
       </Modal>
     </Screen>
   );
 };
 
+/**
+ * The full-screen map's window.
+ *
+ * A Modal is a window of its own, drawn edge to edge, so it measures its own
+ * safe area (a provider inside it) rather than borrowing the screen's. The
+ * insets used to come from the screen: the top was right by luck, but nothing
+ * lifted the bottom, so the Map | Satellite switch and the legend — pinned to
+ * the map's bottom edge — sat under the iPhone home indicator and the Android
+ * gesture bar, where a tap is a system swipe. The map now stops above it.
+ */
+const FullMapFrame: React.FC<{
+  onClose: () => void;
+  children: (topInset: number) => React.ReactNode;
+}> = ({ onClose, children }) => {
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={[styles.fullWrap, { paddingBottom: insets.bottom }]}>
+      {children(insets.top)}
+      <Pressable
+        style={[styles.mapClose, { top: insets.top + s(12) }]}
+        onPress={onClose}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityLabel="Close full-screen map"
+      >
+        <Icon name="x" size={20} color={palette.navy} />
+      </Pressable>
+    </View>
+  );
+};
+
 const styles = StyleSheet.create({
   routeRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  quietNotice: { marginBottom: s(8) },
+  driverApp: { marginTop: s(10) },
   routeBody: { flex: 1, minWidth: 0, marginLeft: s(11) },
   routeLabel: font(8, '800', { color: palette.slate500, letterSpacing: 0.8 }),
   routePlace: font(13, '800', { color: palette.navy }),
@@ -2627,10 +2833,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: s(8),
   },
-  heroRef: font(14, '800', { color: palette.white }),
+  heroRef: { ...font(14, '800', { color: palette.white }), marginRight: s(8) },
+  // `flexShrink` so the longest phase ("DELIVERED · AWAITING COMPLETION")
+  // truncates at a large system font size instead of running off the hero.
   heroChip: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 1,
     paddingVertical: s(4),
     paddingHorizontal: s(10),
     backgroundColor: alpha.gold20,
@@ -2641,6 +2850,7 @@ const styles = StyleSheet.create({
   heroChipText: {
     ...font(8, '800', { color: palette.gold, letterSpacing: 1 }),
     marginLeft: s(5),
+    flexShrink: 1,
   },
   heroRoute: { flexDirection: 'row', alignItems: 'center' },
   // `flexShrink: 1` so a long place truncates instead of pushing the arrow and
@@ -2806,6 +3016,8 @@ const styles = StyleSheet.create({
     ...font(9, '800', { color: palette.green }),
     marginTop: s(8),
   },
+  // The office's note for the customer, run on after the tick.
+  custNote: font(9, '500', { color: palette.slate500 }),
   /* The completion checklist — margins, not `gap`, for the column spacing. */
   checkIntro: {
     ...font(9, '500', { color: palette.slate500, lineHeight: 1.4 }),

@@ -34,8 +34,12 @@ const SectionLabelComponent: React.FC<SectionLabelProps> = ({
   paddingHorizontal,
   style,
 }) => {
+  /*
+   * Beside `right` the label may shrink (and wrap) rather than push the meta
+   * off the edge of a narrow phone: a Text in a row does not shrink by default.
+   */
   const label = (
-    <Text style={[styles.label, { color }]}>
+    <Text style={[styles.label, { color }, right ? styles.labelInRow : null]}>
       {children}
       {hint ? <Text style={[styles.hint, hintStyle]}>{` ${hint}`}</Text> : null}
     </Text>
@@ -81,6 +85,7 @@ const styles = StyleSheet.create({
     ...typography.sectionLabel,
     textTransform: 'uppercase',
   },
+  labelInRow: { flexShrink: 1, marginRight: s(8) },
   hint: {
     ...typography.caption,
     color: palette.slate500,

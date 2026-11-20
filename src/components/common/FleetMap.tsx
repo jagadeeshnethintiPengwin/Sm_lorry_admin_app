@@ -19,28 +19,30 @@ import {
 } from 'react-native';
 import MapView, {
   Marker,
-  Polyline,
   PROVIDER_GOOGLE,
   PROVIDER_DEFAULT,
   Region,
+  type MapPressEvent,
 } from 'react-native-maps';
 
 import {
   ClusterMarker,
   EndPin,
+  LineSticker,
   PathLines,
   StopPin,
   TrailDot,
   TruckMarker,
   useMarkerSnapshot,
 } from '@components/map';
+import { SignalLayer, useSignalDots } from '@components/map/SignalLayer';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
+import type { MapSignalPoint, MapSignals } from '@utils/gpsSignals';
 import { FLEET_TONE, type FleetTone } from '@utils/liveFleet';
 import {
-  arrowSpacingKm,
   clusterMarkers,
   clusterZoomRegion,
   movementBearing,
@@ -51,9 +53,9 @@ import {
   type MarkerCluster,
   type PathPoint,
 } from '@utils/mapGraphics';
-import type { RouteSplit } from '@utils/routeSplit';
+import type { TwoToneLine } from '@utils/routeSplit';
 
-import { TwoToneRoute } from './TwoToneRoute';
+import { TwoToneLines } from './TwoToneRoute';
 
 /**
  * The tracking map — Live Fleet (22) and Live Trip Track (21).
@@ -62,10 +64,10 @@ import { TwoToneRoute } from './TwoToneRoute';
  * web panel's furniture (the SMT map spec, `components/map`): a truck seen
  * from above per vehicle, turned the way it faces and coloured by what it is
  * doing, a badge on its corner for the feed that placed it and the plate
- * beneath. Recorded paths (a unit's day, a replay trail) as one line on a
- * white sticker, a trip's planned road in two colours (driven / to go) and
- * pins (pickup, drop, numbered stops, the ends of a trail, the driver) are
- * drawn under the trucks.
+ * beneath. A trip's or a unit's line in the two SMT colours — completed
+ * (driven) and to complete (the planned road still ahead), each on a white
+ * casing, nothing else on it — a replay's trails, and pins (pickup, drop,
+ * numbered stops, the ends of a trail, the driver) are drawn under the trucks.
  *
  * Built to sit full screen under floating chrome: `insets` says how much of
  * each edge the chrome covers, and every fit and every "centre on this lorry"
@@ -99,35 +101,34 @@ export type FleetVehicle = {
   source?: 'tracker' | 'app' | 'last-known' | null;
   /** The replay colours each lorry's plate to match its trail. */
   plateColor?: string;
-};
-
-/** A planned road on the map — the directions line for a trip with no stored road. */
-export type MapLine = {
-  id: string;
-  coordinates: LatLng[];
-  color: string;
-  width?: number;
-  /** A navy casing under the line, as the trip map draws its road. */
-  casing?: boolean;
+  /**
+   * A line under the truck, always shown — a quiet lorry's
+   * `No signal · last seen 20:09` (`noSignalNote`). Pass `tone: 'no_signal'`
+   * and `heading: 0` with it: grey, and facing nowhere it is known to go.
+   */
+  note?: string | null;
 };
 
 /**
- * A path actually driven — a unit's day, a replay trail — drawn as recorded,
- * on the white sticker, with its GPS silences dashed or dotted (`PathLines`).
+ * A planned road on the map — the directions line for a trip with no stored
+ * road: drawn as road still to complete, on the white casing.
+ */
+export type MapLine = {
+  id: string;
+  coordinates: LatLng[];
+  /** The to-complete slate unless given. */
+  color?: string;
+};
+
+/**
+ * A recorded path — a replay's trail — as one unbroken line on the white
+ * casing (`PathLines`): no dots, dashes or arrows.
  */
 export type MapPath = {
   id: string;
   points: PathPoint[];
-  /** Blue unless a replay gives each lorry its own colour. */
+  /** The completed blue unless a replay gives each lorry its own colour. */
   color?: string;
-  /** Indexes where the payload says a hole in the readings begins. */
-  breaks?: number[];
-  /** Stepped back under a trip's two-colour road: one thin see-through line. */
-  faint?: { color: string; width: number } | null;
-  /** The dots across a hole — the line's colour unless given (the live map: slate). */
-  gapColor?: string;
-  /** White arrows along the driven stretches, ~110 points apart at any zoom. */
-  arrows?: boolean;
 };
 
 export type MapPinKind =
@@ -178,13 +179,14 @@ export type FleetMapHandle = {
 export type FleetMapProps = {
   vehicles: FleetVehicle[];
   lines?: MapLine[];
-  /** Recorded paths, drawn over the planned road and under the pins. */
+  /** Recorded paths — a replay's trails — drawn under the pins. */
   paths?: MapPath[];
   /**
-   * A trip's planned road cut at its progress — dark blue where the lorry has
-   * been, navy where it still has to go. Drawn over `lines`.
+   * The trip's or unit's line in its two colours: completed (driven) and to
+   * complete (the planned road still ahead) — `twoToneLine`. Drawn over
+   * `lines`.
    */
-  route?: RouteSplit | null;
+  twoTone?: TwoToneLine | null;
   pins?: MapPin[];
   /** Fixed height; omit to fill the parent (full screen). */
   height?: number;
@@ -211,8 +213,18 @@ export type FleetMapProps = {
   onPinPress?: (pin: MapPin) => void;
   /** The pin whose card is open: ringed, so it stands out. */
   highlightedPinId?: string | null;
-  /** The trip's road stepped back — faded under a route history drawn over it. */
-  routeMuted?: boolean;
+  /**
+   * A route history's GPS points — a dot per fix, the optional "Show GPS
+   * points" diagnostic (`SignalLayer`). Null draws none.
+   */
+  signals?: MapSignals | null;
+  /** The dot whose card is open — ringed. */
+  pickedSignal?: MapSignalPoint | null;
+  /**
+   * A tap on the map while `signals` are drawn: the dot it landed on, or
+   * null when it hit none.
+   */
+  onSignalPress?: (point: MapSignalPoint | null) => void;
   mapType?: 'standard' | 'hybrid';
   showsTraffic?: boolean;
   /** Only when location permission is already granted — never prompts here. */
@@ -386,7 +398,7 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
       vehicles,
       lines = NO_LINES,
       paths = NO_PATHS,
-      route = null,
+      twoTone = null,
       pins = NO_PINS,
       height,
       insets = NO_INSETS,
@@ -396,7 +408,9 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
       plates = 'zoomed',
       onPinPress,
       highlightedPinId = null,
-      routeMuted = false,
+      signals = null,
+      pickedSignal = null,
+      onSignalPress,
       mapType = 'standard',
       showsTraffic = false,
       showsUserLocation = false,
@@ -446,7 +460,7 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
     const [initialRegion] = useState<Region>(() => initialRegionOf(vehicles));
     /*
      * What the map shows now, from each settled camera move, and its size —
-     * what the bubbles, the arrows' spacing and the plates are worked out
+     * what the bubbles, the GPS dots' size and the plates are worked out
      * from. Once per gesture, not per frame.
      */
     const [region, setRegion] = useState<Region>(initialRegion);
@@ -459,7 +473,7 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
      * noise; the truck alone says where each lorry is.
      */
     const zoomedIn = region.latitudeDelta < PLATE_ZOOM_DELTA;
-    const arrowKm = useMemo(() => arrowSpacingKm(region, mapSize), [region, mapSize]);
+    const { dots, scale, hit } = useSignalDots(signals, region, mapSize);
     const grouped = useMemo(
       () =>
         cluster
@@ -670,8 +684,16 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
           loadingEnabled
           loadingBackgroundColor={palette.screenBg}
           loadingIndicatorColor={palette.gold}
-          onPress={() => {
+          onPress={(event: MapPressEvent) => {
             setPickedPin(null);
+            /*
+             * Circles cannot be tapped, so a tap is matched to the nearest GPS
+             * dot drawn. Android reports a marker's tap here too
+             * (`marker-press`) — that one belongs to the marker.
+             */
+            if (onSignalPress && signals && event.nativeEvent.action !== 'marker-press') {
+              onSignalPress(hit(event.nativeEvent.coordinate));
+            }
             onMapPress?.();
           }}
           onUserLocationChange={
@@ -688,44 +710,33 @@ const FleetMapComponent = forwardRef<FleetMapHandle, FleetMapProps>(
               : undefined
           }
         >
-          {lines.map(line =>
-            line.coordinates.length > 1 ? (
-              <React.Fragment key={line.id}>
-                {line.casing ? (
-                  <Polyline
-                    coordinates={line.coordinates}
-                    strokeColor="rgba(13,38,71,0.35)"
-                    strokeWidth={s((line.width ?? 3) + 3)}
-                    lineCap="round"
-                    lineJoin="round"
-                  />
-                ) : null}
-                <Polyline
-                  coordinates={line.coordinates}
-                  strokeColor={line.color}
-                  strokeWidth={s(line.width ?? 3)}
-                  lineCap="round"
-                  lineJoin="round"
-                />
-              </React.Fragment>
-            ) : null,
-          )}
-
-          {route ? <TwoToneRoute route={route} mapReady={mapReady} muted={routeMuted} /> : null}
-
-          {/* Recorded paths over the planned road — what was actually driven. */}
-          {paths.map(path => (
-            <PathLines
-              key={path.id}
-              points={path.points}
-              breaks={path.breaks}
-              color={path.color}
-              faint={path.faint}
-              gapColor={path.gapColor}
-              arrowSpacingKm={path.arrows ? arrowKm : null}
-              mapReady={mapReady}
+          {lines.map(line => (
+            <LineSticker
+              key={line.id}
+              coordinates={line.coordinates}
+              tone="toComplete"
+              color={line.color}
             />
           ))}
+
+          {/* The two-colour line: to complete under, completed over. */}
+          <TwoToneLines line={twoTone} />
+
+          {/* A replay's recorded trails — one clean line each. */}
+          {paths.map(path => (
+            <PathLines key={path.id} points={path.points} color={path.color} />
+          ))}
+
+          {/* A route history's GPS points, over its line and under the pins. */}
+          {signals ? (
+            <SignalLayer
+              dots={dots}
+              signals={signals}
+              scale={scale}
+              picked={pickedSignal}
+              mapReady={mapReady}
+            />
+          ) : null}
 
           {pins.map(pin => (
             <PinMarker
@@ -790,6 +801,7 @@ const VehicleTruck: React.FC<{
       plate={vehicle.registration}
       showPlate={showPlate}
       plateColor={vehicle.plateColor}
+      note={vehicle.note}
       selected={selected}
       mapReady={mapReady}
       /*
@@ -804,7 +816,7 @@ const VehicleTruck: React.FC<{
        * No `title`: it popped the platform's own callout bubble over the truck
        * on every tap, repeating the plate the selected card already spells out.
        */
-      accessibilityLabel={`${vehicle.registration}, ${FLEET_TONE[vehicle.tone].label}`}
+      accessibilityLabel={`${vehicle.registration}, ${vehicle.note ?? FLEET_TONE[vehicle.tone].label}`}
     />
   );
 });

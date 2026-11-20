@@ -8,7 +8,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import LinearGradient from 'react-native-linear-gradient';
+// The New-Architecture-safe wrapper — see Gradient.tsx for why not the raw lib.
+import { Gradient as LinearGradient } from '@components/common/Gradient';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -136,12 +137,18 @@ export const DocumentsScreen: React.FC = () => {
    * match on page six is found without scrolling to it.
    */
   const term = query.trim();
-  const { hasMore, loading, loadingMore, loadMore } = list;
+  const { hasMore, loading, loadingMore, loadMore, error: listError } = list;
+  /*
+   * Stops at a failed page. A failure leaves `hasMore` true and flips
+   * `loadingMore` back off, which re-ran this effect straight into another
+   * request — on a dropped connection the search fired page reads back to back
+   * for as long as it was typed. The error and its TRY AGAIN show instead.
+   */
   useEffect(() => {
-    if (term && hasMore && !loading && !loadingMore) {
+    if (term && hasMore && !loading && !loadingMore && !listError) {
       loadMore();
     }
-  }, [term, hasMore, loading, loadingMore, loadMore, list.items.length]);
+  }, [term, hasMore, loading, loadingMore, listError, loadMore, list.items.length]);
 
   const visible = useMemo(
     () => (term ? list.items.filter(d => matchesArchiveSearch(d, term)) : list.items),

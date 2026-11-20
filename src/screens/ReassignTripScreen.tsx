@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -27,6 +27,7 @@ import type { RootStackParamList } from '@navigation/types';
 import { driverService, tripService, vehicleService } from '@services/fleet.service';
 import { useApi } from '@hooks/useApi';
 import { driverPapers, vehiclePapers } from '@utils/fleetPapers';
+import { tripStatusLabel } from '@utils/tripPhase';
 import {
   REPLACEMENT_WORDS,
   assignmentHistory,
@@ -298,9 +299,10 @@ export const ReassignTripScreen: React.FC = () => {
       />
 
       <Content>
+        {/* A failed re-read keeps the trip on screen. */}
         <ListState
           loading={trip.loading}
-          error={trip.error}
+          error={data ? null : trip.error}
           empty={!trip.loading && !trip.error && !data}
           what="trip"
           emptyIcon="truck"
@@ -312,8 +314,11 @@ export const ReassignTripScreen: React.FC = () => {
           !live ? (
             <Card padding={14} style={styles.settled}>
               <Icon name="alert-circle" size={18} color={palette.red} />
+              {/* Said by phase, not status: a handed-over trip is still
+                  IN_TRANSIT and read "is in transit and can no longer be
+                  reassigned", which contradicted itself. */}
               <Text style={styles.settledText}>
-                #{reference} is {status.replace('_', ' ').toLowerCase()} and can
+                #{reference} is {tripStatusLabel(data).toLowerCase()} and can
                 no longer be reassigned.
               </Text>
             </Card>
@@ -359,6 +364,35 @@ export const ReassignTripScreen: React.FC = () => {
                     Vehicles: {history.vehicles.join(', ')}
                   </Text>
                 </Card>
+              ) : null}
+
+              {/* The free lists failing to load left the pickers holding only
+                  "Keep …" — read as nobody being free, with no way to ask
+                  again. */}
+              {roster.error || fleet.error ? (
+                <Pressable
+                  onPress={() => {
+                    if (roster.error) {
+                      roster.refetch();
+                    }
+                    if (fleet.error) {
+                      fleet.refetch();
+                    }
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading the free drivers and vehicles"
+                  style={({ pressed }) => [styles.listError, pressed && styles.pressed]}
+                >
+                  <Icon name="alert-circle" size={14} color={palette.red} />
+                  <Text style={styles.listErrorText}>
+                    {roster.error && fleet.error
+                      ? 'Could not load the free drivers and vehicles.'
+                      : roster.error
+                        ? 'Could not load the free drivers.'
+                        : 'Could not load the free vehicles.'}{' '}
+                    Tap to try again.
+                  </Text>
+                </Pressable>
               ) : null}
 
               <Card padding={14} style={styles.card}>
@@ -538,6 +572,22 @@ const styles = StyleSheet.create({
     flex: 1,
     marginLeft: s(10),
   },
+  listError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: s(11),
+    marginBottom: s(10),
+    borderRadius: 8,
+    backgroundColor: palette.redTint,
+    borderWidth: 1,
+    borderColor: palette.redSoft,
+  },
+  listErrorText: {
+    ...font(10, '700', { color: palette.redDark, lineHeight: 1.4 }),
+    flex: 1,
+    marginLeft: s(8),
+  },
+  pressed: { opacity: 0.8 },
   warn: { backgroundColor: palette.goldTint, marginTop: s(2) },
   warnText: font(10, '700', { color: palette.goldText }),
 });

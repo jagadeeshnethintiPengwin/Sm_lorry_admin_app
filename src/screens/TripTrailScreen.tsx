@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,6 +18,7 @@ import type { RouteProp } from '@react-navigation/native';
 
 import {
   AppHeader,
+  Button,
   Card,
   Content,
   DateField,
@@ -24,13 +26,13 @@ import {
   ListState,
   Screen,
 } from '@components/index';
-import { EndPin, PathLines, TrailDot, TruckMarker } from '@components/map';
+import { EndPin, PathLines, StopPin, TrailDot, TruckMarker } from '@components/map';
 import { palette } from '@theme/colors';
 import { font } from '@theme/fonts';
 import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 import type { RootStackParamList } from '@navigation/types';
-import { tripService } from '@services/fleet.service';
+import { tripService, type Halt } from '@services/fleet.service';
 import { tripOpsService } from '@services/tripOps.service';
 import { useApi } from '@hooks/useApi';
 import {
@@ -39,8 +41,15 @@ import {
   runDays,
   trailSummary,
 } from '@utils/dayTrail';
-import { lastBearing, truckColour, type PathPoint } from '@utils/mapGraphics';
+import {
+  lastBearing,
+  stopLabel,
+  stopNumbers,
+  truckColour,
+  type PathPoint,
+} from '@utils/mapGraphics';
 import { dayLabel, istToday } from './tracking/helpers';
+import { readHalts } from './tracking/hooks';
 
 /**
  * LOCATION BY DAY — one day of a trip's GPS fixes, the web panel's Tracking
@@ -48,7 +57,7 @@ import { dayLabel, istToday } from './tracking/helpers';
  *
  * The replay plays the whole run back; this answers the other question the
  * office is asked — "where was it on Tuesday afternoon?" — with that day's
- * path (the blue line every SMT map draws, dotted across a GPS silence), the
+ * path (the clean "Completed" blue line every SMT map draws, nothing on it), the
  * first fix and the lorry at the last, with their times, and the trips that
  * ran. The
  * days the trip was on the road are one tap each; any other day is a date
@@ -88,12 +97,25 @@ export const TripTrailScreen: React.FC = () => {
     }
   }, [day, record, today]);
 
+  /*
+   * Each answer carries the day it was asked for, and only the day on show is
+   * drawn: `useApi` keeps its last data through a new read, so a slow — or
+   * failed — read for a newly picked day left the previous day's path on the
+   * map, and its fix count in the card, under the new day's name.
+   */
   const trail = useApi(
     () =>
-      day ? tripOpsService.dayTrail(String(record?.id ?? tripId), day) : Promise.resolve(null),
+      day
+        ? tripOpsService
+            .dayTrail(String(record?.id ?? tripId), day)
+            .then(read => ({ day, read }))
+        : Promise.resolve(null),
     [tripId, day],
   );
-  const fixes = useMemo(() => trail.data?.fixes ?? [], [trail.data]);
+  const shown = trail.data && trail.data.day === day ? trail.data.read : null;
+  /** The day on show is still being read — a first read, or a retry after a failure. */
+  const trailBusy = Boolean(day) && (trail.loading || (trail.refreshing && !shown));
+  const fixes = useMemo(() => shown?.fixes ?? [], [shown]);
   const first = fixes[0] ?? null;
   const last = fixes[fixes.length - 1] ?? null;
   /* The fixes, timed — so a silence reads as a hole, not a road driven. */
@@ -141,6 +163,25 @@ export const TripTrailScreen: React.FC = () => {
     });
   }, [mapReady, frame]);
 
+  /*
+   * The trip's halts — where the lorry sat still too long — pinned as on
+   * every SMT map (the web's "Location on" map pins the same, from the same
+   * tracking read). A failed read pins nothing; the day's path still shows.
+   */
+  const tracking = useApi(() => tripService.tracking(tripId), [tripId]);
+  const rawHalts = tracking.data?.halts;
+  const halts = useMemo<Halt[]>(() => readHalts(rawHalts), [rawHalts]);
+  const haltNumbers = useMemo(() => stopNumbers(halts, halt => halt.startedAt), [halts]);
+
+  const refetchTrip = trip.refetch;
+  const refetchTrail = trail.refetch;
+  const refetchTracking = tracking.refetch;
+  const refresh = () => {
+    refetchTrip();
+    refetchTrail();
+    refetchTracking();
+  };
+
   const chosenIsRunDay = days.includes(day);
 
   return (
@@ -152,7 +193,17 @@ export const TripTrailScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content padding={12} safeBottom>
+      <Content
+        padding={12}
+        safeBottom
+        refreshControl={
+          <RefreshControl
+            refreshing={trip.refreshing || trail.refreshing}
+            onRefresh={refresh}
+            tintColor={palette.navy}
+          />
+        }
+      >
         <ListState
           loading={trip.loading && !record}
           error={record ? null : trip.error}
@@ -231,6 +282,18 @@ export const TripTrailScreen: React.FC = () => {
                 ) : null}
                 {/* The lorry where the day's fixes end — grey: a position on
                     file, not one being reported now. */}
+                {/* Numbered oldest first, as every halt list numbers them. */}
+                {halts.map((halt, index) => (
+                  <StopPin
+                    key={`halt:${halt.startedAt}:${index}`}
+                    coordinate={{ latitude: halt.lat, longitude: halt.lng }}
+                    text={String(haltNumbers[index])}
+                    ongoing={halt.ongoing}
+                    mapReady={mapReady}
+                    zIndex={6}
+                    accessibilityLabel={`Halt ${haltNumbers[index]}, ${stopLabel(halt)}`}
+                  />
+                ))}
                 {last && last !== first ? (
                   <TruckMarker
                     coordinate={{ latitude: last.latitude, longitude: last.longitude }}
@@ -243,11 +306,11 @@ export const TripTrailScreen: React.FC = () => {
                   />
                 ) : null}
               </MapView>
-              {trail.loading ? (
+              {!day ? null : trailBusy ? (
                 <View style={styles.mapBadge}>
                   <Text style={styles.mapBadgeText}>Loading {dayLabel(day, today)}…</Text>
                 </View>
-              ) : !fixes.length ? (
+              ) : trail.error && !shown ? null : !fixes.length ? (
                 <View style={styles.mapBadge}>
                   <Text style={styles.mapBadgeText}>
                     No GPS fixes on {dayLabel(day, today)}
@@ -260,14 +323,35 @@ export const TripTrailScreen: React.FC = () => {
               <View style={styles.summaryRow}>
                 <Icon name="history" size={15} color={palette.navy} />
                 <Text style={styles.summary}>
-                  {trail.error ? trail.error : trailSummary(trail.data ?? null)}
+                  {trail.error
+                    ? trail.error
+                    : trailBusy
+                      ? `Loading ${dayLabel(day, today)}…`
+                      : trailSummary(shown)}
                 </Text>
               </View>
-              <Text style={styles.trips}>
-                {trail.data?.trips.length
-                  ? `Trips that ran: ${trail.data.trips.map(r => `#${r}`).join(', ')}`
-                  : 'No trip ran on this day'}
-              </Text>
+              {trail.error ? (
+                // The failure used to be a dead end — no way to ask again.
+                <Button
+                  label="Try again"
+                  variant="outline"
+                  icon="refresh-cw"
+                  iconSize={13}
+                  padding={8}
+                  fontSize={11}
+                  gap={6}
+                  borderColor={palette.border}
+                  onPress={refetchTrail}
+                  style={styles.retry}
+                />
+              ) : (
+                // The web "Location on" card's words: "Trips: #A, #B".
+                <Text style={styles.trips}>
+                  {shown?.trips.length
+                    ? `Trips: ${shown.trips.map(r => `#${r}`).join(', ')}`
+                    : 'No trip ran on this day'}
+                </Text>
+              )}
             </Card>
           </>
         ) : null}
@@ -323,4 +407,5 @@ const styles = StyleSheet.create({
     ...font(9.5, '600', { color: palette.slate500 }),
     marginTop: s(6),
   },
+  retry: { marginTop: s(10) },
 });

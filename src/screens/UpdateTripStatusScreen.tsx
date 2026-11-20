@@ -1,6 +1,18 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  useNavigation,
+  usePreventRemove,
+  useRoute,
+} from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
@@ -10,6 +22,7 @@ import {
   Callout,
   Card,
   Content,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   ImageSourceSheet,
   Input,
@@ -33,6 +46,7 @@ import { PickupDocuments } from './pickup/PickupDocuments';
 import { HaltSettingsCard } from '@components/trips/HaltSettingsCard';
 import { useFleetHaltMinutes } from '@components/inputs/HaltAlertsPicker';
 import { deliveryRemarks } from '@utils/officeForms';
+import { tripStatusLabel } from '@utils/tripPhase';
 import { PhotoSourceSheet } from './pickup/PhotoSourceSheet';
 import {
   PICKUP_DOC_TYPES,
@@ -171,6 +185,14 @@ export const UpdateTripStatusScreen: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
+  /*
+   * Held on the screen while a save is running. The header's back arrow was
+   * already a no-op then, but Android's back button and the iOS swipe still
+   * left mid-upload — photos half filed on the trip, the pickup or the
+   * delivery never confirmed, and nothing on screen to retry from.
+   */
+  usePreventRemove(busy, () => undefined);
+
   const data = (trip.data ?? null) as Record<string, any> | null;
   const reference: string = data?.reference ?? '';
   const status: string = data?.status ?? '';
@@ -183,7 +205,10 @@ export const UpdateTripStatusScreen: React.FC = () => {
   const handedOver = status === 'IN_TRANSIT' && Boolean(data?.deliveredAt);
   const meta = handedOver
     ? { label: 'Delivered · awaiting completion', color: palette.green }
-    : (STATUS_META[status] ?? { label: status, color: palette.slate500 });
+    : status === 'IN_TRANSIT'
+      ? // Set at Start: a trip not yet loaded is heading to, or at, its pickup.
+        { label: tripStatusLabel(data), color: palette.gold }
+      : (STATUS_META[status] ?? { label: status, color: palette.slate500 });
   const live = (status === 'SCHEDULED' || status === 'IN_TRANSIT') && !handedOver;
   /*
    * The load is on board once the pickup milestone is on the timeline — the
@@ -322,7 +347,9 @@ export const UpdateTripStatusScreen: React.FC = () => {
          */
         for (const [i, file] of files.entries()) {
           setProgress(`Uploading ${i + 1} of ${files.length}…`);
-          const stored = await uploadService.upload(file);
+          // Named, so the proof of delivery stays off the public file domain
+          // — an office upload with no kind is stored as public.
+          const stored = await uploadService.upload(file, { kind: 'POD' });
           await tripService.attachDocument(tripId, {
             name: file.fileName || `POD-${reference}-${i + 1}.jpg`,
             kind: 'POD',
@@ -466,7 +493,10 @@ export const UpdateTripStatusScreen: React.FC = () => {
             try {
               let stored = photo.stored;
               if (!stored) {
-                const sent = await uploadService.upload(photo.file);
+                // Named (e-way bill, invoice…), so the paper stays private.
+                const sent = await uploadService.upload(photo.file, {
+                  kind: photo.kind,
+                });
                 stored = { url: sent.url, size: sent.size };
                 patchPhoto(photo.id, { stored });
               }
@@ -556,16 +586,29 @@ export const UpdateTripStatusScreen: React.FC = () => {
         onBackPress={busy ? () => undefined : navigation.goBack}
       />
 
-      {/* The pickup step runs long: it scrolls clear of the keyboard (iOS;
-          Android resizes the window) and of the gesture bar. */}
+      {/*
+        The pickup step runs long: it scrolls clear of the keyboard and of the
+        gesture bar. iOS insets the scroll view for the keyboard by itself
+        (`automaticallyAdjustKeyboardInsets`); Android does not resize an
+        edge-to-edge window for it, so there an avoiding view lifts the page
+        instead — enabled on Android only, so iOS is not lifted twice. See
+        `FORM_KEYBOARD_BEHAVIOR`.
+      */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+        enabled={Platform.OS === 'android'}
+      >
       <Content
         safeBottom
         automaticallyAdjustKeyboardInsets
         keyboardDismissMode="on-drag"
       >
+        {/* A failed re-read (after a halt-alert change) keeps the trip on
+            screen rather than stacking an error above it. */}
         <ListState
           loading={trip.loading}
-          error={trip.error}
+          error={data ? null : trip.error}
           empty={!trip.loading && !trip.error && !data}
           what="trip"
           emptyIcon="truck"
@@ -658,7 +701,9 @@ export const UpdateTripStatusScreen: React.FC = () => {
                   {podFiles.length ? (
                     <Pressable
                       hitSlop={10}
+                      disabled={busy}
                       onPress={() => setPodFiles([])}
+                      accessibilityRole="button"
                       accessibilityLabel="Remove proof of delivery"
                     >
                       <Icon name="x" size={16} color={palette.slate500} />
@@ -709,16 +754,24 @@ export const UpdateTripStatusScreen: React.FC = () => {
                 />
                 {/* Says where the figure came from, so a booked weight is
                     not mistaken for one somebody put on a weighbridge. */}
+                {/* Compared as numbers, as the web panel does — "12.50"
+                    is the booked 12.5 — and a changed figure still shows
+                    what was booked. */}
                 {!declaredWeight ? (
                   <Text style={styles.fieldHint}>
                     Not on the booking — leave blank if unknown.
                   </Text>
-                ) : loadedWeight.trim() === declaredWeight ? (
+                ) : loadedWeight.trim() !== '' &&
+                  readTons(loadedWeight) === Number(declaredWeight) ? (
                   <Text style={styles.fieldHint}>
                     Declared on the booking — change it if the actual load
                     differs.
                   </Text>
-                ) : null}
+                ) : (
+                  <Text style={styles.fieldHint}>
+                    The booking declared {declaredWeight} t.
+                  </Text>
+                )}
 
                 <PickupDocuments
                   staged={staged}
@@ -781,6 +834,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
                       onPress={() =>
                         setStaged(prev => prev.filter(p => p.kind !== 'OTHER'))
                       }
+                      accessibilityRole="button"
                       accessibilityLabel="Remove loading photos"
                     >
                       <Icon name="x" size={16} color={palette.slate500} />
@@ -883,7 +937,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
                 <Text style={styles.kicker}>CANCEL TRIP</Text>
                 <Input
                   label="Reason"
-                  placeholder="Why is this trip being cancelled?"
+                  placeholder="e.g. Customer postponed the load"
                   value={reason}
                   onChangeText={setReason}
                   multiline
@@ -908,8 +962,10 @@ export const UpdateTripStatusScreen: React.FC = () => {
               <Card padding={14} style={styles.card}>
                 <Text style={styles.kicker}>CHANGE STATUS</Text>
                 {status === 'SCHEDULED' ? (
+                  /* "Ongoing" is the web's name for a loaded trip; Start
+                     only sets In Transit — the web's label says so. */
                   <Button
-                    label="Start Trip · Ongoing"
+                    label="Start trip · set In Transit"
                     variant="gold"
                     icon="arrow-right"
                     onPress={askStart}
@@ -984,6 +1040,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
           </>
         ) : null}
       </Content>
+      </KeyboardAvoidingView>
 
       <ImageSourceSheet
         visible={pickTarget === 'photos' || pickTarget === 'pod'}
@@ -1045,6 +1102,7 @@ export const UpdateTripStatusScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   card: { marginBottom: s(10) },
   kicker: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),

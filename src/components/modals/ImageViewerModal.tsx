@@ -22,7 +22,7 @@ import {
 } from 'react-native-safe-area-context';
 
 import { Icon } from '@components/common/Icon';
-import { authedImageSource, resolveMediaUrl } from '@utils/mediaUrl';
+import { authedImageSource } from '@utils/mediaUrl';
 import { openExternalUrl } from '@utils/openExternalUrl';
 import {
   pageAtOffset,
@@ -190,6 +190,9 @@ const PagerPage: React.FC<{
     [image.uri],
   );
   const label = image.label ? `${title ?? 'Document'} · ${image.label}` : title ?? 'Document preview';
+  // A side with no link at all can never finish loading — say so rather than
+  // spin over an empty page.
+  const broken = failed || !source;
 
   if (image.isPdf) {
     return (
@@ -218,6 +221,10 @@ const PagerPage: React.FC<{
           source={source}
           style={styles.image}
           resizeMode="contain"
+          // Downsample to the screen during decode: a full-resolution scan
+          // decoded at its own size can be tens of MB as a bitmap and crash
+          // the viewer on a large document.
+          resizeMethod="resize"
           onLoadStart={() => setLoading(true)}
           onLoadEnd={() => setLoading(false)}
           onError={() => {
@@ -228,11 +235,11 @@ const PagerPage: React.FC<{
         />
       ) : null}
 
-      {loading && !failed ? (
+      {loading && !broken ? (
         <ActivityIndicator size="large" color={palette.gold} style={styles.spinner} />
       ) : null}
 
-      {failed ? (
+      {broken ? (
         <View style={styles.error} pointerEvents="none">
           <Icon name="alert-circle" size={22} color={palette.white} />
           <Text style={styles.errorText}>That scan could not be loaded.</Text>
@@ -256,6 +263,7 @@ const Pager: React.FC<{
   visible: boolean;
   onClose: () => void;
 }> = ({ images, title, visible, onClose }) => {
+  const insets = useSafeAreaInsets();
   const [stage, setStage] = useState({ width: 0, height: 0 });
   const [index, setIndex] = useState(0);
   // Back to the front each time the sheet opens or its set changes.
@@ -308,9 +316,16 @@ const Pager: React.FC<{
         ) : null}
       </View>
 
-      {/* Front / Back — tap to show that side; the active one is lit. */}
+      {/* Front / Back — tap to show that side; the active one is lit, and
+          the strip stays clear of the home indicator — the stage above is
+          measured, so it simply gives up the room. */}
       {images.length > 1 ? (
-        <View style={styles.tabs}>
+        <View
+          style={[
+            styles.tabs,
+            { marginBottom: Math.max(s(28), insets.bottom + s(12)) },
+          ]}
+        >
           {images.map((image, i) => (
             <Pressable
               key={`${i}-${image.uri}`}
@@ -598,10 +613,21 @@ const ViewerBody: React.FC<ImageViewerModalProps> = ({
     setFailed(false);
   }, [uri, visible]);
 
-  // The same resolve the rest of the app uses at an `<Image source>`: a
-  // `/uploads/…` link the backend stamped against its internal host is re-based
-  // onto the public API origin the handset can actually reach.
-  const source = resolveMediaUrl(uri) ?? uri ?? undefined;
+  /*
+   * The same source the rest of the app uses at an `<Image>`: a `/uploads/…`
+   * link the backend stamped against its internal host is re-based onto the
+   * public API origin the handset can actually reach, and it carries the
+   * session token. This path used to send the bare URL — fine for a signed
+   * link, but a raw `/uploads/…` scan (which `/uploads` serves only to a
+   * token) failed here while the same file opened in the Front / Back pager,
+   * which already sent it.
+   */
+  const source = useMemo(
+    () => authedImageSource(uri) ?? (uri ? { uri } : undefined),
+    [uri],
+  );
+  // No link at all: nothing will ever load, so the failure shows at once.
+  const broken = failed || !source;
 
   return (
     <View style={[styles.scrim, { paddingTop: insets.top }]}>
@@ -646,9 +672,12 @@ const ViewerBody: React.FC<ImageViewerModalProps> = ({
           <View style={styles.stage} pointerEvents="box-none">
             {source && !failed ? (
               <Image
-                source={{ uri: source }}
+                source={source}
                 style={styles.image}
                 resizeMode="contain"
+                // Downsample to the screen during decode — a large scan at full
+                // bitmap size can run the viewer out of memory.
+                resizeMethod="resize"
                 onLoadStart={() => setLoading(true)}
                 onLoadEnd={() => setLoading(false)}
                 onError={() => {
@@ -659,7 +688,7 @@ const ViewerBody: React.FC<ImageViewerModalProps> = ({
               />
             ) : null}
 
-            {loading && !failed ? (
+            {loading && !broken ? (
               <ActivityIndicator
                 size="large"
                 color={palette.gold}
@@ -667,7 +696,7 @@ const ViewerBody: React.FC<ImageViewerModalProps> = ({
               />
             ) : null}
 
-            {failed ? (
+            {broken ? (
               <View style={styles.error} pointerEvents="none">
                 <Icon name="alert-circle" size={22} color={palette.white} />
                 <Text style={styles.errorText}>That scan could not be loaded.</Text>

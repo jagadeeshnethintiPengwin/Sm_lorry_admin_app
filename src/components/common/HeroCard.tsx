@@ -58,12 +58,23 @@ const HeroCardComponent: React.FC<HeroCardProps> = ({
   style,
   contentStyle,
 }) => (
-  <LinearGradient
-    colors={colors as string[]}
-    start={start}
-    end={end}
+  /*
+   * The gradient is painted as an absolute-fill background behind a plain,
+   * padded `View`, not used as the container itself.
+   *
+   * `react-native-linear-gradient` 2.8.3 ships no Fabric component, so on the
+   * New Architecture it runs through the legacy-interop layer — and on iOS
+   * that layer ignores the gradient view's own padding and mislays its
+   * children (the customer and driver apps' heroes rendered with their
+   * contents bleeding out of the corners and clipped off the edge). A normal
+   * `View` owns the padding and the children here, which Fabric lays out
+   * correctly; the first stop doubles as its solid backing so nothing flashes
+   * before the gradient paints. Identical on Android.
+   */
+  <View
     style={[
       styles.card,
+      colors.length > 0 ? { backgroundColor: colors[0] } : null,
       {
         borderRadius: s(borderRadius),
         marginBottom: s(marginBottom),
@@ -73,11 +84,18 @@ const HeroCardComponent: React.FC<HeroCardProps> = ({
       style,
     ]}
   >
+    <LinearGradient
+      colors={colors as string[]}
+      start={start}
+      end={end}
+      style={StyleSheet.absoluteFill}
+      pointerEvents="none"
+    />
     {glows.map((glow, i) => (
       <RadialGlow key={`glow-${i}`} {...glow} />
     ))}
     <View style={[styles.content, contentStyle]}>{children}</View>
-  </LinearGradient>
+  </View>
 );
 
 const styles = StyleSheet.create({

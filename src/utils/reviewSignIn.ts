@@ -1,11 +1,19 @@
 /**
- * Settings → Security → the app-review number, and where two-step codes go.
+ * Settings → Security → the app-review number, the test numbers, where
+ * two-step codes go, and the session rules — the web panel's section
+ * (`settings/ReviewSignIn.tsx`, `lib/settings.ts`).
  *
  * One customer or driver mobile signs in to the apps with a fixed code instead
  * of a texted one — what Play Store and App Store reviewers need, since they
- * cannot receive an Indian SMS. The API refuses a code anybody would try first,
- * so the rules are mirrored here and the generator never offers one it would
- * refuse.
+ * cannot receive an Indian SMS — and up to ten more test numbers do the same
+ * with a code each, for the office's own test logins.
+ *
+ * A simple code (a run or a repeat — 123456, 111111) is allowed: the owner
+ * decided on 2026-10-10 that a test account may use one, and the API takes it.
+ * This file used to refuse one as "too easy to guess", which blocked a save
+ * the server would have accepted. Now the screen says what a simple code
+ * means, as the web card does, and leaves the choice to the office. The
+ * generator still never offers one.
  */
 
 /** Where two-step sign-in codes go — `TWO_STEP_DELIVERIES` on the server. */
@@ -27,21 +35,26 @@ export const DEFAULT_TWO_STEP_PHONE = '+919704563679';
 export type RandomIndex = (max: number) => number;
 
 /**
- * A run, a repeat, or a straight sequence — the API's `guessableCode`, which
- * also refuses the "log" SMS mode's fixed 123456.
+ * A run, a repeat, or a straight sequence (123456, 111111, 987654) —
+ * anybody's first guess. Allowed, but said: see `SIMPLE_CODE_NOTE`.
  */
 export function guessableCode(code: string): boolean {
   return (
-    /^(\d)\1{5}$/.test(code) ||
-    '0123456789'.includes(code) ||
-    '9876543210'.includes(code)
+    /^\d{6}$/.test(code) &&
+    (/^(\d)\1{5}$/.test(code) ||
+      '0123456789'.includes(code) ||
+      '9876543210'.includes(code))
   );
 }
 
-/** Six digits the API will accept. */
+/** Six digits — all the API asks of a fixed code. */
 export function isReviewCode(code: string): boolean {
-  return /^\d{6}$/.test(code) && !guessableCode(code);
+  return /^\d{6}$/.test(code);
 }
+
+/** What a simple code costs, said where it is chosen — the web card's words. */
+export const SIMPLE_CODE_NOTE =
+  'Simple code — anyone who tries this number with it can open the account. Use it only for a test account with no real customer data.';
 
 /**
  * The platform's secure generator when it has one, `Math.random` otherwise —
@@ -63,7 +76,7 @@ const defaultRandom: RandomIndex = max => {
   return Math.floor(Math.random() * max);
 };
 
-/** A fresh six-digit code, drawn again until it is not guessable. */
+/** A fresh six-digit code, drawn again until it is not a simple one. */
 export function randomReviewCode(random: RandomIndex = defaultRandom): string {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const code = String(random(1_000_000)).padStart(6, '0');
@@ -96,9 +109,9 @@ export type ReviewState =
 /**
  * Whether the review number is set up, and what is wrong if it is half done.
  *
- * Nothing typed is simply off — not a problem. A number with no valid code, or
- * a code the server would refuse, is named so the owner can fix it before Save
- * is refused.
+ * Nothing typed is simply off — not a problem. A number with no 6-digit code
+ * is named so the owner can fix it before Save is refused. A simple code is
+ * on — the screen shows `SIMPLE_CODE_NOTE` beside it, it does not refuse it.
  */
 export function reviewState(phoneDigits: string, code: string): ReviewState {
   if (!phoneDigits && !code) {
@@ -107,32 +120,115 @@ export function reviewState(phoneDigits: string, code: string): ReviewState {
   if (!nationalMobile(phoneDigits)) {
     return { on: false, problem: 'Enter a 10-digit mobile number.' };
   }
-  if (!/^\d{6}$/.test(code)) {
+  if (!isReviewCode(code)) {
     return { on: false, problem: 'The code must be 6 digits.' };
-  }
-  if (guessableCode(code)) {
-    return {
-      on: false,
-      problem:
-        'That code is too easy to guess — press Generate for a random one.',
-    };
   }
   return { on: true, problem: null };
 }
+
+// ------------------------------------------------------------ test numbers
+
+/** How many test numbers the API keeps — `MAX_REVIEW_ACCOUNTS` on the server. */
+export const MAX_TEST_NUMBERS = 10;
+
+/** One test number as the screen holds it: ten national digits and a code. */
+export type TestNumberRow = { phone: string; code: string };
+
+/** As stored and sent: the phone canonical, `+919876543211`. */
+export type ReviewAccount = { phone: string; code: string };
+
+/** The stored list → the screen's rows, ignoring anything malformed. */
+export function testNumbersOf(stored: unknown): TestNumberRow[] {
+  if (!Array.isArray(stored)) {
+    return [];
+  }
+  return stored
+    .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+    .map(row => ({
+      phone: nationalMobile(typeof row.phone === 'string' ? row.phone : ''),
+      code: typeof row.code === 'string' ? row.code.replace(/\D/g, '').slice(0, 6) : '',
+    }))
+    .slice(0, MAX_TEST_NUMBERS);
+}
+
+/**
+ * What is wrong with one row, in the web card's words, or null when it signs
+ * in. A blank row is not a problem — it is dropped on save, as the API drops
+ * it. A number already listed (here, or as the review number) is named.
+ */
+export function testNumberProblem(
+  rows: readonly TestNumberRow[],
+  index: number,
+  reviewPhone: string,
+): string | null {
+  const row = rows[index];
+  if (!row || (!row.phone && !row.code)) {
+    return null;
+  }
+  const national = nationalMobile(row.phone);
+  if (!national) {
+    return 'Enter a 10-digit mobile number.';
+  }
+  if (!isReviewCode(row.code)) {
+    return 'The code must be 6 digits.';
+  }
+  const duplicate =
+    national === nationalMobile(reviewPhone) ||
+    rows.some((other, i) => i < index && nationalMobile(other.phone) === national);
+  return duplicate ? 'This number is already listed.' : null;
+}
+
+/** The first row that cannot be saved, as "Test number 2: …", or null. */
+export function testNumbersProblem(
+  rows: readonly TestNumberRow[],
+  reviewPhone: string,
+): string | null {
+  for (let i = 0; i < rows.length; i += 1) {
+    const problem = testNumberProblem(rows, i, reviewPhone);
+    if (problem) {
+      return `Test number ${i + 1}: ${problem}`;
+    }
+  }
+  return rows.length > MAX_TEST_NUMBERS
+    ? `Up to ${MAX_TEST_NUMBERS} test numbers can sign in with a fixed code.`
+    : null;
+}
+
+/** The rows as `reviewAccounts`, canonical, blank rows left out. */
+export function reviewAccountsBody(rows: readonly TestNumberRow[]): ReviewAccount[] {
+  return rows
+    .filter(row => row.phone || row.code)
+    .map(row => ({ phone: `+91${nationalMobile(row.phone)}`, code: row.code }));
+}
+
+// ------------------------------------------------------------ session rules
+
+/** The web panel's `SESSION_TIMEOUTS`, in its words. */
+export const SESSION_TIMEOUTS: readonly string[] = [
+  '30 minutes',
+  '2 hours',
+  '8 hours',
+  '24 hours',
+];
+
+/** The web panel's default session timeout. */
+export const DEFAULT_SESSION_TIMEOUT = '8 hours';
 
 /** What the "Share with reviewers" sheet carries — the web panel's copy text. */
 export const reviewerNote = (national: string, code: string): string =>
   `Mobile: ${national}\nOTP: ${code}`;
 
 /**
- * The security section's body for `PUT /settings/security`.
+ * The security section's body for `PUT /settings/security` — the web panel's
+ * section: two-step sign-in and where its codes go, the review number and the
+ * test numbers, the session timeout and the IP allowlist.
  *
- * Only the fields this screen owns. The server merges a section field by
- * field, so session timeout and the IP allowlist — which the phone does not
- * edit — keep whatever the panel stored. The review pair travels together
- * because the server refuses a number without its code in the same request,
- * and is left out entirely for an account that is not shown it (`review:
- * false`), so saving two-step from such an account cannot clear it.
+ * The review pair travels together because the server refuses a number
+ * without its code in the same request; it and the test numbers are left out
+ * entirely for an account that is not shown them (`review: false`), so saving
+ * two-step from such an account cannot clear them. The session fields are
+ * sent only when the screen has them (an older stored section may not), and
+ * the server merges the section field by field either way.
  */
 export function securityBody(
   input: {
@@ -141,6 +237,9 @@ export function securityBody(
     twoStepPhone: string;
     reviewPhone: string;
     reviewCode: string;
+    testNumbers?: readonly TestNumberRow[];
+    sessionTimeout?: string;
+    ipAllowlist?: string;
   },
   options: { review: boolean } = { review: true },
 ): {
@@ -149,6 +248,9 @@ export function securityBody(
   twoStepPhone: string;
   reviewPhone?: string;
   reviewCode?: string;
+  reviewAccounts?: ReviewAccount[];
+  sessionTimeout?: string;
+  ipAllowlist?: string;
 } {
   const security = nationalMobile(input.twoStepPhone);
   const review = nationalMobile(input.reviewPhone);
@@ -165,7 +267,16 @@ export function securityBody(
       ? {
           reviewPhone: review ? `+91${review}` : '',
           reviewCode: review ? input.reviewCode : '',
+          ...(input.testNumbers
+            ? { reviewAccounts: reviewAccountsBody(input.testNumbers) }
+            : {}),
         }
+      : {}),
+    ...(input.sessionTimeout !== undefined
+      ? { sessionTimeout: input.sessionTimeout }
+      : {}),
+    ...(input.ipAllowlist !== undefined
+      ? { ipAllowlist: input.ipAllowlist.trim() }
       : {}),
   };
 }

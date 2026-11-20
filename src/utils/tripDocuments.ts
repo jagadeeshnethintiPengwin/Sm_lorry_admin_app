@@ -5,8 +5,8 @@
  *
  * Everything the screen decides lives here so it can be tested without a
  * phone: which kinds exist and what they are called, which documents may be
- * changed at all (the trip's own — never the customer's booking scans, which
- * the server refuses), what a new one is named, what an edit actually sends,
+ * changed at all (every paper on the consignment — the booking's own too, as
+ * on the web panel), what a new one is named, what an edit actually sends,
  * and what the office is told afterwards.
  *
  * The server stays the authority (`POST /trips/:id/documents`,
@@ -15,6 +15,21 @@
  *
  * Pure: no React, no network.
  */
+
+/**
+ * Whether the mobile app may delete a shipment (trip or booking) document.
+ *
+ * Off on the handset by design: in the field the office can add, replace,
+ * rename and retype a consignment's papers, but removing one outright is a
+ * desk decision left to the web admin panel, where it stays available. This is
+ * a deliberate mobile-only divergence from the web (owner, 2026-10-21), not a
+ * parity gap — so it is one switch here rather than scattered edits, and both
+ * delete surfaces (the tile's Delete and the edit sheet's Delete) read it.
+ *
+ * The server still enforces nothing extra; this only hides the field app's
+ * entry points. Flip to `true` to restore delete on mobile.
+ */
+export const SHIPMENT_DOC_DELETE_ENABLED = false;
 
 /** The kinds a trip document can be filed under — the backend's `DocumentKind`. */
 export const TRIP_DOC_KINDS = [
@@ -107,10 +122,13 @@ export type TripDocumentRow = Record<string, unknown> & {
   sizeBytes: number;
   createdAt: string | null;
   /**
-   * Filed on this trip, so the office can replace, rename, re-type or delete
-   * it. The customer's booking-time scans are theirs: view only.
+   * The office can replace, rename, re-type or delete it. Every paper on the
+   * consignment is — the booking's own included, through the trip's routes,
+   * as the web panel offers them. Only without a trip id is there no route to
+   * send a change on.
    */
   editable: boolean;
+  /** Filed on this trip, or carried over from the booking it was made from. */
   origin: 'trip' | 'booking';
 };
 
@@ -136,8 +154,13 @@ const timeOf = (value: unknown): number => {
  * `listed` is `GET /documents?tripId=` — the trip's own papers and the
  * customer's booking scans, each carrying its `tripId`. The trip record's
  * embedded `documents` / `booking.documents` (older servers) are merged in.
- * A paper is the trip's own — editable — when it carries this trip's id or
- * came in the trip's own list.
+ * A paper is the trip's own when it carries this trip's id or came in the
+ * trip's own list; the rest came with the booking.
+ *
+ * Both kinds are editable. The booking's papers used to be view only because
+ * the trip routes refused them ("That document is not on this trip"); the API
+ * now accepts them there, as the web panel has always offered. Should an older
+ * server still refuse one, the sheet shows its message as written.
  */
 export function tripDocumentsOf(input: {
   tripId: string;
@@ -154,8 +177,8 @@ export function tripDocumentsOf(input: {
       fromTrip || (tripId !== '' && row.tripId != null && String(row.tripId) === tripId);
     const existing = byId.get(id);
     if (existing) {
-      if (ownTrip && !existing.editable) {
-        byId.set(id, { ...existing, editable: true, origin: 'trip' });
+      if (ownTrip && existing.origin !== 'trip') {
+        byId.set(id, { ...existing, origin: 'trip' });
       }
       return;
     }
@@ -168,7 +191,7 @@ export function tripDocumentsOf(input: {
       kind,
       sizeBytes: Number.isFinite(size) && size > 0 ? size : 0,
       createdAt: typeof row.createdAt === 'string' ? row.createdAt : null,
-      editable: ownTrip,
+      editable: tripId !== '',
       origin: ownTrip ? 'trip' : 'booking',
     });
   };

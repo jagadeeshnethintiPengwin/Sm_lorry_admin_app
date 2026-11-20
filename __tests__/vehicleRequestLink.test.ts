@@ -13,7 +13,10 @@ describe('vehicle request notification links', () => {
     });
   });
 
-  it('leaves a bare list link as text', () => {
-    expect(notificationTarget('/vehicle-requests')).toBeNull();
+  it('opens the requests list for a bare list link, as the web does', () => {
+    expect(notificationTarget('/vehicle-requests')).toEqual({
+      screen: 'VehicleRequests',
+      params: undefined,
+    });
   });
 });

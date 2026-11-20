@@ -18,21 +18,38 @@ export type SearchGroup =
   | 'Bookings'
   | 'Documents';
 
+/**
+ * The live trip a result leads to — on a vehicle, trip, booking or driver
+ * result whose lorry is scheduled or on the road — for its one-tap "Track".
+ * Null (or absent, on an older server) when there is nothing live to watch.
+ */
+export type SearchHitLive = {
+  tripId: string;
+  reference?: string | null;
+  vehicleId?: string | null;
+  registration?: string | null;
+  status?: string | null;
+};
+
 export type SearchHit = {
   id: string;
   group: SearchGroup;
   title: string;
   subtitle: string;
   href: string;
+  live?: SearchHitLive | null;
 };
 
-/** The order the groups are listed in — the web panel's. */
+/**
+ * The order the groups are listed in — the web panel's: what an operator
+ * searching a plate or a reference is after first, then the people.
+ */
 export const SEARCH_GROUPS: readonly SearchGroup[] = [
   'Vehicles',
-  'Drivers',
-  'Customers',
   'Trips',
   'Bookings',
+  'Drivers',
+  'Customers',
   'Documents',
 ];
 

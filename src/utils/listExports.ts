@@ -6,6 +6,7 @@
  * from the rows the office has loaded: the export says what the list says.
  */
 import { distanceOf, kmProgress, type DistanceSource } from './distance';
+import { tripStatusLabel } from './tripPhase';
 
 export type Table = { headers: string[]; rows: string[][] };
 
@@ -15,21 +16,18 @@ const rec = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown): string =>
   value == null ? '' : String(value).trim();
 
-/** A trip's status as the list names it — handed over reads as such. */
+/**
+ * A trip's status as the list names it — handed over reads as such, and a
+ * started trip that has not loaded yet is not "in transit" (see `tripPhase`).
+ */
 export function tripStatusText(trip: unknown): string {
   const t = rec(trip);
-  const status = text(t.status).toUpperCase();
-  if (status === 'IN_TRANSIT' && t.deliveredAt) {
-    return 'Delivered · awaiting completion';
-  }
-  return (
-    {
-      IN_TRANSIT: 'In transit',
-      SCHEDULED: 'Scheduled',
-      DELIVERED: 'Delivered',
-      CANCELLED: 'Cancelled',
-    }[status] ?? status
-  );
+  return tripStatusLabel({
+    status: text(t.status).toUpperCase(),
+    deliveredAt: t.deliveredAt,
+    events: t.events,
+    distance: t.distance,
+  });
 }
 
 export function tripsTable(trips: readonly unknown[]): Table {

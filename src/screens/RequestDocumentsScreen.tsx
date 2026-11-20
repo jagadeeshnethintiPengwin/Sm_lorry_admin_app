@@ -1,5 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -13,6 +20,7 @@ import {
   FieldError,
   FieldLabel,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   Icon,
   Input,
   Screen,
@@ -76,10 +84,11 @@ export const RequestDocumentsScreen: React.FC = () => {
   const { tripId, reference, customerName } = useRoute<Rt>().params;
   const customer = customerName?.trim() || 'the customer';
 
-  const { data: history, refetch: refetchHistory } = useApi(
-    () => tripService.documentRequestHistory(tripId),
-    [tripId],
-  );
+  const {
+    data: history,
+    error: historyError,
+    refetch: refetchHistory,
+  } = useApi(() => tripService.documentRequestHistory(tripId), [tripId]);
 
   const [picked, setPicked] = useState<string[]>([]);
   const [custom, setCustom] = useState<string[]>([]);
@@ -220,13 +229,43 @@ export const RequestDocumentsScreen: React.FC = () => {
         onBackPress={navigation.goBack}
       />
 
-      <Content>
+      {/*
+        The note sits low on the page, above the footer. On iOS the scroll
+        view insets itself for the keyboard (`automaticallyAdjustKeyboardInsets`);
+        Android does not resize an edge-to-edge window for it, so there the
+        page and its footer rise in an avoiding view instead — enabled on
+        Android only, so iOS is not lifted twice. See `FORM_KEYBOARD_BEHAVIOR`.
+      */}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
+        enabled={Platform.OS === 'android'}
+      >
+      <Content automaticallyAdjustKeyboardInsets keyboardDismissMode="on-drag">
         {/* WHAT */}
         <Text style={styles.section}>
           DOCUMENTS <Text style={styles.star}>*</Text>
         </Text>
         <Card padding={12}>
           <Text style={styles.lead}>What does {customer} need to share?</Text>
+          {/* Without the history no paper reads "Requested", so one already
+              waiting on the customer would look free to ask for again. */}
+          {historyError && !history ? (
+            <Pressable
+              onPress={refetchHistory}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading the document requests"
+              style={({ pressed }) => [
+                styles.historyRetry,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Icon name="alert-circle" size={13} color={palette.red} />
+              <Text style={styles.historyRetryText}>
+                Could not load the requests. Tap to try again.
+              </Text>
+            </Pressable>
+          ) : null}
           <View style={styles.chips}>
             {QUICK_TYPES.map(type => {
               const requested = pending.has(keyOf(type));
@@ -289,7 +328,10 @@ export const RequestDocumentsScreen: React.FC = () => {
                   accessibilityLabel={`Remove ${type}`}
                   style={[styles.chip, styles.chipOn]}
                 >
-                  <Text style={[styles.chipTextOn, styles.chipTextFirst]}>
+                  <Text
+                    style={[styles.chipTextOn, styles.chipTextFirst, styles.chipLabel]}
+                    numberOfLines={2}
+                  >
                     {type}
                   </Text>
                   <View style={styles.chipX}>
@@ -306,7 +348,10 @@ export const RequestDocumentsScreen: React.FC = () => {
                 style={[styles.chip, styles.chipLocked]}
               >
                 <Icon name="clock" size={11} color={palette.slate400} />
-                <Text style={[styles.chipText, styles.chipTextLocked]}>
+                <Text
+                  style={[styles.chipText, styles.chipTextLocked, styles.chipLabel]}
+                  numberOfLines={2}
+                >
                   {type}
                 </Text>
                 <Text style={styles.chipTag}>Requested</Text>
@@ -388,6 +433,7 @@ export const RequestDocumentsScreen: React.FC = () => {
           onPress={send}
         />
       </Footer>
+      </KeyboardAvoidingView>
 
       <ConfirmDialog
         visible={dialog !== null}
@@ -404,6 +450,7 @@ export const RequestDocumentsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   section: {
     ...font(9, '800', { color: palette.red, letterSpacing: 1 }),
     marginBottom: s(8),
@@ -423,6 +470,9 @@ const styles = StyleSheet.create({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
+    // A typed paper can run to 60 characters — wider than a 360dp phone's
+    // card. The chip stops at the card's edge and its label wraps.
+    maxWidth: '100%',
     paddingVertical: s(5),
     paddingHorizontal: s(10),
     borderRadius: radius.full,
@@ -432,6 +482,7 @@ const styles = StyleSheet.create({
     marginRight: s(7),
     marginBottom: s(8),
   },
+  chipLabel: { flexShrink: 1 },
   chipOn: { borderColor: palette.gold, backgroundColor: palette.goldTint },
   chipLocked: {
     borderColor: palette.border,
@@ -447,6 +498,18 @@ const styles = StyleSheet.create({
     marginLeft: s(5),
   },
   chipX: { marginLeft: s(5) },
+
+  historyRetry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: s(10),
+  },
+  historyRetryText: {
+    ...font(10, '600', { color: palette.slate500 }),
+    flex: 1,
+    marginLeft: s(6),
+  },
+  pressed: { opacity: 0.7 },
 
   otherLabel: { marginTop: s(4) },
   otherRow: { flexDirection: 'row', alignItems: 'center' },

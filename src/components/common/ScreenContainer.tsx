@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { createContext, memo, useCallback, useRef } from 'react';
 import {
   ScrollView,
   ScrollViewProps,
@@ -73,6 +73,19 @@ export type ContentProps = ScrollViewProps & {
   ref?: React.Ref<ScrollViewInstance>;
 };
 
+/**
+ * Scrolls a field inside the form's `Content` to the top of what can be seen.
+ *
+ * For a field whose answer appears *below* it — `PlaceInput`'s suggestions.
+ * Android scrolls a focused field only until it clears the keyboard, which
+ * leaves it on the last visible line with its list drawn behind the keyboard
+ * and the form's footer: an operator typing "Vijayawada" in New Trip saw no
+ * suggestions at all, and a place typed but never picked was saved with no
+ * coordinates. Null outside a `Content`, where there is nothing to scroll.
+ */
+export type RevealInScroll = (target: { measureLayout?: unknown } | null) => void;
+export const ScrollRevealContext = createContext<RevealInScroll | null>(null);
+
 const ContentComponent: React.FC<ContentProps> = ({
   children,
   padding = 12,
@@ -84,28 +97,85 @@ const ContentComponent: React.FC<ContentProps> = ({
   ...rest
 }) => {
   const insets = useSafeAreaInsets();
+  // Our own handle on the scroll view, alongside the one a screen passes in.
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
+  const setRefs = useCallback(
+    (node: ScrollViewInstance | null) => {
+      scrollRef.current = node;
+      if (typeof ref === 'function') {
+        ref(node);
+      } else if (ref) {
+        (ref as React.RefObject<ScrollViewInstance | null>).current = node;
+      }
+    },
+    [ref],
+  );
+  const reveal = useCallback<RevealInScroll>(target => {
+    const scroll = scrollRef.current;
+    const inner = scroll?.getInnerViewRef?.();
+    const measure = (target as {
+      measureLayout?: (
+        relativeTo: unknown,
+        onSuccess: (x: number, y: number) => void,
+        onFail?: () => void,
+      ) => void;
+    } | null)?.measureLayout;
+    if (!scroll || !inner || typeof measure !== 'function') {
+      return;
+    }
+    measure.call(
+      target,
+      inner,
+      (_x, y) => scroll.scrollTo({ y: Math.max(0, y - s(8)), animated: true }),
+      () => undefined,
+    );
+  }, []);
   return (
-    <ScrollView
-      ref={ref}
-      style={[styles.content, { backgroundColor }, style]}
-      contentContainerStyle={[
-        {
-          padding: s(padding),
-          paddingBottom: safeBottom ? insets.bottom + s(padding) : s(padding),
-        },
-        contentStyle,
-      ]}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-      {...rest}
-    >
-      {children}
-    </ScrollView>
+    <ScrollRevealContext.Provider value={reveal}>
+      <ScrollView
+        ref={setRefs}
+        style={[styles.content, { backgroundColor }, style]}
+        contentContainerStyle={[
+          {
+            padding: s(padding),
+            paddingBottom: safeBottom ? insets.bottom + s(padding) : s(padding),
+          },
+          contentStyle,
+        ]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        {...rest}
+      >
+        {children}
+      </ScrollView>
+    </ScrollRevealContext.Provider>
   );
 };
 
 export const Content = memo(ContentComponent);
 Content.displayName = 'Content';
+
+/**
+ * How a form's `KeyboardAvoidingView` keeps its fields and its footer above
+ * the keyboard: `padding`, on BOTH platforms.
+ *
+ * The forms used to pass `padding` on iOS and nothing on Android, trusting
+ * `windowSoftInputMode="adjustResize"` to shrink the window instead. That
+ * stopped being true on Android 15 and later. The app targets SDK 36, so the
+ * OS draws it edge to edge (React Native switches that on by itself — see
+ * `updateEdgeToEdgeFeatureFlag` in its WindowUtil), and an edge-to-edge window
+ * is not resized for the keyboard: the keyboard arrives as an inset and is
+ * simply drawn over the bottom of the screen. With no behaviour on Android the
+ * avoiding view did nothing, and the keyboard covered the lower fields and the
+ * Save / Send footer on exactly the phones the office buys today.
+ *
+ * `padding` is harmless where the window does still resize (Android 14 and
+ * older): the view works the overlap out from its own frame against the top of
+ * the keyboard, and a window that has already shrunk leaves no overlap, so it
+ * adds nothing. `BottomSheet` and the document sheets already avoid the
+ * keyboard this way on both platforms.
+ */
+export const FORM_KEYBOARD_BEHAVIOR = 'padding' as const;
 
 /**
  * The sticky action bar that ends most screens:

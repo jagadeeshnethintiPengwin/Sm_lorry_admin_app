@@ -48,10 +48,16 @@ const toIso = (d: Date): string =>
     d.getDate(),
   ).padStart(2, '0')}`;
 
-/** `2026-09-29` → that day at local midnight; anything else as the Date parser reads it. */
+/**
+ * `2026-09-29` → that day at local midnight; anything else as the Date parser
+ * reads it — and today when it cannot be read at all. The native picker is
+ * handed this as its starting day, and an Invalid Date (a NaN timestamp) is
+ * no day a native calendar can open on.
+ */
 const fromIso = (iso: string): Date => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
+  const at = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
+  return Number.isNaN(at.getTime()) ? new Date() : at;
 };
 
 const DateFieldComponent: React.FC<DateFieldProps> = ({
@@ -92,7 +98,14 @@ const DateFieldComponent: React.FC<DateFieldProps> = ({
       ) : null}
 
       <Pressable
-        onPress={() => setOpen(true)}
+        /*
+         * A second tap folds iOS's wheel away again, as in `TimeField`. It
+         * used to only ever open: the comment above says the spinner "stays
+         * mounted until the field is tapped again", but tapping again set it
+         * open once more, so on iOS a date wheel, once out, could not be put
+         * away. Android's dialog closes itself.
+         */
+        onPress={() => setOpen(current => (Platform.OS === 'ios' ? !current : true))}
         accessibilityRole="button"
         accessibilityLabel={[
           value

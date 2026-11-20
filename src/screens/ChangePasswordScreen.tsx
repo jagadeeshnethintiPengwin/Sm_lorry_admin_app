@@ -1,11 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { KeyboardAvoidingView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 
 import {
@@ -15,6 +9,7 @@ import {
   ConfirmDialog,
   Content,
   Footer,
+  FORM_KEYBOARD_BEHAVIOR,
   HeroCard,
   Icon,
   Screen,
@@ -143,7 +138,7 @@ export const ChangePasswordScreen: React.FC = () => {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={FORM_KEYBOARD_BEHAVIOR}
       >
         <Content>
           <HeroCard padding={14}>
@@ -172,6 +167,7 @@ export const ChangePasswordScreen: React.FC = () => {
               placeholder="The one you sign in with now"
               purpose="current"
               error={errors.current}
+              defaultVisible
             />
           </Card>
 
