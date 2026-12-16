@@ -175,7 +175,7 @@ export const NewTripScreen: React.FC<{ mode?: NewTripMode }> = ({
   const [showAllTypes, setShowAllTypes] = useState(false);
   // How the trip is followed once raised — both feeds unless the office picks
   // one, the same default as Review Booking and the web panel.
-  const [trackingSource, setTrackingSource] = useState<TrackingSource>('BOTH');
+  const [trackingSource, setTrackingSource] = useState<TrackingSource>('DRIVER');
   const fleetHaltMinutes = useFleetHaltMinutes();
   const [halt, setHalt] = useState<HaltChoice>({ enabled: true, minutes: '' });
 

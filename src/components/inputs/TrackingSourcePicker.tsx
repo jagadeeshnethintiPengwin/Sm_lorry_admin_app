@@ -18,36 +18,40 @@ import { radius } from '@theme/radius';
 import { s } from '@theme/metrics';
 
 /**
- * The three ways a trip can be followed, in the web panel's order: both feeds
- * first, because that is the default and the one the office should reach for.
+ * The three ways a trip can be followed, in the web panel's order: the driver's
+ * phone first (every driver has the app), then vehicle GPS, then SIM.
  */
 export const TRACKING_SOURCES: ReadonlyArray<{
   value: TrackingSource;
   label: string;
   icon: IconName;
 }> = [
-  { value: 'BOTH', label: 'Both (driver mobile + vehicle)', icon: 'layers' },
   { value: 'DRIVER', label: 'Driver mobile', icon: 'smartphone' },
   { value: 'VEHICLE', label: 'Vehicle GPS', icon: 'truck' },
+  { value: 'SIM', label: 'SIM tracking', icon: 'signal' },
 ];
 
 /** One line on what each choice means for the live map — the web panel's words. */
 export const TRACKING_HELP: Record<TrackingSource, string> = {
-  BOTH: 'The driver’s app and the lorry’s GPS box both report — the map shows whichever is newest, so tracking carries on if either goes quiet.',
   DRIVER: 'The driver’s app drives the live map; the lorry’s box fills in only when the phone goes quiet.',
   VEHICLE: 'The lorry’s GPS box drives the live map — works even if the driver never opens the app.',
+  SIM: 'The driver’s SIM is tracked by the carrier (Freight Tiger) — keeps reporting with the app closed or no data, once the driver allows it (a Yes in their app, then a missed call / reply Y).',
+  BOTH: 'The driver’s app and the lorry’s GPS box both report — the map shows whichever is newest, so tracking carries on if either goes quiet.',
 };
 
 /** How the choice reads once the trip exists, e.g. on an approved booking. */
 export const TRACKING_LABEL: Record<TrackingSource, string> = {
-  BOTH: 'Driver mobile + vehicle GPS',
   DRIVER: 'Driver mobile',
   VEHICLE: 'Vehicle GPS',
+  SIM: 'SIM tracking',
+  BOTH: 'Driver mobile + vehicle GPS',
 };
 
 /** A value off the wire, narrowed; anything unrecognised reads as the default. */
 export const asTrackingSource = (value: unknown): TrackingSource =>
-  value === 'DRIVER' || value === 'VEHICLE' ? value : 'BOTH';
+  value === 'DRIVER' || value === 'VEHICLE' || value === 'SIM' || value === 'BOTH'
+    ? value
+    : 'DRIVER';
 
 export type TrackingSourcePickerProps = {
   value: TrackingSource;

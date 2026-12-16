@@ -233,13 +233,14 @@ export type AdminTrip = Record<string, unknown> & {
 
 /**
  * Where a trip's live position comes from: the driver's phone (`DRIVER`), the
- * lorry's GPS box (`VEHICLE`), or both at once (`BOTH`).
+ * lorry's GPS box (`VEHICLE`), or the driver's SIM via Freight Tiger (`SIM`).
  *
  * The backend's `TripTrackingSource`, spelled exactly as it validates it, so
- * an approval can only send a value the API accepts. `BOTH` is the default the
- * API applies when nothing is sent.
+ * an approval can only send a value the API accepts. `DRIVER` is the default
+ * the API applies when nothing is sent. `BOTH` is legacy — kept so trips chosen
+ * before the three single methods still read, never offered as a new choice.
  */
-export type TrackingSource = 'DRIVER' | 'VEHICLE' | 'BOTH';
+export type TrackingSource = 'DRIVER' | 'VEHICLE' | 'SIM' | 'BOTH';
 
 /** What approving a booking sends: the pair to dispatch, and how to track it. */
 export type ApproveBooking = {

@@ -175,7 +175,7 @@ export const BookingReviewScreen: React.FC = () => {
    * lorry's box each report and the map shows whichever spoke last, so a dead
    * phone or a box out of coverage never leaves a load unseen.
    */
-  const [trackingSource, setTrackingSource] = useState<TrackingSource>('BOTH');
+  const [trackingSource, setTrackingSource] = useState<TrackingSource>('DRIVER');
   // Idle-halt alerts for the trip, as the web panel asks at approval: on by
   // default, at the fleet's own threshold until the office changes it.
   const fleetHaltMinutes = useFleetHaltMinutes();
