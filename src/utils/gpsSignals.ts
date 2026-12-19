@@ -577,9 +577,9 @@ export function speedText(kph: number | null | undefined): string {
 }
 
 export const SOURCE_META: Record<SignalSource, { label: string; short: string; colour: string }> = {
-  native: { label: 'Driver phone · background service', short: 'Mobile', colour: PHONE_NAVY },
-  app: { label: 'Driver phone · app', short: 'Mobile', colour: PHONE_NAVY },
-  gps: { label: 'Lorry GPS unit', short: 'GPS', colour: UNIT_TEAL },
+  native: { label: 'Driver mobile', short: 'Mobile', colour: PHONE_NAVY },
+  app: { label: 'Driver mobile', short: 'Mobile', colour: PHONE_NAVY },
+  gps: { label: 'Vehicle GPS', short: 'GPS', colour: UNIT_TEAL },
   sim: { label: 'Carrier SIM · Freight Tiger', short: 'SIM', colour: SIM_AMBER },
 };
 
