@@ -73,12 +73,18 @@ type Props = {
   toolbar?: React.ReactNode;
   /** "View on route history" — the history map on this day or trip. */
   onOpenHistory?: (() => void) | null;
+  /**
+   * When set, the long signal log is not drawn inline — a button opens it on
+   * its own screen instead (Trip Details, to keep that screen light). Absent,
+   * the log shows inline as before (the driver profile).
+   */
+  onOpenLog?: (() => void) | null;
   /** `today` / `on 5 Oct` / `on this trip` — for the empty line. */
   scopeText: string;
 };
 
 export const GpsSignalsPanel: React.FC<Props> = memo(
-  ({ subject, window: stripWindow, expectLive, toolbar, onOpenHistory, scopeText }) => {
+  ({ subject, window: stripWindow, expectLive, toolbar, onOpenHistory, onOpenLog, scopeText }) => {
     const { signals, loading, error, missing, retry } = useGpsSignals(subject);
     const key = subject ? signalsKey(subject) : '';
 
@@ -138,6 +144,7 @@ export const GpsSignalsPanel: React.FC<Props> = memo(
               stripWindow={stripWindow}
               expectLive={expectLive}
               scopeText={scopeText}
+              onOpenLog={onOpenLog}
               stale={error}
             />
           ) : null}
@@ -156,9 +163,11 @@ const SignalsBody: React.FC<{
   stripWindow: StripWindow;
   expectLive: boolean;
   scopeText: string;
+  /** When set, a button opens the log on its own screen instead of inline. */
+  onOpenLog?: (() => void) | null;
   /** A failed re-read's reason — the last read stays up beneath it. */
   stale: string | null;
-}> = ({ signals, stripWindow, expectLive, scopeText, stale }) => {
+}> = ({ signals, stripWindow, expectLive, scopeText, onOpenLog, stale }) => {
   const empty = signals.points.length === 0 && signals.heartbeats.length === 0;
   return (
     <>
@@ -174,10 +183,38 @@ const SignalsBody: React.FC<{
         <View style={[styles.calm, styles.blockGap]}>
           <Text style={styles.calmText}>{`No GPS signals ${scopeText}.`}</Text>
         </View>
+      ) : onOpenLog ? (
+        <LogButton signals={signals} onPress={onOpenLog} />
       ) : (
         <SignalLogList signals={signals} />
       )}
     </>
+  );
+};
+
+/** Opens the full signal log on its own screen — keeps a heavy list off the
+ * trip detail scroll. Carries the entry count so the office knows the size. */
+const LogButton: React.FC<{ signals: Signals; onPress: () => void }> = ({
+  signals,
+  onPress,
+}) => {
+  const count = useMemo(() => signalLog(signals).length, [signals]);
+  return (
+    <View style={styles.blockGap}>
+      <Text style={styles.label}>SIGNAL LOG</Text>
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`View the full signal log, ${countText(count)} ${count === 1 ? 'entry' : 'entries'}`}
+        style={({ pressed }) => [styles.logButton, pressed ? styles.pressed : null]}
+      >
+        <Icon name="list" size={14} color={palette.navy} />
+        <Text style={styles.logButtonText}>
+          {`View signal log · ${countText(count)} ${count === 1 ? 'entry' : 'entries'}`}
+        </Text>
+        <Icon name="chevron-right" size={14} color={palette.navy} />
+      </Pressable>
+    </View>
   );
 };
 
@@ -340,7 +377,7 @@ Gaps.displayName = 'Gaps';
 /* ================================================================ the log */
 
 /** The log a page at a time — `map`, not a list inside the screen's scroll. */
-const SignalLogList: React.FC<{ signals: Signals }> = memo(({ signals }) => {
+export const SignalLogList: React.FC<{ signals: Signals }> = memo(({ signals }) => {
   const log = useMemo(() => signalLog(signals), [signals]);
   const [page, setPage] = useState(0);
   const shown = pageOf(log, page, LOG_PAGE_SIZE);
@@ -558,7 +595,9 @@ export const TripGpsSignals: React.FC<{
   /** Still on the road — a quiet phone is then worth a red chip. */
   live: boolean;
   onOpenHistory?: (() => void) | null;
-}> = memo(({ tripId, live, onOpenHistory }) => {
+  /** Opens the full log on its own screen, keeping Trip Details light. */
+  onOpenLog?: (() => void) | null;
+}> = memo(({ tripId, live, onOpenHistory, onOpenLog }) => {
   const subject = useMemo<GpsSignalsSubject>(() => ({ kind: 'trip', tripId }), [tripId]);
   return (
     <GpsSignalsPanel
@@ -567,6 +606,7 @@ export const TripGpsSignals: React.FC<{
       expectLive={live}
       scopeText="on this trip"
       onOpenHistory={onOpenHistory}
+      onOpenLog={onOpenLog}
     />
   );
 });
@@ -755,4 +795,15 @@ const styles = StyleSheet.create({
   pageText: { ...font(9.5, '800', { color: palette.navy }), marginHorizontal: s(2) },
   pageCaption: font(9, '700', { color: palette.slate500 }),
   entries: { ...font(9, '700', { color: palette.slate500 }), marginTop: s(6) },
+  logButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: s(10),
+    paddingHorizontal: s(12),
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: palette.gray200,
+    backgroundColor: palette.screenBg,
+  },
+  logButtonText: { ...font(11, '800', { color: palette.navy }), marginLeft: s(8), flex: 1 },
 });

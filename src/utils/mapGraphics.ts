@@ -71,7 +71,7 @@ export const STOP_COLOURS = { done: '#f97316', ongoing: '#dc2626' } as const;
 export const END_COLOURS = { pickup: '#16a34a', drop: '#dc2626' } as const;
 
 /** Which feed placed a position — the box, the driver's phone, or neither now. */
-export type TrackSource = 'tracker' | 'app' | 'last-known';
+export type TrackSource = 'tracker' | 'app' | 'last-known' | 'sim';
 
 /**
  * A truck's colour from what it is doing — the web panel's `vehicleColour`.
@@ -104,7 +104,7 @@ export function truckColourOfTone(
 ): string {
   return source === 'last-known'
     ? MOTION_COLOURS.not_reporting.colour
-    : FLEET_TONE[tone].color;
+    : (FLEET_TONE[tone] ?? FLEET_TONE.no_signal).color;
 }
 
 /* ================================================================ heading */

@@ -94,8 +94,12 @@ export const LegendTruck: React.FC<{ colour: string; scale?: number }> = memo(
 export const SourceBadge: React.FC<{
   source: TrackSource;
   style?: StyleProp<ViewStyle>;
-}> = memo(({ source, style }) => (
-  <View style={[styles.badge, { backgroundColor: SOURCE_META[source].color }, style]}>
+}> = memo(({ source, style }) => {
+  // A feed the app doesn't know (an older build meeting a newer API, say) must
+  // grey the badge, never white-screen the whole map — fall back to last-known.
+  const meta = SOURCE_META[source] ?? SOURCE_META['last-known'];
+  return (
+  <View style={[styles.badge, { backgroundColor: meta.color }, style]}>
     <Svg
       width={8}
       height={8}
@@ -123,7 +127,8 @@ export const SourceBadge: React.FC<{
       )}
     </Svg>
   </View>
-));
+  );
+});
 
 const styles = StyleSheet.create({
   legendBox: { alignItems: 'center', justifyContent: 'center' },

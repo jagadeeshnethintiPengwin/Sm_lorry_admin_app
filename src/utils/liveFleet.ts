@@ -214,6 +214,14 @@ export const SOURCE_META: Record<
     color: palette.gold,
     icon: 'smartphone',
   },
+  // Carrier SIM (Freight Tiger) — refreshes only ~hourly, so a quiet stretch is
+  // the feed working normally, not a dropped signal.
+  sim: {
+    label: 'SIM tracking',
+    via: 'via carrier SIM',
+    color: palette.gold,
+    icon: 'signal',
+  },
   // Neither feed is reporting now; the point is only history.
   'last-known': {
     label: 'Last known',
@@ -351,6 +359,9 @@ export function feedName(source: string | null | undefined): string | null {
   if (source === 'tracker') {
     return 'GPS unit';
   }
+  if (source === 'sim') {
+    return 'SIM tracking';
+  }
   // `last-known` is the driver's own last ping, kept on their row — the phone.
   return source === 'app' || source === 'last-known' ? 'Driver mobile' : null;
 }
@@ -366,6 +377,11 @@ export function quietFeedLine(
   now: number = Date.now(),
 ): string {
   const clock = lastSeenClock(at, now);
+  if (source === 'sim') {
+    // SIM is carrier-side and refreshes ~hourly; there is nothing for the
+    // driver to do, so the line reports the age without the app prompt.
+    return `SIM tracking ${clock ? `last reported at ${clock}` : 'has not reported yet'} \u2014 the carrier updates about once an hour`;
+  }
   const who = source === 'tracker' ? 'The lorry\u2019s GPS unit' : 'Driver\u2019s phone';
   return `${who} ${clock ? `last reported at ${clock}` : 'has not reported yet'} \u2014 ask the driver to open the SMT Driver app`;
 }

@@ -35,6 +35,7 @@ import { TripDetailsScreen } from '@screens/TripDetailsScreen';
 import { ReassignTripScreen } from '@screens/ReassignTripScreen';
 import { UpdateTripStatusScreen } from '@screens/UpdateTripStatusScreen';
 import { TripTimelineScreen } from '@screens/TripTimelineScreen';
+import { TripSignalLogScreen } from '@screens/TripSignalLogScreen';
 import { LiveTripTrackScreen } from '@screens/LiveTripTrackScreen';
 import { TripReplayScreen } from '@screens/TripReplayScreen';
 import { TripTrailScreen } from '@screens/TripTrailScreen';
@@ -233,6 +234,7 @@ export const RootNavigator: React.FC = () => {
         />
         <Stack.Screen name="TripFinance" component={TripFinanceScreen} />
         <Stack.Screen name="TripTimeline" component={TripTimelineScreen} />
+        <Stack.Screen name="TripSignalLog" component={TripSignalLogScreen} />
         <Stack.Screen name="LiveTripTrack" component={LiveTripTrackScreen} />
         <Stack.Screen name="TripReplay" component={TripReplayScreen} />
         <Stack.Screen name="TripTrail" component={TripTrailScreen} />

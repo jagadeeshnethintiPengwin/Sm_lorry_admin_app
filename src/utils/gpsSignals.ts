@@ -37,11 +37,12 @@ export const showPointsKey = (userId: string | null | undefined): string =>
 /** The driver's phone is navy, the lorry's GPS unit teal, a hole red. */
 export const PHONE_NAVY = '#0d2647';
 export const UNIT_TEAL = '#0d9488';
+export const SIM_AMBER = '#d97706';
 export const NO_SIGNAL_RED = '#dc2626';
 
 /* ================================================================ shapes */
 
-export type SignalSource = 'native' | 'app' | 'gps';
+export type SignalSource = 'native' | 'app' | 'gps' | 'sim';
 export type SignalMode = 'trip' | 'duty';
 export type HeartbeatReason = 'no-fix' | 'gps-off' | 'permission';
 export type SignalSpot = { lat: number; lng: number };
@@ -156,7 +157,9 @@ const spotOf = (value: unknown): SignalSpot | null =>
   isObject(value) ? toSpot(value.lat, value.lng) : null;
 
 const toSource = (value: unknown): SignalSource =>
-  value === 'native' || value === 'gps' || value === 'app' ? value : 'app';
+  value === 'native' || value === 'gps' || value === 'app' || value === 'sim'
+    ? value
+    : 'app';
 
 const ms = (iso: string) => Date.parse(iso);
 const byAt = (a: { at: string }, b: { at: string }) => ms(a.at) - ms(b.at);
@@ -574,9 +577,10 @@ export function speedText(kph: number | null | undefined): string {
 }
 
 export const SOURCE_META: Record<SignalSource, { label: string; short: string; colour: string }> = {
-  native: { label: 'Driver phone · background service', short: 'Phone service', colour: PHONE_NAVY },
-  app: { label: 'Driver phone · app', short: 'Phone app', colour: PHONE_NAVY },
-  gps: { label: 'Lorry GPS unit', short: 'GPS unit', colour: UNIT_TEAL },
+  native: { label: 'Driver phone · background service', short: 'Mobile', colour: PHONE_NAVY },
+  app: { label: 'Driver phone · app', short: 'Mobile', colour: PHONE_NAVY },
+  gps: { label: 'Lorry GPS unit', short: 'GPS', colour: UNIT_TEAL },
+  sim: { label: 'Carrier SIM · Freight Tiger', short: 'SIM', colour: SIM_AMBER },
 };
 
 export const HEARTBEAT_TEXT: Record<HeartbeatReason, string> = {

@@ -188,6 +188,8 @@ export type RootStackParamList = {
   UpdateTripStatus: { tripId: string };
   TripFinance: { tripId: string; reference: string };
   TripTimeline: { tripId: string };
+  /** A trip's full GPS signal log on its own screen — opened from Trip Details. */
+  TripSignalLog: { tripId: string; reference?: string };
   LiveTripTrack: { tripId: string };
   /**
    * The whole trip played back on the map — its driven line, stops and halts,
@@ -232,7 +234,7 @@ export type RootStackParamList = {
       /** What the truck shows — see `DriverGeoMap`'s `vehicle`. */
       tone?: FleetTone | null;
       heading?: number | null;
-      source?: 'tracker' | 'app' | 'last-known' | null;
+      source?: 'tracker' | 'app' | 'last-known' | 'sim' | null;
     } | null;
   };
   PodViewer: { tripId: string };

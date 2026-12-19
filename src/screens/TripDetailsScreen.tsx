@@ -1380,6 +1380,16 @@ export const TripDetailsScreen: React.FC = () => {
     [navigation, tripId, trip?.id, trip?.reference],
   );
 
+  /* The signal log, moved to its own screen to keep this one light. */
+  const openSignalLog = useCallback(
+    () =>
+      navigation.navigate('TripSignalLog', {
+        tripId: String(trip?.id ?? tripId),
+        reference: trip?.reference,
+      }),
+    [navigation, tripId, trip?.id, trip?.reference],
+  );
+
   const openFinance = useCallback(
     () =>
       navigation.navigate('TripFinance', {
@@ -2018,6 +2028,7 @@ export const TripDetailsScreen: React.FC = () => {
               tripId={String(trip?.id ?? tripId)}
               live={onRoad}
               onOpenHistory={openRouteHistory}
+              onOpenLog={openSignalLog}
             />
           </View>
         ) : null}
