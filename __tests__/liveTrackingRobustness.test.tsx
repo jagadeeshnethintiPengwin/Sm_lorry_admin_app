@@ -97,6 +97,16 @@ jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
   __esModule: true,
   default: () => ({ width: 310, height: 640, scale: 1, fontScale: 1 }),
 }));
+// metrics.ts reads Dimensions.get() (not useWindowDimensions) to decide phone vs
+// tablet; pin it to the same 310-wide phone so `s(x)` stays the identity the
+// responsive-screen mock below assumes, rather than jest's tablet-sized default.
+jest.mock('react-native/Libraries/Utilities/Dimensions', () => ({
+  __esModule: true,
+  default: {
+    get: () => ({ width: 310, height: 640, scale: 1, fontScale: 1 }),
+    addEventListener: () => ({ remove: () => {} }),
+  },
+}));
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: unknown }) => children,
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),

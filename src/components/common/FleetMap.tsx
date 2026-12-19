@@ -98,7 +98,7 @@ export type FleetVehicle = {
    */
   heading?: number | null;
   /** Which feed placed it — the badge on the truck's corner. */
-  source?: 'tracker' | 'app' | 'last-known' | null;
+  source?: 'tracker' | 'app' | 'last-known' | 'sim' | null;
   /** The replay colours each lorry's plate to match its trail. */
   plateColor?: string;
   /**

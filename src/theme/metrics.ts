@@ -22,13 +22,33 @@ const { width, height } = Dimensions.get('window');
 export const SCREEN_WIDTH = width;
 export const SCREEN_HEIGHT = height;
 
+/**
+ * The base dimensions that drive scaling.
+ *
+ * `scale(size)` is `(size / 310) * width`, taken from the 310px-wide mock. On a
+ * phone that factor is ~1.2–1.3; on an 820dp tablet it is ~2.6, so every font,
+ * padding and radius nearly tripled and the UI looked blown up. On a tablet the
+ * base is capped to a large-phone size (kept in the mock's 310:640 aspect) so
+ * text and spacing stay premium and centred; phones are left exactly as before.
+ */
+const IS_TABLET = Math.min(width, height) >= 600;
+const TABLET_BASE_WIDTH = 430;
+const BASE_WIDTH = IS_TABLET ? TABLET_BASE_WIDTH : width;
+const BASE_HEIGHT = IS_TABLET
+  ? Math.round(TABLET_BASE_WIDTH * (DESIGN_HEIGHT / DESIGN_WIDTH))
+  : height;
+
 /** Horizontal scale — widths, padding, font sizes, radii. */
 export const scale = (size: number): number =>
-  widthPercentageToDP(`${(size / DESIGN_WIDTH) * 100}%`);
+  IS_TABLET
+    ? (size / DESIGN_WIDTH) * BASE_WIDTH
+    : widthPercentageToDP(`${(size / DESIGN_WIDTH) * 100}%`);
 
 /** Vertical scale — heights that should track viewport height. */
 export const verticalScale = (size: number): number =>
-  heightPercentageToDP(`${(size / DESIGN_HEIGHT) * 100}%`);
+  IS_TABLET
+    ? (size / DESIGN_HEIGHT) * BASE_HEIGHT
+    : heightPercentageToDP(`${(size / DESIGN_HEIGHT) * 100}%`);
 
 /**
  * Moderate scale — softens the curve so text/controls do not become oversized

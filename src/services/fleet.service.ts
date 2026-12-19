@@ -1211,7 +1211,7 @@ export interface TripTracking {
     lng: number;
     recordedAt: string;
     /** Which feed placed it — the lorry's unit or the driver's phone. */
-    source?: 'tracker' | 'app' | 'last-known';
+    source?: 'tracker' | 'app' | 'last-known' | 'sim';
     heading?: number | null;
   } | null;
   /** Where the lorry was last placed, when too old to be `location` (older server). */
@@ -1219,7 +1219,7 @@ export interface TripTracking {
     lat: number;
     lng: number;
     recordedAt: string;
-    source?: 'tracker' | 'app' | 'last-known';
+    source?: 'tracker' | 'app' | 'last-known' | 'sim';
   } | null;
   /** ISO of the newest reading from either feed. */
   lastSeenAt?: string | null;
@@ -1319,7 +1319,7 @@ export type LiveTrip = {
    * the map point the truck the way it is actually facing rather than drawing
    * every lorry identically.
    */
-  source?: 'tracker' | 'app' | 'last-known';
+  source?: 'tracker' | 'app' | 'last-known' | 'sim';
   speedKmph?: number | null;
   heading?: number | null;
   ignition?: boolean | null;

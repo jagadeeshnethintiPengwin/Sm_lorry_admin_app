@@ -90,8 +90,8 @@ android {
         applicationId "com.simhadritransport.admin"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 14
-        versionName "0.0.14"
+        versionCode 16
+        versionName "0.0.16"
 
         // Maps key read from local.properties (gitignored) and injected into
         // AndroidManifest as ${MAPS_API_KEY}.

@@ -95,6 +95,11 @@ function isGet(config: InternalAxiosRequestConfig): boolean {
 function cacheable(config: InternalAxiosRequestConfig): boolean {
   if (!isGet(config)) return false;
   if (config.headers?.['X-No-Cache']) return false;
+  // Binary bodies (PDF downloads) must never be cached: the cache clones every
+  // response via JSON.stringify, which turns an ArrayBuffer into `{}` and
+  // leaves the download zero bytes ("came back empty"). Let them pass through.
+  const responseType = String(config.responseType ?? '');
+  if (responseType === 'arraybuffer' || responseType === 'blob') return false;
   const url = String(config.url ?? '');
   return !NO_CACHE.some((re) => re.test(url));
 }
