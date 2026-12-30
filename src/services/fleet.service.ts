@@ -229,6 +229,35 @@ export type AdminTrip = Record<string, unknown> & {
   status?: string;
   /** Chosen by the office at approval; the column defaults to `BOTH`. */
   trackingSource?: TrackingSource;
+  /** SIM tracking's own health — null unless the trip is tracked by SIM. */
+  sim?: SimStatus | null;
+};
+
+/**
+ * How a trip's SIM tracking is actually doing, as the API's `sim` block reports
+ * it — the same shape the web admin reads. Four questions that fail
+ * independently: consent, the journey opening, the feed staying fresh, and a
+ * finished trip's journey closing.
+ */
+export type SimStatus = {
+  active: boolean;
+  journeyOpen: boolean;
+  consentStatus: string | null;
+  consentCheckedAt: string | null;
+  consentAccepted: boolean;
+  consentSteps?: string | null;
+  lastFixAt: string | null;
+  freshness: 'live' | 'late' | 'silent' | 'none';
+  /** Finished trips only. False means tracking did not stop with the trip. */
+  endedCleanly: boolean | null;
+};
+
+/** How fresh the SIM's own position is — the web's `SIM_FRESHNESS_LABEL`. */
+export const SIM_FRESHNESS_LABEL: Record<SimStatus['freshness'], string> = {
+  live: 'Reporting',
+  late: 'Late',
+  silent: 'Not reporting',
+  none: 'No position yet',
 };
 
 /**
@@ -729,6 +758,30 @@ export const tripService = {
     const { data } = await apiClient.patch<AdminTrip>(
       `/trips/${id}/tracking-source`,
       { trackingSource },
+    );
+    return data;
+  },
+
+  /** Re-read the driver's SIM consent from Freight Tiger and keep it. */
+  recheckSimConsent: async (id: string): Promise<AdminTrip> => {
+    const { data } = await apiClient.post<AdminTrip>(
+      `/trips/${id}/sim-tracking/recheck`,
+    );
+    return data;
+  },
+
+  /** Ask the driver again for SIM consent; `sent` says if anything went out. */
+  resendSimConsent: async (id: string): Promise<{ sent: boolean }> => {
+    const { data } = await apiClient.post<{ sent: boolean }>(
+      `/trips/${id}/sim-tracking/resend`,
+    );
+    return data;
+  },
+
+  /** Stop Freight Tiger tracking the driver's SIM for this trip. */
+  closeSimJourney: async (id: string): Promise<AdminTrip> => {
+    const { data } = await apiClient.post<AdminTrip>(
+      `/trips/${id}/sim-tracking/close`,
     );
     return data;
   },

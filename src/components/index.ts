@@ -52,6 +52,7 @@ export * from './modals/ConfirmDialog';
 export * from './modals/ImageSourceSheet';
 export * from './modals/ImageViewerModal';
 export * from './modals/TrackingSourceSheet';
+export * from './fleet/SimHealthCard';
 export * from './modals/DocumentDatesSheet';
 export * from './modals/DocumentUploadSheet';
 export * from './modals/ReportReplySheet';

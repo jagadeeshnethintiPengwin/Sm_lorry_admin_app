@@ -54,6 +54,7 @@ import {
   TRACKING_SOURCES,
   TrackingEditChip,
   TrackingSourceSheet,
+  SimHealthCard,
   asTrackingSource,
   bookedForOf,
   canChangeTracking,
@@ -76,6 +77,7 @@ import {
   vehicleService,
   type AdminDocument,
   type Halt,
+  type SimStatus,
   type TrackingSource,
   type TripDocumentRequest,
   type TripFinance,
@@ -1774,6 +1776,14 @@ export const TripDetailsScreen: React.FC = () => {
               <Icon name="check-circle-2" size={12} color={palette.green} />
               <Text style={styles.trackingNoteText}>{trackingNote}</Text>
             </View>
+          ) : null}
+          {/* SIM tracking's own health + repairs — parity with the web admin. */}
+          {tracking === 'SIM' && trip ? (
+            <SimHealthCard
+              tripId={trip.id}
+              sim={trip.sim as SimStatus | null | undefined}
+              onChanged={refetch}
+            />
           ) : null}
           {/*
             * The driver app, live — while the trip still needs it: until the
